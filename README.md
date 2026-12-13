@@ -43,6 +43,47 @@ Health endpoints:
 
 Configuration comes from `DBX_*` environment variables (or a local `.env`); see `.env.example`.
 
+## Local services (Postgres and MinIO)
+
+`compose.yaml` runs the local stand-ins for production (ADR-005): Postgres 18 for Neon and
+MinIO for Cloudflare R2. The images match CI, and the ports bind to `127.0.0.1` only.
+
+```bash
+cp .env.example .env        # local, throwaway values that match compose.yaml
+make services-up            # start, wait for health checks, create bucket dbx-local
+make dev                    # /api/v1/readyz now returns 200
+make be-test-integration    # backend/tests/integration with DBX_INTEGRATION=1 (not part of make test)
+make services-down          # stop; data volumes are kept (docker compose down -v wipes them)
+```
+
+| Service | Address | Credentials |
+| -- | -- | -- |
+| Postgres 18 | `localhost:5432`, database `dbx` | `dbx` / `dbx` |
+| MinIO S3 API | `http://localhost:9000`, bucket `dbx-local` | `dbx` / `dbx-local-only` |
+| MinIO console | `http://localhost:9001` | same |
+
+**MinIO image.** MinIO Inc. stopped publishing community images in October 2025, and
+`minio/minio` can no longer be pulled. We use the Pigsty community build
+(`pgsty/minio`), pinned by digest, the same image as CI. If it goes stale, any S3-compatible
+server works: the app only sees an endpoint URL.
+
+**CI.** The `test-backend` job starts the same Postgres and MinIO images and sets
+`DBX_INTEGRATION=1`. Keep the image tags in `compose.yaml` and `.github/workflows/ci.yml` in step.
+
+**Claude Code cloud container.** The Docker CLI is installed but the daemon is not running.
+The container runs as root, so the setup script (or the agent) can start it, and then
+`make services-up` works as on a laptop:
+
+```bash
+dockerd > /tmp/dockerd.log 2>&1 &
+until docker info > /dev/null 2>&1; do sleep 1; done
+```
+
+Images come from Docker Hub, which the cloud network allows; anonymous pulls are
+rate-limited (HTTP 429), so retry after a minute if a pull fails. If the daemon cannot
+start, the image's preinstalled Postgres 16 can stand in for the database, but there is no
+MinIO fallback, so integration tests should be skipped there.
+
 ## Frontend (`web/`)
 
 ```sh

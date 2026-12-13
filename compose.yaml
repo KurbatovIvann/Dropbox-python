@@ -1,0 +1,64 @@
+# Local backing services (ADR-005, "Local" environment): Postgres for Neon, MinIO for R2.
+# The images match CI (.github/workflows/ci.yml, job test-backend) so local and CI behave the same.
+# Start with `make services-up`, stop with `make services-down`.
+# Credentials below are throwaway local values, never used anywhere else.
+
+name: dbx
+
+x-minio-image: &minio-image
+  # MinIO Inc. stopped publishing images (Oct 2025; minio/minio is gone from Docker Hub
+  # and quay.io). This is the Pigsty community build, pinned by digest, same as CI.
+  pgsty/minio:RELEASE.2026-08-04T00-00-00Z@sha256:b6bfe7239bfc83fb90d31612d9704d86039dd714f7904b3f1ad68f211e602372
+
+services:
+  postgres:
+    # Neon production runs Postgres 18.
+    image: postgres:18.7-alpine
+    environment:
+      POSTGRES_USER: dbx
+      POSTGRES_PASSWORD: dbx
+      POSTGRES_DB: dbx
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      # Postgres 18 images keep data under /var/lib/postgresql/<major>/docker.
+      - postgres-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U dbx -d dbx"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  minio:
+    image: *minio-image
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment:
+      MINIO_ROOT_USER: dbx
+      MINIO_ROOT_PASSWORD: dbx-local-only
+    ports:
+      - "127.0.0.1:9000:9000" # S3 API
+      - "127.0.0.1:9001:9001" # web console
+    volumes:
+      - minio-data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:9000/minio/health/live"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  # One-shot job: create the bucket the app uses (idempotent), then exit.
+  minio-init:
+    image: *minio-image
+    depends_on:
+      minio:
+        condition: service_healthy
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >-
+        mc alias set local http://minio:9000 dbx dbx-local-only &&
+        mc mb --ignore-existing local/dbx-local
+    profiles: ["init"]
+
+volumes:
+  postgres-data:
+  minio-data:
