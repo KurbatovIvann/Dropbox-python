@@ -1,0 +1,128 @@
+# Run the migrations of a PR on a temporary Neon branch (DRO-51).
+#
+# Vercel previews migrate too (DRO-24), but Hobby allows 100 deployments a day, so CI checks
+# migrations itself: branch from `seed`, `make be-migrate` as `dbx_app` (the role previews use)
+# over the direct URL, check the database is at the Alembic head, delete the branch.
+#
+# Security:
+# - `pull_request`, never `pull_request_target` (DRO-18): fork PRs get no secrets, and the jobs
+#   below skip forks outright.
+# - Only branches of this repository run (pushing one needs write access). The workflow and
+#   scripts come from the PR itself, as with any `pull_request` run, so this is the real
+#   boundary. NEON_API_KEY is still kept to step env, and in migrate only to the step that
+#   runs before dependencies are installed and migrations execute.
+# - The URL is masked and kept in a file; no step prints it.
+# - Cleanup runs even when migrate fails or the run is cancelled; the branch also expires
+#   after 2 hours as a safety net (Neon Free allows 10 branches).
+name: migrations-neon
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - backend/migrations/**
+      - backend/dbx/repositories/models.py
+      - backend/dbx/core/config.py
+      - alembic.ini
+      - Makefile
+      - scripts/deploy/**
+      - pyproject.toml
+      - uv.lock
+      - .github/workflows/migrations-neon.yml
+      - .github/scripts/neon-ci-branch.sh
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: migrations-neon-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+env:
+  UV_VERSION: "0.11.32"
+  # Unique per run and attempt; cleanup finds the branch by this name even if create failed
+  # half-way and never reported an id.
+  NEON_BRANCH_NAME: ci/pr-${{ github.event.pull_request.number }}-${{ github.run_id }}-${{ github.run_attempt }}
+  NEON_PROJECT_ID: ${{ vars.NEON_PROJECT_ID }}
+
+jobs:
+  create:
+    name: create-branch
+    # Fork and Dependabot PRs get no secrets: skip instead of failing.
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]'
+    environment: preview
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      branch_id: ${{ steps.create.outputs.branch_id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: create
+        name: Create the Neon branch from seed
+        env:
+          NEON_API_KEY: ${{ secrets.NEON_API_KEY }}
+          NEON_SEED_BRANCH: ${{ vars.NEON_SEED_BRANCH }}
+        run: .github/scripts/neon-ci-branch.sh create "$NEON_BRANCH_NAME"
+
+  migrate:
+    name: migrate
+    needs: create
+    environment: preview
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      DBX_ENVIRONMENT: ci
+      UV_LOCKED: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Before uv installs anything or Alembic runs: the API key is gone after this step.
+      - name: Fetch the direct URL for dbx_app
+        env:
+          NEON_API_KEY: ${{ secrets.NEON_API_KEY }}
+          BRANCH_ID: ${{ needs.create.outputs.branch_id }}
+        run: .github/scripts/neon-ci-branch.sh url "$BRANCH_ID" "$RUNNER_TEMP/migrations-url"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+      - name: make be-migrate
+        run: |
+          DBX_MIGRATIONS_DATABASE_URL=$(cat "$RUNNER_TEMP/migrations-url")
+          export DBX_MIGRATIONS_DATABASE_URL
+          make be-migrate 2>&1 | tee "$RUNNER_TEMP/make.log"
+      - name: Check the database is at head
+        run: |
+          DBX_MIGRATIONS_DATABASE_URL=$(cat "$RUNNER_TEMP/migrations-url")
+          export DBX_MIGRATIONS_DATABASE_URL
+          .github/scripts/neon-ci-branch.sh verify-head 2>&1 | tee "$RUNNER_TEMP/make.log"
+      - name: Annotate failure
+        if: failure()
+        run: .github/scripts/annotate-log.sh "migrations on Neon failed" "$RUNNER_TEMP/make.log"
+      - name: Forget the URL
+        if: always()
+        run: rm -f "$RUNNER_TEMP/migrations-url"
+
+  cleanup:
+    name: delete-branch
+    needs: [create, migrate]
+    # always(): also after a failure or a cancelled run. Forks never created a branch.
+    if: always() && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]'
+    environment: preview
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Delete the Neon branch
+        env:
+          NEON_API_KEY: ${{ secrets.NEON_API_KEY }}
+        run: .github/scripts/neon-ci-branch.sh delete "$NEON_BRANCH_NAME"
