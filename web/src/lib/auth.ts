@@ -20,6 +20,8 @@ export type AuthErrorCode =
   | "weak_password"
   | "email_not_verified"
   | "invalid_code"
+  | "code_expired"
+  | "too_many_attempts"
   | "rate_limited"
   | "not_configured"
   | "unknown";
@@ -42,6 +44,8 @@ export interface AuthAdapter {
   signUp(email: string, password: string): Promise<{ verificationRequired: boolean }>;
   /** Checks the email code. Neon Auth usually signs the user in; callers check the session. */
   verifyEmail(email: string, code: string): Promise<void>;
+  /** Emails a new verification code, replacing the old one (e.g. expired or used up). */
+  sendVerificationCode(email: string): Promise<void>;
   signOut(): Promise<void>;
 }
 
@@ -147,6 +151,10 @@ export async function signUp(
 
 export async function verifyEmail(email: string, code: string): Promise<void> {
   await (await adapter()).verifyEmail(email, code);
+}
+
+export async function sendVerificationCode(email: string): Promise<void> {
+  await (await adapter()).sendVerificationCode(email);
 }
 
 /** Ends the session. Never throws: the local state is signed out even if the server call fails. */

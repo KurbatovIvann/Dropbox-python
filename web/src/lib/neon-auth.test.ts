@@ -133,6 +133,69 @@ describe("createNeonAuthAdapter", () => {
     ).rejects.toMatchObject({ code: "invalid_code" });
   });
 
+  it("maps used-up and expired codes to their own errors", async () => {
+    const answers = [
+      { code: "TOO_MANY_ATTEMPTS", message: "Too many attempts" },
+      { code: "OTP_EXPIRED", message: "OTP expired" },
+    ];
+    server.use(
+      http.post(`${AUTH}/email-otp/verify-email`, () =>
+        HttpResponse.json(answers.shift(), { status: 403 }),
+      ),
+    );
+    const auth = createNeonAuthAdapter(AUTH);
+
+    await expect(auth.verifyEmail("ann@example.com", "111111")).rejects.toMatchObject({
+      code: "too_many_attempts",
+    });
+    await expect(auth.verifyEmail("ann@example.com", "111111")).rejects.toMatchObject({
+      code: "code_expired",
+    });
+  });
+
+  it("sends a new email-verification code through the email OTP endpoint", async () => {
+    let body: unknown;
+    server.use(
+      http.post(`${AUTH}/email-otp/send-verification-otp`, async ({ request }) => {
+        body = await request.json();
+        return HttpResponse.json({ success: true });
+      }),
+    );
+
+    await createNeonAuthAdapter(AUTH).sendVerificationCode("ann@example.com");
+    expect(body).toEqual({ email: "ann@example.com", type: "email-verification" });
+  });
+
+  it("maps a rate-limited code request to rate_limited", async () => {
+    server.use(
+      http.post(`${AUTH}/email-otp/send-verification-otp`, () =>
+        HttpResponse.json(
+          { message: "Too many requests. Please try again later." },
+          { status: 429 },
+        ),
+      ),
+    );
+
+    await expect(
+      createNeonAuthAdapter(AUTH).sendVerificationCode("ann@example.com"),
+    ).rejects.toMatchObject({ code: "rate_limited" });
+  });
+
+  it("maps an unverified sign-in to email_not_verified", async () => {
+    server.use(
+      http.post(`${AUTH}/sign-in/email`, () =>
+        HttpResponse.json(
+          { code: "EMAIL_NOT_VERIFIED", message: "Email not verified" },
+          { status: 403 },
+        ),
+      ),
+    );
+
+    await expect(
+      createNeonAuthAdapter(AUTH).signIn("ann@example.com", "secret-pw"),
+    ).rejects.toMatchObject({ code: "email_not_verified" });
+  });
+
   it("signs out and forgets the cached JWT", async () => {
     const calls = serveSession(inMinutes(15));
     server.use(http.post(`${AUTH}/sign-out`, () => HttpResponse.json({ success: true })));
@@ -150,6 +213,9 @@ describe("createNeonAuthAdapter", () => {
 
     await expect(auth.getSession()).resolves.toBeNull();
     await expect(auth.signIn("a@b.c", "x")).rejects.toMatchObject({ code: "not_configured" });
+    await expect(auth.sendVerificationCode("a@b.c")).rejects.toMatchObject({
+      code: "not_configured",
+    });
   });
 });
 

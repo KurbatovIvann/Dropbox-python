@@ -39,8 +39,8 @@ export function toAuthError(error: BetterAuthError): AuthClientError {
     PASSWORD_TOO_LONG: "weak_password",
     EMAIL_NOT_VERIFIED: "email_not_verified",
     INVALID_OTP: "invalid_code",
-    OTP_EXPIRED: "invalid_code",
-    TOO_MANY_ATTEMPTS: "invalid_code",
+    OTP_EXPIRED: "code_expired",
+    TOO_MANY_ATTEMPTS: "too_many_attempts",
   };
   const mapped = byCode[code] ?? (error.status === 429 ? "rate_limited" : "unknown");
   return new AuthClientError(
@@ -57,6 +57,7 @@ function notConfigured(): AuthAdapter {
     signIn: fail,
     signUp: fail,
     verifyEmail: fail,
+    sendVerificationCode: fail,
     signOut: () => Promise.resolve(),
   };
 }
@@ -108,6 +109,14 @@ export function createNeonAuthAdapter(baseUrl: string): AuthAdapter {
     async verifyEmail(email, code) {
       cached = null;
       const { error } = await client.emailOtp.verifyEmail({ email, otp: code });
+      if (error) throw toAuthError(error);
+    },
+
+    async sendVerificationCode(email) {
+      const { error } = await client.emailOtp.sendVerificationOtp({
+        email,
+        type: "email-verification",
+      });
       if (error) throw toAuthError(error);
     },
 

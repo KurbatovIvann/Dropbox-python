@@ -25,7 +25,14 @@ export function useSubmit(action: (form: FormData) => Promise<void>) {
     void run(new FormData(event.currentTarget));
   }
 
-  return { pending, error, onSubmit };
+  return {
+    pending,
+    error,
+    onSubmit,
+    clearError: () => {
+      setError(null);
+    },
+  };
 }
 
 /** A text field, trimmed. Passwords use `secret`: spaces may be part of them. */

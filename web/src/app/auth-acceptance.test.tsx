@@ -103,6 +103,7 @@ function customAdapter(overrides: Partial<AuthAdapter> = {}) {
     signIn: mocks.signIn,
     signUp: () => Promise.resolve({ verificationRequired: true }),
     verifyEmail: mocks.verifyEmail,
+    sendVerificationCode: () => Promise.resolve(),
     signOut: () => {
       session = null;
       return Promise.resolve();

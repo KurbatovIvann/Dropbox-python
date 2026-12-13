@@ -31,6 +31,7 @@ function fakeAdapter(options: { refreshFails?: boolean } = {}) {
     signIn: vi.fn(() => Promise.resolve()),
     signUp: vi.fn(() => Promise.resolve({ verificationRequired: true })),
     verifyEmail: vi.fn(() => Promise.resolve()),
+    sendVerificationCode: vi.fn(() => Promise.resolve()),
     signOut: vi.fn(() => Promise.resolve()),
   } satisfies AuthAdapter;
   setAuthAdapter(adapter);

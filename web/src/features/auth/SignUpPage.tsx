@@ -3,17 +3,13 @@ import { useState } from "react";
 
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import { refreshSession, signIn, signUp, verifyEmail } from "@/lib/auth";
+import { signUp } from "@/lib/auth";
 
 import { AuthCard } from "./AuthCard";
 import { FormField } from "./FormField";
 import { finishSignIn } from "./session";
 import { field, secret, useSubmit } from "./use-submit";
-
-interface Credentials {
-  email: string;
-  password: string;
-}
+import { VerifyEmailStep, type Credentials } from "./VerifyEmailStep";
 
 export function SignUpPage() {
   const navigate = useNavigate();
@@ -38,14 +34,6 @@ export function SignUpPage() {
     await enterApp();
   });
 
-  const verification = useSubmit(async (form) => {
-    if (!pendingAccount) return;
-    await verifyEmail(pendingAccount.email, field(form, "sign-up-code"));
-    // Neon Auth signs in after verification by default; if it did not, sign in ourselves.
-    if (!(await refreshSession())) await signIn(pendingAccount.email, pendingAccount.password);
-    await enterApp();
-  });
-
   const footer = (
     <>
       Already have an account?{" "}
@@ -57,30 +45,12 @@ export function SignUpPage() {
 
   if (pendingAccount) {
     return (
-      <AuthCard
-        title="Check your email"
+      <VerifyEmailStep
+        account={pendingAccount}
+        idPrefix="sign-up"
         description={`We sent a code to ${pendingAccount.email}. Enter it to finish signing up.`}
         footer={footer}
-      >
-        {/* `key` gives each step fresh inputs: React would otherwise reuse the email field. */}
-        <form
-          key="verify"
-          className="grid gap-4"
-          onSubmit={verification.onSubmit}
-          aria-label="Verify email"
-        >
-          <FormField
-            id="sign-up-code"
-            label="Email code"
-            inputMode="numeric"
-            autoComplete="one-time-code"
-          />
-          {verification.error && <Alert data-testid="sign-up-error">{verification.error}</Alert>}
-          <Button type="submit" disabled={verification.pending} data-testid="sign-up-verify">
-            {verification.pending ? "Checking…" : "Verify and sign in"}
-          </Button>
-        </form>
-      </AuthCard>
+      />
     );
   }
 
