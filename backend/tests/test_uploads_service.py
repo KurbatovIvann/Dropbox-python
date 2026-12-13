@@ -1,7 +1,7 @@
 """UploadService and FileService with in-memory repositories and storage (DRO-26)."""
 
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
@@ -12,6 +12,8 @@ from dbx.services.files import FileService
 from dbx.services.uploads import (
     GLOBAL_CAP_BYTES,
     MAX_FILE_BYTES,
+    UPLOAD_URL_GRACE,
+    UPLOAD_URL_TTL,
     UploadService,
     normalize_content_type,
     validate_name,
@@ -224,18 +226,63 @@ async def test_complete_with_a_different_size_deletes_releases_and_409s(
     assert (db.users["alice"].used_bytes, db.users["alice"].reserved_bytes) == (0, 0)
 
 
-async def test_complete_without_the_object_releases_and_409s(
-    service: UploadService, db: FakeSession, storage: FakeStorage, pending: uuid.UUID
+# The PUT URL signed at `start` (node.created_at == NOW) may be used until this moment.
+URL_DEADLINE = NOW + UPLOAD_URL_TTL + UPLOAD_URL_GRACE
+
+
+def at(db: FakeSession, storage: FakeStorage, moment: datetime) -> UploadService:
+    """The same database and storage, with the clock at `moment`."""
+    return UploadService(db, storage, clock=lambda: moment)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    "moment", [NOW, NOW + UPLOAD_URL_TTL, URL_DEADLINE - timedelta(microseconds=1)]
+)
+async def test_complete_without_the_object_while_the_url_is_valid_keeps_the_reservation(
+    db: FakeSession, storage: FakeStorage, pending: uuid.UUID, moment: datetime
 ) -> None:
-    exc = await problem(service.complete("alice", pending))
+    exc = await problem(at(db, storage, moment).complete("alice", pending))
+
+    assert exc.status == 409
+    assert exc.title == "Upload not finished"
+    assert exc.detail is not None
+    assert "not been uploaded yet" in exc.detail
+    assert db.nodes[pending].status == NodeStatus.PENDING
+    assert db.nodes[pending].deleted_at is None
+    assert (db.users["alice"].used_bytes, db.users["alice"].reserved_bytes) == (0, 100)
+    assert storage.deleted == []
+
+
+@pytest.mark.parametrize("moment", [URL_DEADLINE, URL_DEADLINE + timedelta(hours=1)])
+async def test_complete_without_the_object_after_the_url_expired_releases_and_409s(
+    db: FakeSession, storage: FakeStorage, pending: uuid.UUID, moment: datetime
+) -> None:
+    exc = await problem(at(db, storage, moment).complete("alice", pending))
 
     assert exc.status == 409
     assert exc.detail is not None
     assert "missing" in exc.detail
     assert db.users["alice"].reserved_bytes == 0
-    assert db.nodes[pending].deleted_at == NOW
+    assert db.nodes[pending].deleted_at == moment
     # A released upload is gone: completing it again is 404.
-    assert (await problem(service.complete("alice", pending))).status == 404
+    assert (await problem(at(db, storage, moment).complete("alice", pending))).status == 404
+
+
+async def test_complete_before_the_put_then_a_late_put_is_counted_in_used(
+    db: FakeSession, storage: FakeStorage, pending: uuid.UUID
+) -> None:
+    """Regression (security review of PR #25): complete before the PUT must not release the
+    reservation, or a late PUT on the still-valid URL stores bytes outside every quota."""
+    early = await problem(at(db, storage, NOW + timedelta(seconds=1)).complete("alice", pending))
+    assert early.status == 409
+    assert db.users["alice"].reserved_bytes == 100
+
+    storage.objects[key(pending)] = 100  # the late PUT lands on the still-valid URL
+    info = await at(db, storage, NOW + timedelta(minutes=14)).complete("alice", pending)
+
+    assert info.id == pending
+    assert db.nodes[pending].status == NodeStatus.READY
+    assert (db.users["alice"].used_bytes, db.users["alice"].reserved_bytes) == (100, 0)
 
 
 async def test_complete_of_another_users_upload_is_404(

@@ -130,13 +130,16 @@ async def test_complete_then_list(
 
 
 @pytest.mark.usefixtures("signed_in")
-async def test_complete_with_missing_object_is_409(client: AsyncClient) -> None:
+async def test_complete_with_missing_object_is_409(client: AsyncClient, db: FakeSession) -> None:
     started = await client.post("/api/v1/uploads", json={"name": "a.txt", "size": 3})
 
     response = await client.post(f"/api/v1/uploads/{started.json()['file_id']}/complete")
 
     assert response.status_code == 409
     assert response.headers["content-type"] == "application/problem+json"
+    # The signed URL is still valid: the upload stays pending and keeps its reservation.
+    assert response.json()["title"] == "Upload not finished"
+    assert db.users["alice"].reserved_bytes == 3
 
 
 @pytest.mark.usefixtures("signed_in")

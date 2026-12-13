@@ -346,19 +346,52 @@ async def test_ac2_global_cap_counts_every_users_used_and_reserved_bytes(
 # ---------------------------------------------------------------- AC3: complete
 
 
-async def test_ac3_complete_without_an_object_releases_the_reservation_and_is_409(
+async def test_ac3_complete_without_an_object_while_the_url_is_valid_keeps_the_reservation(
     client: AsyncClient, neon: FakeNeonAuth, session: AsyncSession
 ) -> None:
+    # Spec change (security review of PR #25): while the signed PUT URL may still be used, a
+    # missing object is "not finished yet", not a failed upload; releasing it would let a late
+    # PUT store bytes outside the quota.
     headers = auth(neon)
     ticket = (await start(client, headers, size=500)).json()
 
     done = await client.post(f"/api/v1/uploads/{ticket['file_id']}/complete", headers=headers)
 
     assert_problem(done, 409)
+    assert done.json()["title"] == "Upload not finished"
+    node = await session.get(Node, uuid.UUID(ticket["file_id"]))
+    assert node is not None
+    await session.refresh(node)
+    assert (node.status.value, node.deleted_at) == ("pending", None)
+    user = await user_row(session, "sub-alice")
+    assert (user.used_bytes, user.reserved_bytes) == (0, 500)
+    listed = await client.get("/api/v1/files", headers=headers)
+    assert listed.json() == {"items": []}
+
+
+async def test_ac3_complete_without_an_object_after_the_url_expired_releases_and_is_409(
+    client: AsyncClient, neon: FakeNeonAuth, session: AsyncSession
+) -> None:
+    headers = auth(neon)
+    ticket = (await start(client, headers, size=500)).json()
+    # Started 20 minutes ago: the 15-minute URL (plus the grace) has expired.
+    await session.execute(
+        update(Node)
+        .where(Node.id == uuid.UUID(ticket["file_id"]))
+        .values(created_at=datetime.now(UTC) - timedelta(minutes=20))
+    )
+    await session.commit()
+
+    done = await client.post(f"/api/v1/uploads/{ticket['file_id']}/complete", headers=headers)
+
+    assert_problem(done, 409)
+    assert done.json()["title"] != "Upload not finished"
     user = await user_row(session, "sub-alice")
     assert (user.used_bytes, user.reserved_bytes) == (0, 0)
     listed = await client.get("/api/v1/files", headers=headers)
     assert listed.json() == {"items": []}
+    again = await client.post(f"/api/v1/uploads/{ticket['file_id']}/complete", headers=headers)
+    assert_problem(again, 404)
 
 
 async def test_ac3_complete_with_a_different_size_deletes_the_object_and_releases(

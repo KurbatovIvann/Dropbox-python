@@ -28,6 +28,8 @@ from dbx.services.files import FileInfo
 MAX_FILE_BYTES = 100 * 1024**2  # per file; bigger files need multipart (out of scope)
 GLOBAL_CAP_BYTES = 8 * 1024**3  # all users together, below the R2 free tier
 UPLOAD_URL_TTL = timedelta(minutes=15)
+# Margin for clock skew between the app, the database (node.created_at) and storage.
+UPLOAD_URL_GRACE = timedelta(seconds=60)
 MAX_NAME_CHARS = 255
 DEFAULT_CONTENT_TYPE = "application/octet-stream"
 _MIME_PART = r"[!#$%&'*+.^_`|~0-9A-Za-z-]+"
@@ -123,7 +125,12 @@ class UploadService:
         return UploadTicket(file_id, put.url, put.headers, put.expires_at)
 
     async def complete(self, user_id: str, file_id: uuid.UUID) -> FileInfo:
-        """HEAD the object: the reserved size → ready; otherwise delete, release, 409."""
+        """HEAD the object: the reserved size → ready; a wrong size → delete, release, 409.
+
+        A missing object keeps the reservation while the signed URL may still be used (409,
+        retry later); a late PUT on that URL would otherwise land outside every quota. Once the
+        URL has expired, a missing object is released like a wrong size.
+        """
         nodes = NodeRepository(self._session)
         node = await nodes.get_owned(file_id, user_id)
         if node is None or node.kind != NodeKind.FILE or node.storage_key is None:
@@ -142,6 +149,13 @@ class UploadService:
         if node.status == NodeStatus.READY:  # a concurrent complete won
             await self._session.commit()
             return FileInfo.of(node)
+        if stored is None and self._url_may_be_used(node):
+            await self._session.commit()  # nothing changed; ends the transaction and its locks
+            raise ProblemError(
+                409,
+                title="Upload not finished",
+                detail="The file has not been uploaded yet. Finish the upload, then complete it.",
+            )
         user.reserved_bytes -= node.size
         if stored == node.size:
             node.status = NodeStatus.READY
@@ -153,6 +167,10 @@ class UploadService:
         await self._session.commit()
         detail = "The uploaded file is missing." if stored is None else "The size does not match."
         raise ProblemError(409, detail=f"{detail} Start a new upload.")
+
+    def _url_may_be_used(self, node: Node) -> bool:
+        """True until the PUT URL signed at `start` has expired, plus a grace for clock skew."""
+        return self._clock() < node.created_at + UPLOAD_URL_TTL + UPLOAD_URL_GRACE
 
     @staticmethod
     async def _call[T](call: Awaitable[T]) -> T:

@@ -128,6 +128,39 @@ async def test_exact_size_put_then_complete_and_list(
     assert (user.used_bytes, user.reserved_bytes) == (len(BODY), 0)
 
 
+async def test_complete_before_the_put_keeps_the_reservation_and_a_late_put_counts(
+    client: AsyncClient,
+    neon: FakeNeonAuth,
+    storage_http: httpx.AsyncClient,
+    session: AsyncSession,
+) -> None:
+    """Regression (security review of PR #25): start, complete, then a late PUT on the
+    still-valid URL used to store bytes outside every quota."""
+    headers = auth(neon)
+    ticket = await start(client, headers, len(BODY))
+    complete = f"/api/v1/uploads/{ticket['file_id']}/complete"
+
+    early = await client.post(complete, headers=headers)
+    assert early.status_code == 409
+    assert early.headers["content-type"] == "application/problem+json"
+    assert early.json()["title"] == "Upload not finished"
+    users = UserRepository(session)
+    user = await users.get("sub-alice")
+    assert user is not None
+    await session.refresh(user)
+    assert (user.used_bytes, user.reserved_bytes) == (0, len(BODY))
+
+    put = await storage_http.put(ticket["upload_url"], content=BODY, headers=ticket["headers"])
+    done = await client.post(complete, headers=headers)
+
+    assert put.status_code == 200, put.text
+    assert done.status_code == 200, done.text
+    await session.refresh(user)
+    assert (user.used_bytes, user.reserved_bytes) == (len(BODY), 0)
+    listed = await client.get("/api/v1/files", headers=headers)
+    assert [f["id"] for f in listed.json()["items"]] == [ticket["file_id"]]
+
+
 async def test_presigned_url_signs_content_length_and_uses_an_opaque_key(
     client: AsyncClient, neon: FakeNeonAuth
 ) -> None:
