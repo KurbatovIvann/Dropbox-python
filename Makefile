@@ -31,6 +31,21 @@ dev: ## Run API (:8000) and SPA (:5173, proxies /api) together with reload
 	$(MAKE) -j2 be-dev fe-dev
 e2e: fe-e2e ## End-to-end tests (Playwright)
 
+# ---------------------------------------------------------------- local services
+# Postgres and MinIO from compose.yaml (DRO-7); the images match CI.
+COMPOSE ?= docker compose
+.PHONY: services-up services-down be-test-integration
+
+services-up: ## Start Postgres 18 and MinIO, wait until healthy, create bucket dbx-local
+	$(COMPOSE) up -d --wait postgres minio
+	$(COMPOSE) run --rm minio-init
+
+services-down: ## Stop local services (data volumes are kept; docker compose down -v wipes them)
+	$(COMPOSE) down
+
+be-test-integration: ## Integration tests against local services (needs services-up and .env)
+	DBX_INTEGRATION=1 $(UV) run pytest backend/tests/integration --no-cov
+
 # ---------------------------------------------------------------- backend
 be-install: ## Install backend dependencies from uv.lock
 	$(UV) sync --locked
