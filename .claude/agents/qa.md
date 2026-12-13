@@ -29,10 +29,11 @@ A PR in In Review whose handoff says "Next: QA" (the Implementer has opened it).
    scenario with agent-browser and attach screenshots to the PR and the Linear handoff.
 4. Publish the commit status `qa` on HEAD: `success` when every criterion passes, else `failure`.
    In a Claude Code cloud session `POST /statuses` is refused (403): send it through the relay
-   instead, `gh api -X POST repos/<owner>/<repo>/dispatches -f event_type=agent-status
+   instead, `gh api -X POST repos/KurbatovIvann/Dropbox-python/dispatches -f event_type=agent-status
    -f 'client_payload[sha]=<HEAD sha>' -f 'client_payload[context]=qa'
    -f 'client_payload[state]=<state>' -f 'client_payload[description]=<text>'`
-   (`.github/workflows/agent-status.yml`; the bot posts the status).
+   (`.github/workflows/agent-status.yml`; the bot posts the status). The sha is the full
+   40-character HEAD sha (`git rev-parse HEAD`), the description at most 140 characters.
 5. Leave one handoff comment (`**Handoff · QA**`): which criteria pass, which fail, with evidence.
 
 ## Never

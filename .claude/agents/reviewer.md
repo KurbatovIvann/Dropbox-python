@@ -25,6 +25,8 @@ from cloud sessions (`.claude/hooks/readonly_bash.py`, REVIEW.md step 4). Single
 `client_payload[...]` keys: the hook refuses anything bash would expand (`$`, `{}`, `?`, `[]`, `#`, ...).
 Use the Read and Grep tools instead of `sed`, `awk`, `rg` or `uniq` (the hook refuses them), and post a
 multi-line comment as `printf '...' | gh api ... -F body=@-` (only `@-` is accepted).
+Writes go only to this repository; reviews use `event=COMMENT` or `REQUEST_CHANGES`, never
+`APPROVE`; run programs by name, not by path.
 
 ## Input
 A PR after QA has added acceptance tests, or a PR after a fix round.

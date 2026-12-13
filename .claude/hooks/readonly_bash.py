@@ -8,14 +8,15 @@ command we did not think of is refused, not allowed.
 Allowed:
 - read-only programs (cat, ls, grep, git diff/log/show, ...), joined by pipes,
   `&&` or `||`;
-- `gh api` reads (GET), plus POST to the few endpoints a reviewer writes to:
-  PR reviews, PR review comments, issue comments, commit statuses, and the
-  `agent-status` repository_dispatch that relays a status from cloud sessions (DRO-34).
-  Only known `gh api` flags are accepted; attached forms (`-XPOST`) are normalised first.
+- `gh api` reads (GET), plus POST to the few endpoints of this repository a reviewer
+  writes to: PR reviews (COMMENT or REQUEST_CHANGES), PR review comments, issue comments,
+  review commit statuses, and the `agent-status` repository_dispatch that relays a status
+  from cloud sessions (DRO-34). Only known `gh api` flags are accepted; attached forms
+  (`-XPOST`) are normalised first.
 
-Refused: file redirection, command substitution, `;`, background `&`,
-`sed -i`, `sort -o`, `--output`, `find -exec/-delete`, git writes, `gh` other than `gh api`, and
-everything else.
+Refused: programs given by a path, file redirection, command substitution, `;`, background
+`&` (all outside quotes), `sort -o`, `--output`, `find -exec/-delete`, git writes and options
+outside an allowlist, `gh` other than `gh api`, and everything else.
 """
 
 from __future__ import annotations
@@ -73,13 +74,13 @@ SORT_VALUE_FLAGS = frozenset({"-k", "-t"})
 # `--textconv`, `--exec-path`, `--output` and options we did not think of. Options before
 # the subcommand (`--git-dir`, `-c`, `-C`, `--exec-path`) are refused outright.
 GIT_FLAG = re.compile(
-    r"^(?:-[0-9]+|-U[0-9]+|-[npqsrwbiaElLFHhWzt]+|--|"
+    r"^(?:-[0-9]+|-U[0-9]+|-[MC][0-9]*%?|-[npqsrwbiaElLFHhWzte]+|--|"
     r"--(?:oneline|stat|shortstat|numstat|name-only|name-status|patch|raw|summary|check"
     r"|no-color|color=never|cached|staged|ignore-all-space|ignore-space-change|word-diff"
     r"|minimal|histogram|function-context|first-parent|no-merges|reverse|graph|decorate"
     r"|all|tags|always|verify|short|porcelain|abbrev-ref|show-toplevel|list|quiet"
     r"|count|line-number|heading|break|prune|exit-code|merges|follow|full-history"
-    r"|unified|format|pretty|diff-filter|since|until|author|grep|depth|max-count|stat"
+    r"|unified|format|pretty|diff-filter|since|until|author|grep|depth|max-count"
     r"|abbrev|contains|merged|no-merged|points-at|date|relative-date|find-renames"
     r"|name-rev|show-signature|ignore-case|fixed-strings|extended-regexp|word-regexp"
     r"|files-with-matches|untracked-files)(?:=[^=]*)?)$"
@@ -95,23 +96,28 @@ FIND_ACTIONS = {
     "-fprintf",
     "-fls",
 }
-# POST targets a read-only role may write to (relative to repos/<owner>/<repo>/).
-GH_POST_ALLOWED = [
-    re.compile(r"^/?repos/[^/]+/[^/]+/pulls/\d+/reviews$"),
-    re.compile(r"^/?repos/[^/]+/[^/]+/pulls/\d+/comments(/\d+/replies)?$"),
-    re.compile(r"^/?repos/[^/]+/[^/]+/issues/\d+/comments$"),
-    re.compile(r"^/?repos/[^/]+/[^/]+/statuses/[0-9a-f]{7,40}$"),
+# POST targets a read-only role may write to. All are pinned to this repository, so a
+# comment cannot carry local data to another repository (DRO-35 review).
+GH_REPO = r"^/?repos/kurbatovivann/dropbox-python/"
+GH_REVIEWS = re.compile(GH_REPO + r"pulls/\d+/reviews$", re.IGNORECASE)
+GH_STATUSES = re.compile(GH_REPO + r"statuses/[0-9a-f]{40}$", re.IGNORECASE)
+GH_COMMENTS = [
+    re.compile(GH_REPO + r"pulls/\d+/comments(/\d+/replies)?$", re.IGNORECASE),
+    re.compile(GH_REPO + r"issues/\d+/comments$", re.IGNORECASE),
 ]
+# Agents act under the code owner's account: an APPROVE would count as the human's approval.
+GH_REVIEW_EVENTS = frozenset({"event=COMMENT", "event=REQUEST_CHANGES"})
+GH_STATUS_CONTEXTS = frozenset({"context=ai-review", "context=qa", "context=security-review"})
 # repository_dispatch is allowed only for the review-status relay (agent-status.yml, DRO-34):
 # cloud sessions cannot POST /statuses, so verdicts go through this event.
-GH_DISPATCH = re.compile(r"^/?repos/kurbatovivann/dropbox-python/dispatches$", re.IGNORECASE)
+GH_DISPATCH = re.compile(GH_REPO + r"dispatches$", re.IGNORECASE)
 # Multi-line comment bodies: `printf '...' | gh api ... -F body=@-` (backslash escapes and
 # newlines are refused in the command itself).
 GH_BODY_FROM_STDIN = "body=@-"
 GH_DISPATCH_FIELD = "event_type=agent-status"
 # Harmless redirections, removed before the checks below: fd duplication and /dev/null.
 SAFE_REDIRECT = re.compile(r"(?:^|(?<=\s))(?:[12]?>&[12]|[12&]?>\s*/dev/null)(?=\s|$)")
-UNSAFE_SYNTAX = re.compile(r"\$\(|`|<\(|;|\n")
+UNSAFE_SYNTAX = re.compile(r"\$\(|`|<\(|;|\n|>")
 # Characters bash expands (or treats differently from shlex) outside single quotes: variables
 # and $IFS splitting, braces, globs, `~`, history `!`, backslash escapes and `#`. The hook must
 # check the words bash will run, so any of these unquoted is refused (DRO-34 security review).
@@ -189,6 +195,19 @@ def _is_relay_dispatch(fields: list[str]) -> bool:
     )
 
 
+def _is_review_write(path: str, fields: list[str]) -> bool:
+    """A comment, a COMMENT/REQUEST_CHANGES review, or a review status on this repository."""
+    if any(p.match(path) for p in GH_COMMENTS):
+        return True
+    if GH_REVIEWS.match(path):
+        events = [f for f in fields if f.split("=", 1)[0] == "event"]
+        return len(events) == 1 and events[0] in GH_REVIEW_EVENTS
+    if GH_STATUSES.match(path):
+        contexts = [f for f in fields if f.split("=", 1)[0] == "context"]
+        return len(contexts) == 1 and contexts[0] in GH_STATUS_CONTEXTS
+    return False
+
+
 def _check_gh(args: list[str]) -> str | None:  # noqa: PLR0911 - one return per rule
     if args[1:2] != ["api"]:
         return "only `gh api` is allowed"
@@ -217,7 +236,7 @@ def _check_gh(args: list[str]) -> str | None:  # noqa: PLR0911 - one return per 
     if len(set(methods)) > 1 or "header" in opts:
         return "conflicting methods or headers on a write"
     path = endpoint.split("?")[0]
-    if method == "POST" and any(p.match(path) for p in GH_POST_ALLOWED):
+    if method == "POST" and _is_review_write(path, fields):
         return None
     if method == "POST" and GH_DISPATCH.match(path) and _is_relay_dispatch(fields):
         return None
@@ -227,7 +246,9 @@ def _check_gh(args: list[str]) -> str | None:  # noqa: PLR0911 - one return per 
 def _check_segment(words: list[str]) -> str | None:  # noqa: PLR0911 - one return per rule
     if not words:
         return None
-    prog = words[0].rsplit("/", 1)[-1]
+    prog = words[0]
+    if "/" in prog:
+        return "run programs by name, not by path"
     if prog == "git":
         return _check_git(words)
     if prog == "gh":
@@ -253,8 +274,12 @@ def _check_git(words: list[str]) -> str | None:
     bad = next((f for f in flags if not GIT_FLAG.match(f)), None)
     if bad:
         return f"`git {sub} {bad}` is not an allowed read flag"
-    if sub == "branch" and any(f in ("-d", "-D", "-m", "-M", "-c", "-C") for f in flags):
-        return "`git branch` may only list"
+    if sub == "branch" and (
+        len(flags) != len(args) or any(f in ("-d", "-D", "-m", "-M", "-c", "-C") for f in flags)
+    ):
+        return "`git branch` may only list (flags only, no names)"
+    if sub == "fetch" and any(":" in w or w.startswith("+") for w in args):
+        return "`git fetch` may not update local refs (no refspec with `:` or `+`)"
     return None
 
 
@@ -270,6 +295,22 @@ def _check_sort(words: list[str]) -> str | None:
             return f"`sort {w}` is not an allowed flag"
         skip = w in SORT_VALUE_FLAGS
     return None
+
+
+def _unquoted(command: str) -> str:
+    """The command with the contents of quotes blanked, for checks of shell operators."""
+    out: list[str] = []
+    quote = ""
+    for ch in command:
+        if quote:
+            out.append(ch if ch == quote else "_")
+            if ch == quote:
+                quote = ""
+        else:
+            out.append(ch)
+            if ch in "'\"":
+                quote = ch
+    return "".join(out)
 
 
 def _shell_expansion(command: str) -> str | None:
@@ -294,10 +335,10 @@ def _shell_expansion(command: str) -> str | None:
 def check(command: str) -> str | None:
     """Return a reason to block, or None when the command is read-only."""
     command = SAFE_REDIRECT.sub(" ", command)
-    if UNSAFE_SYNTAX.search(command):
-        return "command substitution, `;` and newlines are not allowed"
-    if ">" in command:
-        return "output redirection to a file is not allowed"
+    # Operators count only outside quotes; inside quotes they are text (e.g. a comment body).
+    # Inside double quotes `$` and backticks are still refused by _shell_expansion.
+    if UNSAFE_SYNTAX.search(_unquoted(command)):
+        return "command substitution, `;`, `>` redirection and newlines are not allowed"
     expanded = _shell_expansion(command)
     if expanded:
         return f"`{expanded}` would be expanded by the shell; single-quote it"

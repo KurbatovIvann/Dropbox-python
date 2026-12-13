@@ -24,6 +24,8 @@ dispatch (`.claude/hooks/readonly_bash.py`). Single-quote anything bash would ex
 (`$`, `{}`, `?`, `[]`, `#`): the hook refuses it unquoted.
 Use the Read and Grep tools instead of `sed`, `awk`, `rg` or `uniq` (the hook refuses them), and post a
 multi-line comment as `printf '...' | gh api ... -F body=@-` (only `@-` is accepted).
+Writes go only to this repository; reviews use `event=COMMENT` or `REQUEST_CHANGES`, never
+`APPROVE`; run programs by name, not by path.
 
 ## Input
 A PR whose tier is `high` or `critical`: the higher of its `risk` label and its paths. Until the
