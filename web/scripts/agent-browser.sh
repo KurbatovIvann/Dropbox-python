@@ -53,5 +53,7 @@ fi
 
 web_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 export AGENT_BROWSER_SCREENSHOT_DIR="${AGENT_BROWSER_SCREENSHOT_DIR:-$web_dir/.screenshots}"
+# agent-browser does not create missing folders.
+mkdir -p "$AGENT_BROWSER_SCREENSHOT_DIR"
 
 exec "$web_dir/node_modules/.bin/agent-browser" "$@"
