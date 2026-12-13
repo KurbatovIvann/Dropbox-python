@@ -128,6 +128,24 @@ def test_create_branches_from_seed_with_compute_and_expiry(tmp_path: Path) -> No
     assert (tmp_path / "github_output").read_text() == "branch_id=br-ci-1\n"
 
 
+def test_create_resolves_a_parent_given_by_name(tmp_path: Path) -> None:
+    branches = [{"id": "br-other", "name": "seed-old"}, {"id": "br-seed-9", "name": "seed"}]
+    responses = CREATED | {"GET /branches": [200, {"branches": branches}]}
+    result = run(tmp_path, "create", "ci/pr-7-123-1", responses=responses, NEON_SEED_BRANCH="seed")
+    assert result.returncode == 0, result.stderr
+    lookup, post = calls(tmp_path)[:2]
+    assert lookup["query"] == ["search=seed"]
+    assert json.loads(post["data"])["branch"]["parent_id"] == "br-seed-9"
+
+
+def test_create_fails_when_the_parent_name_is_unknown(tmp_path: Path) -> None:
+    responses = CREATED | {"GET /branches": [200, {"branches": []}]}
+    result = run(tmp_path, "create", "ci/pr-7-123-1", responses=responses, NEON_SEED_BRANCH="seed")
+    assert result.returncode == 1
+    assert "no Neon branch named 'seed'" in result.stderr
+    assert [c["key"] for c in calls(tmp_path)] == ["GET /branches"]
+
+
 def test_create_fails_when_an_operation_fails(tmp_path: Path) -> None:
     responses = CREATED | {"GET /operations/op-2": [200, {"operation": {"status": "failed"}}]}
     result = run(tmp_path, "create", "ci/pr-7-123-1", responses=responses)

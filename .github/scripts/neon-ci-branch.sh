@@ -67,18 +67,33 @@ wait_operations() {
   done
 }
 
+# resolve_branch <id or name>: a br-... id as is; otherwise the id of the branch with that
+# exact name (the repo variable NEON_SEED_BRANCH may hold either).
+resolve_branch() {
+  local ref=$1 id
+  if [[ "$ref" =~ ^br-[a-z0-9-]+$ ]]; then
+    echo "$ref"
+    return 0
+  fi
+  id=$(neon GET /branches --get --data-urlencode "search=${ref}" \
+    | jq -r --arg n "$ref" '[.branches[] | select(.name == $n) | .id] | first // empty')
+  [[ -n "$id" ]] || die "no Neon branch named '${ref}'"
+  echo "$id"
+}
+
 cmd_create() {
-  local name=$1 expires payload resp id
+  local name=$1 parent expires payload resp id
   need_api
   check_name "$name"
   [[ -n "${NEON_SEED_BRANCH:-}" ]] || die "NEON_SEED_BRANCH is not set"
+  parent=$(resolve_branch "$NEON_SEED_BRANCH")
   expires=$(date -u -d "+${TTL_HOURS} hours" +%Y-%m-%dT%H:%M:%SZ)
-  payload=$(jq -cn --arg name "$name" --arg parent "$NEON_SEED_BRANCH" --arg exp "$expires" \
+  payload=$(jq -cn --arg name "$name" --arg parent "$parent" --arg exp "$expires" \
     '{branch: {name: $name, parent_id: $parent, expires_at: $exp}, endpoints: [{type: "read_write"}]}')
   resp=$(neon POST /branches -H "Content-Type: application/json" --data "$payload")
   id=$(jq -r '.branch.id // empty' <<<"$resp")
   [[ -n "$id" ]] || die "Neon did not return a branch id"
-  echo "Created Neon branch ${name} (${id}) from ${NEON_SEED_BRANCH}, expires ${expires}"
+  echo "Created Neon branch ${name} (${id}) from ${NEON_SEED_BRANCH} (${parent}), expires ${expires}"
   if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
     echo "branch_id=${id}" >>"$GITHUB_OUTPUT"
   fi
