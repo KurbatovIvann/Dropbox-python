@@ -1,0 +1,1 @@
+Throwaway file for a merge-policy smoke test (DRO-14). Never merged.
