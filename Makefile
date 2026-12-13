@@ -111,7 +111,7 @@ sec-secrets: ## Scan the git history for committed secrets (needs gitleaks on PA
 be-audit: SHELL := /bin/bash
 be-audit: .SHELLFLAGS := -o pipefail -c
 be-audit: ## Audit locked Python dependencies for known vulnerabilities (pip-audit)
-	$(UV) export --locked --all-groups --no-emit-project --format requirements-txt --quiet \
+	$(UV) export --locked --all-groups --no-emit-project --format requirements-txt --no-header --no-annotate --color never --quiet \
 	  | $(UV) tool run $(PIP_AUDIT) --strict --disable-pip --require-hashes --progress-spinner off -r /dev/stdin
 
 fe-audit: fe-install ## Audit locked frontend dependencies (fails on high and critical advisories)
