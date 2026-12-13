@@ -22,7 +22,7 @@ Layers go one way: router → service → repository → core. `import-linter` e
 
 ## Getting started
 
-Requirements: [uv](https://docs.astral.sh/uv/) (it installs Python 3.13 for you), Node.js 22+ with pnpm 10 (`corepack enable` picks the version pinned in `web/package.json`), and GNU make.
+Requirements: [uv](https://docs.astral.sh/uv/) (it installs Python 3.13 for you), Node.js 22+ with pnpm 10 (`corepack enable` picks the version pinned in `package.json`; the root and `web/` pins must match, a unit test checks it), and GNU make. Run commands from the repo root: the root `package.json` exists only to pin pnpm there.
 
 ```bash
 make install   # install dependencies from uv.lock
