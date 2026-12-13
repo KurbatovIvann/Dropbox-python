@@ -64,11 +64,12 @@ class TcpProbe:
 class NotConfiguredProbe:
     """A dependency without configuration: always reports "not configured"."""
 
-    def __init__(self, name: str) -> None:
+    def __init__(self, name: str, reason: str = "not configured") -> None:
         self.name = name
+        self._reason = reason
 
     async def check(self) -> ProbeResult:
-        return ProbeResult(self.name, ok=False, reason="not configured")
+        return ProbeResult(self.name, ok=False, reason=self._reason)
 
 
 class SqlProbe:
@@ -85,7 +86,8 @@ class SqlProbe:
                 await conn.execute(text("SELECT 1"))
         except TimeoutError:
             return ProbeResult(self.name, ok=False, reason="timeout")
-        except (OSError, SQLAlchemyError) as exc:
+        # TypeError: asyncpg rejects an unknown connect option from the URL query.
+        except (OSError, SQLAlchemyError, TypeError) as exc:
             # Only the type: messages can carry hostnames or user names.
             return ProbeResult(self.name, ok=False, reason=type(exc).__name__)
         return ProbeResult(self.name, ok=True)

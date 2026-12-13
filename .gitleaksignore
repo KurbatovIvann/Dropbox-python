@@ -1,0 +1,3 @@
+# Fake test values that gitleaks flags in branch history (never real secrets).
+# DRO-22: QA leak-check password, replaced by a low-entropy value in the next commit.
+967a0eb393e32afbe7eea78a3271148d1a9f3683:backend/tests/integration/test_readyz_postgres.py:generic-api-key:36

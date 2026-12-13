@@ -18,11 +18,24 @@ from dbx.repositories.models import Base
 target_metadata = Base.metadata
 
 
+# Environments where migrating with the app's own URL is fine (no separate DDL role).
+_APP_URL_ENVIRONMENTS = frozenset({"local", "ci"})
+
+
 def migrations_url() -> str:
-    """DBX_MIGRATIONS_DATABASE_URL (direct URL, DDL role) wins; else the app's URL."""
-    url = os.environ.get("DBX_MIGRATIONS_DATABASE_URL") or Settings().database_url
+    """DBX_MIGRATIONS_DATABASE_URL (direct URL, DDL role, ADR-007).
+
+    Only local and CI may fall back to the app's URL: elsewhere the app URL is pooled and
+    should belong to the DML-only role, so a missing migrations URL is an error.
+    """
+    url = os.environ.get("DBX_MIGRATIONS_DATABASE_URL", "")
     if not url:
-        raise SystemExit("Set DBX_MIGRATIONS_DATABASE_URL or DBX_DATABASE_URL / DATABASE_URL")
+        settings = Settings()
+        if settings.environment not in _APP_URL_ENVIRONMENTS:
+            raise SystemExit(f"Set DBX_MIGRATIONS_DATABASE_URL ({settings.environment=})")
+        url = settings.database_url
+    if not url:
+        raise SystemExit("Set DBX_MIGRATIONS_DATABASE_URL or DBX_DATABASE_URL")
     return normalize_database_url(url)
 
 
@@ -38,8 +51,8 @@ def _configure(connection: Connection | None = None, url: str | None = None) -> 
 
 
 def run_offline() -> None:
-    """`alembic upgrade head --sql`: print the SQL without a database."""
-    _configure(url=migrations_url())
+    """`alembic upgrade head --sql`: print the SQL without a database (only the dialect)."""
+    _configure(url="postgresql+asyncpg://")
     with context.begin_transaction():
         context.run_migrations()
 
@@ -51,7 +64,10 @@ def _run_sync(connection: Connection) -> None:
 
 
 async def run_online() -> None:
-    engine = create_async_engine(migrations_url(), poolclass=NullPool)
+    # Same as the app engine: no asyncpg statement cache, in case the URL is pooled.
+    engine = create_async_engine(
+        migrations_url(), poolclass=NullPool, connect_args={"statement_cache_size": 0}
+    )
     async with engine.connect() as connection:
         await connection.run_sync(_run_sync)
     await engine.dispose()

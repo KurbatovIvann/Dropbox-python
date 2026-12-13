@@ -81,3 +81,11 @@ async def test_not_configured_probe() -> None:
     assert await NotConfiguredProbe("postgres").check() == ProbeResult(
         "postgres", ok=False, reason="not configured"
     )
+
+
+async def test_sql_probe_reports_unknown_url_option_as_failure() -> None:
+    engine = get_engine(settings("postgresql+asyncpg://u:p@127.0.0.1:1/db?no_such_option=1"))
+
+    result = await SqlProbe("postgres", engine, timeout_s=2).check()
+
+    assert result == ProbeResult("postgres", ok=False, reason="TypeError")

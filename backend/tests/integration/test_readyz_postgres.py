@@ -33,7 +33,7 @@ pytestmark = pytest.mark.skipif(
 
 # Distinctive values, so a leak in the response body is unambiguous.
 LEAKY_USER = "qa_leak_probe_user"
-LEAKY_PASSWORD = "qa-leak-S3cret-pw"  # noqa: S105 - a fake, for the leak check
+LEAKY_PASSWORD = "qa_leak_probe_password"  # noqa: S105 - a fake, for the leak check
 LEAKY_DATABASE = "qa_leak_missing_db"
 
 
