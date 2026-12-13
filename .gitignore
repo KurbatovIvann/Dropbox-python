@@ -31,3 +31,6 @@ test-results/
 
 # agent-browser screenshots (DRO-11)
 web/.screenshots/
+
+# Vercel CLI (link, pull, build output)
+.vercel/
