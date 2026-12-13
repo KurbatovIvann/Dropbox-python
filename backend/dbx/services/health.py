@@ -5,9 +5,17 @@ from collections.abc import Sequence
 from typing import Annotated
 
 from fastapi import Depends
+from sqlalchemy.exc import ArgumentError
 
 from dbx.core.config import Settings, get_settings
-from dbx.repositories.probes import DependencyProbe, ProbeResult, TcpProbe
+from dbx.core.db import get_engine
+from dbx.repositories.probes import (
+    DependencyProbe,
+    NotConfiguredProbe,
+    ProbeResult,
+    SqlProbe,
+    TcpProbe,
+)
 
 
 class HealthService:
@@ -29,9 +37,18 @@ def get_health_service(
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> HealthService:
     """FastAPI dependency: the service wired with the default probes."""
+    postgres: DependencyProbe = NotConfiguredProbe("postgres")
+    if settings.database_url:
+        try:
+            engine = get_engine(settings)
+        except ArgumentError:
+            # A malformed URL must not turn /healthz (same dependency) into a 500.
+            postgres = NotConfiguredProbe("postgres", reason="invalid url")
+        else:
+            postgres = SqlProbe("postgres", engine, settings.readiness_timeout_s)
     return HealthService(
         probes=[
-            TcpProbe("postgres", settings.database_url, settings.readiness_timeout_s),
+            postgres,
             TcpProbe("storage", settings.storage_endpoint_url, settings.readiness_timeout_s),
         ]
     )

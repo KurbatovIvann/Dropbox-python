@@ -1,0 +1,40 @@
+"""Integration fixtures: a migrated database (DBX_INTEGRATION=1, see the CI job)."""
+
+import os
+from collections.abc import AsyncIterator, Iterator
+from pathlib import Path
+
+import pytest
+from alembic import command
+from alembic.config import Config
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from dbx.core.config import Settings
+from dbx.core.db import get_engine
+
+ROOT = Path(__file__).resolve().parents[3]
+
+
+def alembic_config() -> Config:
+    return Config(str(ROOT / "alembic.ini"))
+
+
+@pytest.fixture(scope="session")
+def migrated() -> Iterator[None]:
+    """Upgrade the integration database to head once per session (sync: env.py runs its loop)."""
+    if os.environ.get("DBX_INTEGRATION") != "1":
+        pytest.skip("needs DBX_INTEGRATION=1 with Postgres running")
+    command.upgrade(alembic_config(), "head")
+    yield
+
+
+@pytest.fixture
+async def session(migrated: None) -> AsyncIterator[AsyncSession]:
+    """A session whose work is cleaned up: tables are truncated after each test."""
+    engine = get_engine(Settings())
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+    async with factory() as s:
+        yield s
+    async with engine.begin() as conn:
+        await conn.execute(text("TRUNCATE nodes, users"))

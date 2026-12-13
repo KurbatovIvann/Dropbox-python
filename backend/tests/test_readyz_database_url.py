@@ -7,19 +7,25 @@ Written by QA from the "Done when" criteria of DRO-19, not from the implementati
 2. Given `DBX_DATABASE_URL` is set, Then it wins over `DATABASE_URL`.
 3. The DSN scheme the integration provides works with the chosen async driver (asyncpg).
 
-No real Postgres is needed: a local TCP listener stands in for "the database", and port 1 on
-loopback stands in for "a database that is not there".
+No real Postgres is needed. Since DRO-22 the Postgres check runs `SELECT 1` through the
+SQLAlchemy engine, so "which database does readiness talk to" is read from the engine the
+health service builds (`engine_urls`), and port 1 on loopback stands in for "a database that
+is not there" (asyncpg gets ConnectionRefusedError). Real round-trips live in
+backend/tests/integration.
 """
 
-import asyncio
-from collections.abc import AsyncIterator
 from urllib.parse import parse_qsl, urlsplit
 
 import pytest
 from fastapi import FastAPI
 from httpx import AsyncClient
+from sqlalchemy.engine import URL
+from sqlalchemy.ext.asyncio import AsyncEngine
 
+from dbx.core import db
 from dbx.core.config import Settings, get_settings
+from dbx.repositories.probes import ProbeResult
+from dbx.services import health
 
 # Port 1 on loopback is never served.
 UNREACHABLE = "127.0.0.1:1"
@@ -47,19 +53,25 @@ def settings_from_env(app: FastAPI) -> None:
 
 
 @pytest.fixture
-async def fake_db() -> AsyncIterator[str]:
-    """A TCP listener on loopback standing in for a reachable Postgres; yields host:port."""
+def engine_urls(monkeypatch: pytest.MonkeyPatch) -> list[URL]:
+    """Records the URL of every engine the health service asks for."""
+    urls: list[URL] = []
 
-    async def _accept(_: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-        writer.close()
+    def _recording_get_engine(settings: Settings) -> AsyncEngine:
+        engine = db.get_engine(settings)
+        urls.append(engine.url)
+        return engine
 
-    server = await asyncio.start_server(_accept, "127.0.0.1", 0)
-    port = server.sockets[0].getsockname()[1]
-    try:
-        yield f"127.0.0.1:{port}"
-    finally:
-        server.close()
-        await server.wait_closed()
+    monkeypatch.setattr(health, "get_engine", _recording_get_engine)
+    return urls
+
+
+class _NoNetworkProbe:
+    def __init__(self, name: str, engine: AsyncEngine, timeout_s: float) -> None:
+        self.name = name
+
+    async def check(self) -> ProbeResult:
+        return ProbeResult(self.name, ok=False, reason="ConnectionRefusedError")
 
 
 async def postgres_check(client: AsyncClient) -> dict[str, object]:
@@ -75,13 +87,15 @@ async def postgres_check(client: AsyncClient) -> dict[str, object]:
 
 @pytest.mark.usefixtures("settings_from_env")
 async def test_readyz_postgres_connects_when_only_database_url_is_set(
-    client: AsyncClient, fake_db: str, monkeypatch: pytest.MonkeyPatch
+    client: AsyncClient, engine_urls: list[URL], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("DATABASE_URL", neon_url(fake_db))
+    monkeypatch.setenv("DATABASE_URL", neon_url(UNREACHABLE))
 
-    check = await postgres_check(client)
+    await postgres_check(client)
 
-    assert check == {"name": "postgres", "ok": True, "reason": None}
+    assert [(u.drivername, u.host, u.port, u.database) for u in engine_urls] == [
+        ("postgresql+asyncpg", "127.0.0.1", 1, "neondb")
+    ]
 
 
 @pytest.mark.usefixtures("settings_from_env")
@@ -99,25 +113,17 @@ async def test_readyz_postgres_is_configured_but_unreachable_from_database_url(
 
 @pytest.mark.usefixtures("settings_from_env")
 async def test_readyz_postgres_targets_neon_host_on_default_port(
-    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+    client: AsyncClient, engine_urls: list[URL], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Neon URLs carry no port: the probe must go to the Neon host on 5432.
-    monkeypatch.setenv(
-        "DATABASE_URL",
-        neon_url("ep-cool-name-a1b2c3-pooler.eu-central-1.aws.neon.tech"),
-    )
-    dialed: list[tuple[str, int]] = []
+    # Neon URLs carry no port: the engine keeps none, so asyncpg dials its default 5432.
+    host = "ep-cool-name-a1b2c3-pooler.eu-central-1.aws.neon.tech"
+    monkeypatch.setenv("DATABASE_URL", neon_url(host))
+    # Stop before any network (no DNS for the fake host): only the target is under test.
+    monkeypatch.setattr(health, "SqlProbe", _NoNetworkProbe)
 
-    async def fake_open_connection(host: str, port: int) -> object:
-        dialed.append((host, port))
-        raise ConnectionRefusedError
+    await postgres_check(client)
 
-    monkeypatch.setattr(asyncio, "open_connection", fake_open_connection)
-
-    check = await postgres_check(client)
-
-    assert dialed == [("ep-cool-name-a1b2c3-pooler.eu-central-1.aws.neon.tech", 5432)]
-    assert check["reason"] == "ConnectionRefusedError"
+    assert [(u.host, u.port) for u in engine_urls] == [(host, None)]
 
 
 @pytest.mark.usefixtures("settings_from_env")
@@ -134,22 +140,22 @@ async def test_readyz_postgres_not_configured_when_no_database_url_is_set(
 
 @pytest.mark.usefixtures("settings_from_env")
 async def test_readyz_uses_dbx_database_url_over_database_url(
-    client: AsyncClient, fake_db: str, monkeypatch: pytest.MonkeyPatch
+    client: AsyncClient, engine_urls: list[URL], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("DBX_DATABASE_URL", f"postgresql+asyncpg://dbx:dbx@{fake_db}/dbx")
-    monkeypatch.setenv("DATABASE_URL", neon_url(UNREACHABLE))
+    monkeypatch.setenv("DBX_DATABASE_URL", "postgresql+asyncpg://dbx:dbx@127.0.0.1:1/dbx")
+    monkeypatch.setenv("DATABASE_URL", neon_url("ep-x-pooler.neon.tech"))
 
-    check = await postgres_check(client)
+    await postgres_check(client)
 
-    assert check["ok"] is True
+    assert [(u.host, u.database) for u in engine_urls] == [("127.0.0.1", "dbx")]
 
 
 @pytest.mark.usefixtures("settings_from_env")
 async def test_readyz_ignores_reachable_database_url_when_dbx_database_url_is_set(
-    client: AsyncClient, fake_db: str, monkeypatch: pytest.MonkeyPatch
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("DBX_DATABASE_URL", f"postgresql+asyncpg://dbx:dbx@{UNREACHABLE}/dbx")
-    monkeypatch.setenv("DATABASE_URL", neon_url(fake_db))
+    monkeypatch.setenv("DATABASE_URL", neon_url("ep-x-pooler.neon.tech"))
 
     check = await postgres_check(client)
 

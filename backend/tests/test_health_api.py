@@ -104,3 +104,18 @@ async def test_validation_errors_return_problem_json(app: FastAPI, client: Async
     body = response.json()
     assert body["status"] == 422
     assert body["errors"][0]["loc"] == ["query", "n"]
+
+
+async def test_malformed_database_url_keeps_healthz_up_and_readyz_explains(
+    app: FastAPI, client: AsyncClient
+) -> None:
+    app.dependency_overrides[get_settings] = lambda: Settings(
+        _env_file=None, database_url="not a url", storage_endpoint_url=""
+    )
+
+    assert (await client.get("/healthz")).status_code == 200
+    ready = await client.get("/api/v1/readyz")
+
+    assert ready.status_code == 503
+    checks = {c["name"]: c["reason"] for c in ready.json()["checks"]}
+    assert checks["postgres"] == "invalid url"
