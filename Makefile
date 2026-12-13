@@ -4,7 +4,7 @@
 # Aggregate targets (check, test, dev, ...) fan out to both halves.
 
 UV ?= uv
-PY_SRC := backend
+PY_SRC := backend scripts
 FE_DIR := web
 PNPM ?= pnpm
 GITLEAKS ?= gitleaks

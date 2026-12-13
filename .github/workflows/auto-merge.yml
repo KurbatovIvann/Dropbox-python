@@ -1,0 +1,78 @@
+# Turn on GitHub auto-merge for agent PRs right after they open (ADR-003, DRO-14).
+# GitHub then merges once `merge-policy` and the other required checks are green.
+# Tier critical never auto-merges: this workflow turns auto-merge off for it, and `merge-policy`
+# fails while it is on. Only branches of this repository qualify (pushing one needs write
+# access); fork PRs are left alone. Paused when the repository variable AGENTS_PAUSED is true.
+#
+# Security: runs from the default branch (`pull_request_target`), never checks out PR code.
+name: auto-merge
+
+on:
+  pull_request_target:
+    branches: [main]
+    types: [opened, reopened, ready_for_review, synchronize, edited, labeled, unlabeled]
+
+permissions: {}
+
+concurrency:
+  group: auto-merge-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+env:
+  UV_VERSION: "0.11.32"
+
+jobs:
+  auto-merge:
+    name: auto-merge
+    if: >-
+      !github.event.pull_request.draft &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      vars.AGENTS_PAUSED != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+      - run: make be-install
+      - name: Compute the tier
+        id: tier
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
+          PR: ${{ github.event.pull_request.number }}
+          PYTHONPATH: scripts
+        run: echo "tier=$(uv run --locked python -m merge_policy tier --pr "$PR")" >> "$GITHUB_OUTPUT"
+      # The merge is done as the agents' bot (DRO-2), not as a person.
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        id: bot
+        with:
+          app-id: ${{ vars.AGENT_APP_ID }}
+          private-key: ${{ secrets.AGENT_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+      - name: Enable or disable auto-merge
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          TIER: ${{ steps.tier.outputs.tier }}
+          AUTO_MERGE_ON: ${{ github.event.pull_request.auto_merge != null }}
+        run: |
+          case "$TIER" in
+            low|medium|high)
+              gh pr merge "$PR" --auto --squash
+              echo "::notice title=auto-merge::tier $TIER, auto-merge enabled" ;;
+            critical)
+              if [[ "$AUTO_MERGE_ON" == "true" ]]; then gh pr merge "$PR" --disable-auto; fi
+              echo "::notice title=auto-merge::tier critical, a Code Owner merges by hand" ;;
+            *)
+              echo "::error title=auto-merge::unknown tier '$TIER'"; exit 1 ;;
+          esac
