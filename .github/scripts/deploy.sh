@@ -11,7 +11,8 @@
 # Rollback uses `vercel promote <last good dpl>`, never `vercel rollback`: Hobby refuses to roll
 # back more than one step, and after promote-based releases `vercel rollback` stays put (DRO-12).
 # The last good id is read from GitHub Deployments this script records (task deploy:vercel,
-# payload.vercel_deployment_id), so it is never guessed.
+# payload.vercel_deployment_id), so it is never guessed. A rollback target is used only if
+# valid_target accepts it: a dpl_ id of a READY production deployment of this Vercel project.
 #
 # Never print VERCEL_TOKEN or the database URL. Results go to the job summary and to
 # annotations (cloud agents cannot read Actions logs, only annotations).
@@ -21,6 +22,8 @@ API=${VERCEL_API:-https://api.vercel.com}
 TASK=deploy:vercel
 SUMMARY=${GITHUB_STEP_SUMMARY:-/dev/null}
 TMP=${RUNNER_TEMP:-$(mktemp -d)}
+DPL_RE='^dpl_[A-Za-z0-9]+$'
+BOT='github-actions[bot]'
 POLL_SECONDS=${POLL_SECONDS:-2}
 
 note() { echo "::notice title=deploy::$*"; echo "- $*" >>"$SUMMARY"; }
@@ -31,6 +34,9 @@ vc() { vercel --token "$VERCEL_TOKEN" "$@"; }
 # ---------------------------------------------------------------- build
 build() {
   : "${VERCEL_TOKEN:?}" "${VERCEL_ORG_ID:?}" "${VERCEL_PROJECT_ID:?}"
+  # `vercel pull` writes the production env values to .vercel/.env*; the build is their only
+  # reader, so they never outlive this phase, whatever its outcome.
+  trap 'rm -f .vercel/.env*' EXIT
   vc pull --yes --environment=production >/dev/null
   # vercel.json runs scripts/deploy/preview-migrate.sh first; it must skip on production,
   # where migrations run in the `migrate` phase with the DDL role.
@@ -61,12 +67,27 @@ migrate() {
 }
 
 # ---------------------------------------------------------------- release
-# Vercel deployment id behind a deployment host or the production domain.
-dpl_of() {
+# Vercel deployment (JSON) behind a deployment id, a deployment host or the production domain.
+vercel_deployment() {
   curl -fsS -H "Authorization: Bearer $VERCEL_TOKEN" \
-    "$API/v13/deployments/$1?teamId=$VERCEL_ORG_ID" | jq -r '.id // empty'
+    "$API/v13/deployments/$1?teamId=$VERCEL_ORG_ID"
 }
-serving() { dpl_of "$PROD_DOMAIN" 2>/dev/null || true; }
+dpl_of() { vercel_deployment "$1" | jq -r '.id // empty'; }
+# The id the production domain serves, or nothing if it is not a well-formed dpl_ id.
+serving() {
+  local id
+  id=$(dpl_of "$PROD_DOMAIN" 2>/dev/null) || true
+  [[ "$id" =~ $DPL_RE ]] && printf '%s\n' "$id"
+  return 0
+}
+
+# A rollback target must be a dpl_ id (checked before it reaches any command line) of a READY
+# production deployment of this project.
+valid_target() {
+  [[ "$1" =~ $DPL_RE ]] || return 1
+  vercel_deployment "$1" 2>/dev/null | jq -e --arg project "$VERCEL_PROJECT_ID" \
+    '.projectId == $project and .target == "production" and .readyState == "READY"' >/dev/null
+}
 
 wait_serving() {
   local i
@@ -117,21 +138,32 @@ gh_status() {
     -f log_url="$RUN_URL" >/dev/null
 }
 
-# Vercel id of the newest deployment this workflow recorded whose latest status is success.
+# Vercel id of the newest deployment this workflow recorded (created by $BOT) whose latest
+# status is success and whose id passes valid_target. Invalid candidates are skipped.
 last_good() {
-  local repo="repos/$GITHUB_REPOSITORY" id
-  for id in $(gh api "$repo/deployments?environment=production&task=$TASK&per_page=30" --jq '.[].id'); do
-    [[ "$id" == "$GH_DEPLOYMENT" ]] && continue
-    if [[ "$(gh api "$repo/deployments/$id/statuses?per_page=1" --jq '.[0].state // ""')" == success ]]; then
-      gh api "$repo/deployments/$id" --jq '.payload.vercel_deployment_id // ""'
+  local repo="repos/$GITHUB_REPOSITORY" id dpl
+  for id in $(gh api "$repo/deployments?environment=production&task=$TASK&per_page=30" \
+    --jq ".[] | select(.creator.login == \"$BOT\") | .id"); do
+    [[ "$id" =~ ^[0-9]+$ && "$id" != "$GH_DEPLOYMENT" ]] || continue
+    [[ "$(gh api "$repo/deployments/$id/statuses?per_page=1" --jq '.[0].state // ""')" == success ]] \
+      || continue
+    dpl=$(gh api "$repo/deployments/$id" --jq '.payload.vercel_deployment_id // ""') || continue
+    if valid_target "$dpl"; then
+      printf '%s\n' "$dpl"
       return 0
     fi
+    # stderr: stdout is the result. The rejected value itself is never printed.
+    note "skipped GitHub Deployment $id: its Vercel id is not a READY production deployment of this project" >&2
   done
 }
 
 rollback() {
   if [[ -z "$GOOD" ]]; then
-    err "no last known good deployment to roll back to; production may serve $DPL"
+    err "no validated last known good deployment to roll back to; refusing to roll back; production may serve $DPL"
+    return 1
+  fi
+  if ! valid_target "$GOOD"; then
+    err "the rollback target is no longer a READY production deployment of this project; refusing to promote it; production may serve $DPL"
     return 1
   fi
   if vc promote "$GOOD" --yes --timeout 3m >"$TMP/rollback.log" 2>&1 && wait_serving "$GOOD"; then
@@ -183,7 +215,12 @@ release() {
   GOOD=$(last_good) || GOOD=""
   if [[ -z "$GOOD" ]]; then
     GOOD=$(serving)
-    note "no successful GitHub Deployment yet; rollback target is the current one: ${GOOD:-none}"
+    valid_target "$GOOD" || GOOD=""
+    if [[ -n "$GOOD" ]]; then
+      note "no valid successful GitHub Deployment; rollback target is the current one: $GOOD"
+    else
+      note "no valid rollback target (no recorded or current production deployment passed validation); a failed release will not be rolled back"
+    fi
   fi
   PROMOTED=1
   vc promote "$DPL" --yes --timeout 3m >"$TMP/promote.log" 2>&1 || fail "vercel promote $DPL failed"

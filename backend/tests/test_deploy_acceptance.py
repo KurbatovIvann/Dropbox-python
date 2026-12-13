@@ -109,6 +109,11 @@ if url.startswith(api + os.environ["QA_STAGED_HOST"] + "?"):
     print(json.dumps({"id": os.environ["QA_NEW_DPL"]}))
 elif url.startswith(api + os.environ["QA_DOMAIN"] + "?"):
     print(json.dumps({"id": serving()}))
+elif url.startswith(api + "dpl_"):
+    # Every dpl_ id is a READY production deployment of this project, as in production.
+    dpl = url[len(api):].partition("?")[0]
+    print(json.dumps({"id": dpl, "projectId": os.environ["VERCEL_PROJECT_ID"],
+                      "target": "production", "readyState": "READY"}))
 elif url == staged + "/api/v1/healthz":
     if os.environ.get("QA_STAGED_DOWN"):
         sys.exit(22)
@@ -175,7 +180,9 @@ if len(parts) == 4 and body is not None:
     req = json.loads(body)
     dep = {"id": db["next_id"], "ref": req.get("ref"), "task": req.get("task", "deploy"),
            "environment": req.get("environment"), "payload": req.get("payload", {}),
-           "description": req.get("description"), "statuses": []}
+           "description": req.get("description"), "statuses": [],
+           # GitHub records who created it; the workflow's GITHUB_TOKEN is github-actions[bot].
+           "creator": {"login": "github-actions[bot]"}}
     db["next_id"] += 1
     deps.append(dep)
     log("gh create deployment %s %s" % (dep["id"], dep["payload"].get("vercel_deployment_id")))
@@ -222,6 +229,7 @@ def _deployment(dep_id: int, dpl: str, states: list[str], **extra: str) -> dict[
         "environment": "production",
         "payload": {"vercel_deployment_id": dpl},
         "statuses": [{"state": s} for s in states],  # newest first, as GitHub returns them
+        "creator": {"login": "github-actions[bot]"},
     }
     dep.update(extra)
     return dep

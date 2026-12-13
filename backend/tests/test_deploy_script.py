@@ -3,7 +3,9 @@
 The script runs with fake `vercel`, `curl`, `gh` and `make` first on PATH, so nothing reaches
 Vercel, GitHub or a database. The fakes share state through files in a temporary directory:
 `serving` is the deployment the production domain serves, `promotes` and `statuses` record
-what the script did, `created.json` is the GitHub Deployment it created.
+what the script did, `created.json` is the GitHub Deployment it created. Every `dpl_` id is a
+READY production deployment of project `prj_x` unless FAKE_PROJECT_<id>, FAKE_TARGET_<id> or
+FAKE_READY_<id> say otherwise; FAKE_FLIP_<id> makes it a preview after its first lookup.
 """
 
 import json
@@ -29,7 +31,7 @@ STAGED = "dbx-new.vercel.app"
 FAKE_VERCEL = r"""#!/usr/bin/env bash
 [[ "$1" == --token ]] && shift 2
 case "$1" in
-  pull) exit 0 ;;
+  pull) mkdir -p .vercel && echo 'DBX_SECRET=x' > .vercel/.env.production.local ;;
   build)
     env > "$STATE/build_env"
     [[ -n "${FAKE_BUILD_QUIET:-}" ]] || echo "preview-migrate: skipped (VERCEL_ENV=$VERCEL_ENV; x)"
@@ -65,6 +67,17 @@ case "$url" in
     [[ "$serving" == dpl_new && -n "${FAKE_NEW_BROKEN:-}" ]] && exit 22
     echo '{"status":"ok"}' ;;
   https://dropbox-python.vercel.app/) echo '<div id="root"></div>' ;;
+  *"/v13/deployments/dpl_"*)
+    id=${url#*/v13/deployments/}; id=${id%%\?*}
+    echo "$id" >> "$STATE/lookups"
+    p="FAKE_PROJECT_$id"; t="FAKE_TARGET_$id"; r="FAKE_READY_$id"; f="FAKE_FLIP_$id"
+    target=${!t:-production}
+    if [[ -n "${!f:-}" ]]; then
+      [[ -e "$STATE/seen_$id" ]] && target=preview
+      touch "$STATE/seen_$id"
+    fi
+    jq -n --arg id "$id" --arg p "${!p:-prj_x}" --arg t "$target" --arg r "${!r:-READY}" \
+      '{id: $id, projectId: $p, target: $t, readyState: $r}' ;;
   *) exit 6 ;;
 esac
 """
@@ -82,17 +95,18 @@ while (($#)); do
   esac
 done
 out() { if [[ -n "$jqexpr" ]]; then jq -r "$jqexpr"; else cat; fi; }
+dep() { echo "{\"id\": $1, \"creator\": {\"login\": \"${2:-github-actions[bot]}\"}}"; }
 case "$path" in
   */deployments) echo '{"id": 101}' | out ;;
   */deployments/101/statuses)
     printf '%s\n' "${fields[@]}" | sed -n 's/^state=//p' >> "$STATE/statuses" ;;
-  */deployments\?*) one='[{"id": 7}]'; echo "${FAKE_GH_DEPLOYMENTS:-$one}" | out ;;
+  */deployments\?*) one="[$(dep 7)]"; echo "${FAKE_GH_DEPLOYMENTS:-$one}" | out ;;
   */deployments/*/statuses\?*)
     id=${path%/statuses*}; id=${id##*/}
     var="FAKE_GH_STATE_$id"; echo "[{\"state\": \"${!var:-success}\"}]" | out ;;
   */deployments/*)
-    id=${path##*/}
-    echo "{\"payload\": {\"vercel_deployment_id\": \"dpl_good$id\"}}" | out ;;
+    id=${path##*/}; var="FAKE_GH_DPL_$id"
+    jq -n --arg d "${!var-dpl_good$id}" '{payload: {vercel_deployment_id: $d}}' | out ;;
   *) exit 4 ;;
 esac
 """
@@ -146,6 +160,10 @@ def run(tmp_path: Path, phase: str, **env: str) -> subprocess.CompletedProcess[s
     )
 
 
+def deps(*ids: int, creator: str = "github-actions[bot]") -> str:
+    return json.dumps([{"id": i, "creator": {"login": creator}} for i in ids])
+
+
 def lines(tmp_path: Path, name: str) -> list[str]:
     path = tmp_path / "state" / name
     return path.read_text().split() if path.exists() else []
@@ -196,7 +214,7 @@ def test_last_good_skips_deployments_whose_latest_status_is_not_success(tmp_path
         tmp_path,
         "release",
         FAKE_NEW_BROKEN="1",
-        FAKE_GH_DEPLOYMENTS='[{"id": 101}, {"id": 9}, {"id": 8}, {"id": 7}]',
+        FAKE_GH_DEPLOYMENTS=deps(101, 9, 8, 7),
         FAKE_GH_STATE_9="failure",
         FAKE_GH_STATE_8="in_progress",
     )
@@ -227,6 +245,72 @@ def test_failed_rollback_is_reported(tmp_path: Path) -> None:
     assert lines(tmp_path, "statuses") == ["in_progress", "failure"]
 
 
+INJECTED = "::error::injected"
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"FAKE_TARGET_dpl_good9": "preview"},
+        {"FAKE_PROJECT_dpl_good9": "prj_other"},
+        {"FAKE_READY_dpl_good9": "ERROR"},
+        {"FAKE_GH_DPL_9": "--yes"},
+        {"FAKE_GH_DPL_9": f"dpl_good9\n{INJECTED}"},
+        {"FAKE_GH_DPL_9": ""},
+    ],
+    ids=["preview", "other-project", "not-ready", "dashes", "newline", "empty"],
+)
+def test_last_good_skips_an_invalid_rollback_target(tmp_path: Path, bad: dict[str, str]) -> None:
+    result = run(tmp_path, "release", FAKE_NEW_BROKEN="1", FAKE_GH_DEPLOYMENTS=deps(9, 7), **bad)
+    assert result.returncode == 1
+    assert lines(tmp_path, "promotes") == ["dpl_new", "dpl_good7"]
+    assert serving(tmp_path) == "dpl_good7"
+    assert "skipped GitHub Deployment 9" in result.stdout + result.stderr
+    printed = result.stdout + result.stderr + (tmp_path / "summary.md").read_text()
+    assert "--yes" not in printed
+    assert INJECTED not in printed
+
+
+@pytest.mark.parametrize("dpl", ["--yes", f"dpl_x\n{INJECTED}"], ids=["dashes", "newline"])
+def test_a_malformed_id_never_reaches_a_command_line(tmp_path: Path, dpl: str) -> None:
+    run(tmp_path, "release", FAKE_NEW_BROKEN="1", FAKE_GH_DEPLOYMENTS=deps(9, 7), FAKE_GH_DPL_9=dpl)
+    looked_up = (tmp_path / "state" / "lookups").read_text()
+    assert "--yes" not in looked_up
+    assert INJECTED not in looked_up
+
+
+def test_last_good_skips_records_not_created_by_github_actions(tmp_path: Path) -> None:
+    listing = json.loads(deps(9, creator="someone")) + json.loads(deps(7))
+    result = run(tmp_path, "release", FAKE_NEW_BROKEN="1", FAKE_GH_DEPLOYMENTS=json.dumps(listing))
+    assert result.returncode == 1
+    assert lines(tmp_path, "promotes") == ["dpl_new", "dpl_good7"]
+    assert "dpl_good9" not in lines(tmp_path, "lookups")
+
+
+def test_an_invalid_serving_fallback_is_refused(tmp_path: Path) -> None:
+    result = run(
+        tmp_path,
+        "release",
+        FAKE_NEW_BROKEN="1",
+        FAKE_GH_DEPLOYMENTS=deps(9),
+        FAKE_TARGET_dpl_good9="preview",
+        FAKE_TARGET_dpl_old="preview",
+    )
+    assert result.returncode == 1
+    assert lines(tmp_path, "promotes") == ["dpl_new"]
+    assert "no validated last known good deployment" in result.stdout
+    assert "refusing to roll back" in result.stdout
+    assert lines(tmp_path, "statuses") == ["in_progress", "failure"]
+
+
+def test_rollback_revalidates_the_target_right_before_promote(tmp_path: Path) -> None:
+    result = run(tmp_path, "release", FAKE_NEW_BROKEN="1", FAKE_FLIP_dpl_good7="1")
+    assert result.returncode == 1
+    assert lines(tmp_path, "promotes") == ["dpl_new"]
+    assert "refusing to promote it" in result.stdout
+    assert lines(tmp_path, "statuses") == ["in_progress", "failure"]
+
+
 def test_failed_vercel_deploy_stops_before_any_record_or_promote(tmp_path: Path) -> None:
     result = run(tmp_path, "release", FAKE_DEPLOY_FAIL="1")
     assert result.returncode == 1
@@ -253,6 +337,15 @@ def test_build_checks_runtime_static_output_and_production_env(tmp_path: Path) -
     assert result.returncode == 0, result.stdout + result.stderr
     assert "VERCEL_ENV=production" in (tmp_path / "state" / "build_env").read_text()
     assert "runtime python3.13" in result.stdout
+
+
+@pytest.mark.parametrize("build_exit", ["0", "1"], ids=["success", "failure"])
+def test_build_removes_the_pulled_env_files(tmp_path: Path, build_exit: str) -> None:
+    result = run(tmp_path, "build", FAKE_BUILD_EXIT=build_exit)
+    assert result.returncode == int(build_exit), result.stdout + result.stderr
+    vercel_dir = tmp_path / "work" / ".vercel"
+    assert vercel_dir.is_dir()
+    assert list(vercel_dir.glob(".env*")) == []
 
 
 def test_build_fails_when_the_runtime_differs_from_python_version(tmp_path: Path) -> None:
