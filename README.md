@@ -9,7 +9,7 @@ Planning and work tracking live in Linear (team DRO).
 | Path | What |
 | -- | -- |
 | `web/` | React 19 SPA: Vite, strict TypeScript, TanStack Router + Query, Tailwind CSS v4 + shadcn/ui |
-| `Makefile` | The single entry point: `make help` lists the targets |
+| `Makefile` | The single entry point: `make help` lists the targets (`fe-*` frontend, `be-*` backend) |
 
 ## Frontend (`web/`)
 
@@ -18,7 +18,7 @@ Requirements: Node.js 22+ and pnpm 10 (`corepack enable` picks the version pinne
 ```sh
 make dev              # Vite dev server on http://localhost:5173 (proxies /api to :8000)
 make check            # Prettier check, ESLint, tsc --noEmit, Vitest
-make web-e2e-install  # once per machine: download Playwright Chromium
+make fe-e2e-install   # once per machine: download Playwright Chromium
 make e2e              # Playwright smoke test against a local production build
 ```
 
