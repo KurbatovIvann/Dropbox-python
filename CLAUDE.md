@@ -12,7 +12,7 @@ Linear MCP server. An environment without Linear access has no decision context:
 | Read this | When | Link |
 | -- | -- | -- |
 | **Agent conventions** | Before any action in Linear: statuses, labels, claiming, handoff format, when to stop | <https://linear.app/showzy-v2/document/agent-conventions-cc91bc0f6def> |
-| **Decision log (ADR)** | Before a design choice: ADR-001…009 (process, risk tiers, stack, hosting, auth, deploy, harness) | <https://linear.app/showzy-v2/document/decision-log-adr-44fb07895336> |
+| **Decision log (ADR)** | Before a design choice: ADR-001…010 (process, risk tiers, stack, hosting, auth, deploy, harness) | <https://linear.app/showzy-v2/document/decision-log-adr-44fb07895336> |
 | **Templates** | When writing a spec, ticket, bug or incident | <https://linear.app/showzy-v2/document/templates-8d36481e949a> |
 | The issue itself | Always: description, "Agent notes", latest handoff comment | `DRO-<n>` |
 
@@ -45,7 +45,7 @@ Everything written in Linear, code, commits, branches and PRs is in **English** 
    links the issue. Up to ~400 changed lines excluding tests; bigger work is split into sub-issues.
 6. Move the issue to In Review and leave **exactly one** handoff comment (format in "Agent conventions" §4).
 
-After the PR opens: QA adds acceptance tests, then the Reviewer (and Security for tier `high`+)
+After the PR opens: QA adds acceptance tests (ADR-010), then the Reviewer (and Security for tier `high`+)
 give verdicts, then the Steward does fix rounds. A **fix round** is one Reviewer "request changes"
 verdict answered by a push; CI-only fixes and merges from `main` do not count. Only the Steward
 adds `fix-round-1` / `fix-round-2`.

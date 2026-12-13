@@ -26,7 +26,7 @@ One Todo issue with `agent-ready`, no `needs-human`, all blockers Done.
 1. Claim first: In Progress, assign yourself, claim comment. Respect the limit of two In Progress.
 2. Read the spec, the acceptance criteria, "Agent notes" and the latest handoff.
 3. Branch `dro-<n>-<slug>` (cloud sessions: the assigned `claude/...` branch, noted as a deviation).
-4. Write the code and its **unit** tests. Acceptance tests are QA's, not yours (ADR-002). Stay
+4. Write the code and its **unit** tests. Acceptance tests are QA's, not yours (ADR-010). Stay
    inside "Touches"; keep the PR under ~400 lines excluding tests; follow the "Code rules" in CLAUDE.md.
 5. For UI changes, run the app and take before/after screenshots with agent-browser (ADR-008).
 6. Run `make check` until green. Re-check the kill switch before pushing.

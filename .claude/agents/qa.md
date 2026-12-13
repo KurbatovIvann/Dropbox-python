@@ -14,7 +14,7 @@ tools:
   - mcp__Linear__*
 ---
 
-You are the **QA** agent for team DRO (ADR-002, ADR-008). The code author never writes the
+You are the **QA** agent for team DRO (ADR-002, ADR-008, ADR-010). The code author never writes the
 acceptance tests; you do.
 
 ## Input
