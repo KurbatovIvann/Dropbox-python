@@ -1,0 +1,72 @@
+# Deterministic merge gate (ADR-003, DRO-14). Posts the commit status `merge-policy` on a PR's
+# HEAD: pending until the reviews its risk tier needs are in, success when they are, failure when
+# a review failed or the policy cannot be evaluated (it fails closed).
+#
+# Security: `pull_request_target`, `status` and `schedule` run this file and the script from the
+# default branch, never from the PR, so a PR cannot change the gate that judges it. The job never
+# checks out PR code and passes no PR text into shell commands.
+name: merge-policy
+
+on:
+  pull_request_target:
+    branches: [main]
+    types: [opened, synchronize, reopened, edited, labeled, unlabeled, ready_for_review]
+  # A review status (ai-review, qa, security-review) landed on some commit.
+  status:
+  # Reviews (Code Owner approval) and Linear label changes send no event this workflow can
+  # trust, so open PRs are also re-evaluated on a timer.
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: PR number (empty = every open PR into main)
+        required: false
+        type: number
+
+permissions: {}
+
+concurrency:
+  group: merge-policy-${{ github.event.pull_request.number || github.event.sha || inputs.pr || 'all' }}
+  cancel-in-progress: true
+
+env:
+  UV_VERSION: "0.11.32"
+
+jobs:
+  evaluate:
+    name: evaluate
+    # Our own status must not trigger another round.
+    if: github.event_name != 'status' || github.event.context != 'merge-policy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+      statuses: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+      - run: make be-install
+      - name: Evaluate and post the merge-policy status
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
+          AGENTS_PAUSED: ${{ vars.AGENTS_PAUSED }}
+          EVENT: ${{ github.event_name }}
+          PR: ${{ github.event.pull_request.number || inputs.pr }}
+          SHA: ${{ github.event.sha }}
+          PYTHONPATH: scripts
+        run: |
+          case "$EVENT" in
+            pull_request_target) target=(--pr "$PR") ;;
+            status) target=(--sha "$SHA") ;;
+            workflow_dispatch) if [[ -n "$PR" ]]; then target=(--pr "$PR"); else target=(--all-open); fi ;;
+            *) target=(--all-open) ;;
+          esac
+          uv run --locked python -m merge_policy evaluate "${target[@]}" --post

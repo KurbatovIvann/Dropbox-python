@@ -1,0 +1,104 @@
+# Path → risk tier map for the `merge-policy` check (ADR-003, DRO-14).
+#
+# A changed file gets the HIGHEST tier among the rules whose patterns match it; a file that
+# matches no rule gets `default`. A PR's path tier is the highest tier among its files
+# (for a rename, both the old and the new path count).
+#
+# Patterns are matched against the full path from the repo root:
+#   `*` matches within one path segment, `**` matches any number of segments, `?` one character.
+#
+# This file, the script and the workflows are tier critical (CODEOWNERS), so an agent cannot
+# weaken the gate it is checked by.
+
+default: medium
+
+rules:
+  low:
+    # Docs, tests and linter-only changes (ADR-003 "low").
+    - "**/*.md"
+    - "docs/**"
+    - "backend/tests/**"
+    - "scripts/*/tests/**"
+    - "web/e2e/**"
+    - "web/src/**/*.test.ts"
+    - "web/src/**/*.test.tsx"
+    - ".prettierignore"
+    - "web/.prettierrc*"
+
+  high:
+    # Auth, permissions and sharing; upload and storage.
+    - "backend/dbx/**/*auth*"
+    - "backend/dbx/**/*auth*/**"
+    - "backend/dbx/**/*permission*"
+    - "backend/dbx/**/*access*"
+    - "backend/dbx/**/*shar*"
+    - "backend/dbx/**/*shar*/**"
+    - "backend/dbx/**/*storage*"
+    - "backend/dbx/**/*storage*/**"
+    - "backend/dbx/**/*upload*"
+    - "backend/dbx/**/*download*"
+    - "web/src/features/auth/**"
+    - "web/src/features/sharing/**"
+    - "web/src/features/upload*/**"
+    # Non-destructive migrations (destructive ones live in contract/, see critical).
+    - "backend/migrations/**"
+    # New or changed dependencies.
+    - "pyproject.toml"
+    - "uv.lock"
+    - "**/package.json"
+    - "**/pnpm-lock.yaml"
+    - "**/pnpm-workspace.yaml"
+    # Visual baselines.
+    - "web/e2e/**/*-snapshots/**"
+    # Local infrastructure and environment shape.
+    - "compose.yaml"
+    - ".env.example"
+
+  critical:
+    # Agent rules.
+    - ".claude/**"
+    - "CLAUDE.md"
+    - "REVIEW.md"
+    # CI, workflows (deploy included), CODEOWNERS and the ruleset copy.
+    - ".github/**"
+    - "CODEOWNERS"
+    - "docs/CODEOWNERS"
+    # The merge policy itself.
+    - "policy/**"
+    - "scripts/merge_policy/**"
+    # Deploy and production infrastructure.
+    - "scripts/deploy/**"
+    - "Makefile"
+    - "vercel.json"
+    # Destructive migrations (expand → migrate → contract).
+    - "backend/migrations/contract/**"
+    # Anything that looks like secrets or environment files.
+    - "**/.env"
+    - "**/.env.*"
+    - "**/*.pem"
+
+# Deleting a test file weakens the tests (ADR-003 "high"), even though editing one is low.
+deleted_tests:
+  tier: high
+  paths:
+    - "backend/tests/**"
+    - "scripts/*/tests/**"
+    - "web/e2e/**"
+    - "web/src/**/*.test.ts"
+    - "web/src/**/*.test.tsx"
+
+# Commit statuses that must be `success` on the PR's HEAD commit for each tier.
+# The names are the contract with the review agents (CLAUDE.md, .claude/agents/):
+#   ai-review        Reviewer verdict: success = APPROVE with no Important findings
+#   qa               QA verdict: acceptance tests from the spec pass
+#   security-review  Security verdict: no open findings
+# CI checks (lint, typecheck, tests, security) are required by the ruleset itself.
+required_statuses:
+  low: [ai-review]
+  medium: [ai-review, qa]
+  high: [ai-review, qa, security-review]
+  critical: [ai-review, qa, security-review]
+
+# Logins whose statuses count. Empty = any account with write access. After DRO-3 gives agents
+# their own GitHub App identity, list the bot here so a status cannot be forged by hand.
+trusted_status_creators: []
