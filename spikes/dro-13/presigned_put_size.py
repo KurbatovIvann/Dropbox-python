@@ -51,6 +51,7 @@ def make_client():  # type: ignore[no-untyped-def]
         endpoint_url=env("S3_ENDPOINT"),
         aws_access_key_id=env("S3_ACCESS_KEY"),
         aws_secret_access_key=env("S3_SECRET_KEY"),
+        aws_session_token=os.environ.get("S3_SESSION_TOKEN") or None,
         region_name=os.environ.get("S3_REGION", "auto"),
         config=Config(signature_version="s3v4", s3={"addressing_style": "path"}),
     )

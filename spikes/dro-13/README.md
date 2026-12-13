@@ -29,4 +29,7 @@ S3_BUCKET=dbx-preview S3_REGION=auto \
 uv run --no-project --with boto3 python spikes/dro-13/presigned_put_size.py
 ```
 
+Temporary R2 credentials (`POST /accounts/{id}/r2/temp-access-credentials`, scoped to
+`dbx-preview` and the `spike-dro-13/` prefix) also work: set `S3_SESSION_TOKEN` as well.
+
 The script prints only the endpoint host, bucket, signed header names, status codes and sizes.
