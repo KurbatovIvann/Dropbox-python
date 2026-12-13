@@ -1,0 +1,346 @@
+"""Unit tests for .github/scripts/deploy.sh and deploy.yml (DRO-20).
+
+The script runs with fake `vercel`, `curl`, `gh` and `make` first on PATH, so nothing reaches
+Vercel, GitHub or a database. The fakes share state through files in a temporary directory:
+`serving` is the deployment the production domain serves, `promotes` and `statuses` record
+what the script did, `created.json` is the GitHub Deployment it created.
+"""
+
+import json
+import os
+import shutil
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+
+ROOT = Path(__file__).resolve().parents[2]
+SCRIPT = ROOT / ".github" / "scripts" / "deploy.sh"
+WORKFLOW = ROOT / ".github" / "workflows" / "deploy.yml"
+BASH = shutil.which("bash") or "/bin/bash"
+TOKEN = "fake-token-for-tests"  # noqa: S105 - fake value
+DB_URL = "postgresql://dbx_migrator:s3cret@ep-x.eu-central-1.aws.neon.tech/neondb"
+POOLED = "postgresql://dbx_migrator:s3cret@ep-x-pooler.eu-central-1.aws.neon.tech/neondb"
+DOMAIN = "dropbox-python.vercel.app"
+STAGED = "dbx-new.vercel.app"
+
+FAKE_VERCEL = r"""#!/usr/bin/env bash
+[[ "$1" == --token ]] && shift 2
+case "$1" in
+  pull) exit 0 ;;
+  build)
+    env > "$STATE/build_env"
+    [[ -n "${FAKE_BUILD_QUIET:-}" ]] || echo "preview-migrate: skipped (VERCEL_ENV=$VERCEL_ENV; x)"
+    mkdir -p .vercel/output/static .vercel/output/functions/index.func
+    echo '<div id="root"></div>' > .vercel/output/static/index.html
+    echo "{\"runtime\": \"${FAKE_RUNTIME:-python3.13}\"}" \
+      > .vercel/output/functions/index.func/.vc-config.json
+    exit "${FAKE_BUILD_EXIT:-0}" ;;
+  deploy)
+    [[ -n "${FAKE_DEPLOY_FAIL:-}" ]] && { echo "deploy error" >&2; exit 1; }
+    echo "https://dbx-new.vercel.app" ;;
+  curl)
+    [[ " $* " == *" --no-color "* ]] && exit 2
+    case "$2" in
+      /api/v1/healthz) ok='{"status":"ok"}'; echo "${FAKE_STAGED_HEALTH:-$ok}" ;;
+      /api/v1/readyz) exit 22 ;;
+    esac ;;
+  promote)
+    echo "$2" >> "$STATE/promotes"
+    [[ " ${FAKE_PROMOTE_FAIL:-} " == *" $2 "* ]] && exit 1
+    echo "$2" > "$STATE/serving" ;;
+  *) exit 3 ;;
+esac
+"""
+
+FAKE_CURL = r"""#!/usr/bin/env bash
+url="${*: -1}"
+serving=$(cat "$STATE/serving")
+case "$url" in
+  *"/v13/deployments/dbx-new.vercel.app?"*) echo '{"id":"dpl_new"}' ;;
+  *"/v13/deployments/dropbox-python.vercel.app?"*) echo "{\"id\":\"$serving\"}" ;;
+  https://dropbox-python.vercel.app/api/v1/healthz)
+    [[ "$serving" == dpl_new && -n "${FAKE_NEW_BROKEN:-}" ]] && exit 22
+    echo '{"status":"ok"}' ;;
+  https://dropbox-python.vercel.app/) echo '<div id="root"></div>' ;;
+  *) exit 6 ;;
+esac
+"""
+
+FAKE_GH = r"""#!/usr/bin/env bash
+shift  # api
+path=$1; shift
+jqexpr=""; write=""; fields=()
+while (($#)); do
+  case "$1" in
+    --jq) jqexpr=$2; shift 2 ;;
+    --input) cat > "$STATE/created.json"; write=1; shift 2 ;;
+    -f) fields+=("$2"); write=1; shift 2 ;;
+    *) shift ;;
+  esac
+done
+out() { if [[ -n "$jqexpr" ]]; then jq -r "$jqexpr"; else cat; fi; }
+case "$path" in
+  */deployments) echo '{"id": 101}' | out ;;
+  */deployments/101/statuses)
+    printf '%s\n' "${fields[@]}" | sed -n 's/^state=//p' >> "$STATE/statuses" ;;
+  */deployments\?*) one='[{"id": 7}]'; echo "${FAKE_GH_DEPLOYMENTS:-$one}" | out ;;
+  */deployments/*/statuses\?*)
+    id=${path%/statuses*}; id=${id##*/}
+    var="FAKE_GH_STATE_$id"; echo "[{\"state\": \"${!var:-success}\"}]" | out ;;
+  */deployments/*)
+    id=${path##*/}
+    echo "{\"payload\": {\"vercel_deployment_id\": \"dpl_good$id\"}}" | out ;;
+  *) exit 4 ;;
+esac
+"""
+
+FAKE_MAKE = """#!/bin/sh
+printf '%s\\n' "$*" > "$STATE/make_args"
+env > "$STATE/make_env"
+exit "${FAKE_MAKE_EXIT:-0}"
+"""
+
+
+def run(tmp_path: Path, phase: str, **env: str) -> subprocess.CompletedProcess[str]:
+    bin_dir = tmp_path / "bin"
+    state = tmp_path / "state"
+    work = tmp_path / "work"
+    for d in (bin_dir, state, work):
+        d.mkdir(exist_ok=True)
+    for name, body in (("vercel", FAKE_VERCEL), ("curl", FAKE_CURL), ("gh", FAKE_GH)):
+        (bin_dir / name).write_text(body)
+        (bin_dir / name).chmod(0o755)
+    (bin_dir / "make").write_text(FAKE_MAKE)
+    (bin_dir / "make").chmod(0o755)
+    (work / ".python-version").write_text("3.13\n")
+    if not (state / "serving").exists():
+        (state / "serving").write_text("dpl_old\n")
+    base = {
+        "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+        "STATE": str(state),
+        "RUNNER_TEMP": str(tmp_path),
+        "GITHUB_STEP_SUMMARY": str(tmp_path / "summary.md"),
+        "VERCEL_TOKEN": TOKEN,
+        "VERCEL_ORG_ID": "team_x",
+        "VERCEL_PROJECT_ID": "prj_x",
+        "PROD_DOMAIN": DOMAIN,
+        "GH_TOKEN": "gh-token",
+        "GITHUB_REPOSITORY": "owner/repo",
+        "GITHUB_SHA": "abc123",
+        "POLL_SECONDS": "0",
+        "PROMOTE_WAIT_TRIES": "3",
+        "WATCH_SECONDS": "0",
+        "WATCH_INTERVAL": "0",
+    }
+    return subprocess.run(  # noqa: S603 - fixed argv, test-only environment
+        [BASH, str(SCRIPT), phase],
+        cwd=work,
+        env=base | env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+
+
+def lines(tmp_path: Path, name: str) -> list[str]:
+    path = tmp_path / "state" / name
+    return path.read_text().split() if path.exists() else []
+
+
+def serving(tmp_path: Path) -> str:
+    return (tmp_path / "state" / "serving").read_text().strip()
+
+
+# ---------------------------------------------------------------- release
+
+
+def test_release_stages_smokes_promotes_and_records_success(tmp_path: Path) -> None:
+    result = run(tmp_path, "release")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert lines(tmp_path, "promotes") == ["dpl_new"]
+    assert serving(tmp_path) == "dpl_new"
+    assert lines(tmp_path, "statuses") == ["in_progress", "success"]
+    created = json.loads((tmp_path / "state" / "created.json").read_text())
+    assert created["task"] == "deploy:vercel"
+    assert created["environment"] == "production"
+    assert created["ref"] == "abc123"
+    assert created["required_contexts"] == []
+    assert created["payload"]["vercel_deployment_id"] == "dpl_new"
+    assert "staged /readyz: not ready" in result.stdout
+
+
+def test_failed_staged_smoke_never_promotes(tmp_path: Path) -> None:
+    result = run(tmp_path, "release", FAKE_STAGED_HEALTH='{"status":"down"}')
+    assert result.returncode == 1
+    assert lines(tmp_path, "promotes") == []
+    assert serving(tmp_path) == "dpl_old"
+    assert lines(tmp_path, "statuses") == ["in_progress", "failure"]
+    assert "production unchanged" in result.stdout
+
+
+def test_failed_post_deploy_check_promotes_the_last_good_deployment(tmp_path: Path) -> None:
+    result = run(tmp_path, "release", FAKE_NEW_BROKEN="1")
+    assert result.returncode == 1
+    assert lines(tmp_path, "promotes") == ["dpl_new", "dpl_good7"]
+    assert serving(tmp_path) == "dpl_good7"
+    assert lines(tmp_path, "statuses") == ["in_progress", "failure"]
+    assert "rolled back: production serves dpl_good7" in result.stdout
+
+
+def test_last_good_skips_deployments_whose_latest_status_is_not_success(tmp_path: Path) -> None:
+    result = run(
+        tmp_path,
+        "release",
+        FAKE_NEW_BROKEN="1",
+        FAKE_GH_DEPLOYMENTS='[{"id": 101}, {"id": 9}, {"id": 8}, {"id": 7}]',
+        FAKE_GH_STATE_9="failure",
+        FAKE_GH_STATE_8="in_progress",
+    )
+    assert result.returncode == 1
+    assert lines(tmp_path, "promotes") == ["dpl_new", "dpl_good7"]
+
+
+def test_without_a_recorded_good_deployment_rollback_uses_the_one_serving_before(
+    tmp_path: Path,
+) -> None:
+    result = run(tmp_path, "release", FAKE_NEW_BROKEN="1", FAKE_GH_DEPLOYMENTS="[]")
+    assert result.returncode == 1
+    assert lines(tmp_path, "promotes") == ["dpl_new", "dpl_old"]
+    assert serving(tmp_path) == "dpl_old"
+
+
+def test_failed_promote_still_restores_the_last_good_deployment(tmp_path: Path) -> None:
+    result = run(tmp_path, "release", FAKE_PROMOTE_FAIL="dpl_new")
+    assert result.returncode == 1
+    assert lines(tmp_path, "promotes") == ["dpl_new", "dpl_good7"]
+    assert lines(tmp_path, "statuses") == ["in_progress", "failure"]
+
+
+def test_failed_rollback_is_reported(tmp_path: Path) -> None:
+    result = run(tmp_path, "release", FAKE_NEW_BROKEN="1", FAKE_PROMOTE_FAIL="dpl_good7")
+    assert result.returncode == 1
+    assert "ROLLBACK FAILED" in result.stdout
+    assert lines(tmp_path, "statuses") == ["in_progress", "failure"]
+
+
+def test_failed_vercel_deploy_stops_before_any_record_or_promote(tmp_path: Path) -> None:
+    result = run(tmp_path, "release", FAKE_DEPLOY_FAIL="1")
+    assert result.returncode == 1
+    assert not (tmp_path / "state" / "created.json").exists()
+    assert lines(tmp_path, "promotes") == []
+
+
+def test_staged_smoke_never_passes_no_color_to_vercel_curl(tmp_path: Path) -> None:
+    # The fake `vercel curl` exits 2 on --no-color, which would fail the smoke.
+    assert run(tmp_path, "release").returncode == 0
+
+
+def test_release_never_prints_the_token(tmp_path: Path) -> None:
+    result = run(tmp_path, "release", FAKE_NEW_BROKEN="1")
+    assert TOKEN not in result.stdout + result.stderr
+    assert TOKEN not in (tmp_path / "summary.md").read_text()
+
+
+# ---------------------------------------------------------------- build
+
+
+def test_build_checks_runtime_static_output_and_production_env(tmp_path: Path) -> None:
+    result = run(tmp_path, "build")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "VERCEL_ENV=production" in (tmp_path / "state" / "build_env").read_text()
+    assert "runtime python3.13" in result.stdout
+
+
+def test_build_fails_when_the_runtime_differs_from_python_version(tmp_path: Path) -> None:
+    result = run(tmp_path, "build", FAKE_RUNTIME="python3.12")
+    assert result.returncode == 1
+    assert "want python3.13" in result.stdout
+
+
+def test_build_fails_unless_preview_migrate_reports_a_skip(tmp_path: Path) -> None:
+    result = run(tmp_path, "build", FAKE_BUILD_QUIET="1")
+    assert result.returncode == 1
+    assert "preview-migrate" in result.stdout
+
+
+def test_failed_build_fails(tmp_path: Path) -> None:
+    assert run(tmp_path, "build", FAKE_BUILD_EXIT="1").returncode == 1
+
+
+# ---------------------------------------------------------------- migrate
+
+
+def test_migrate_runs_be_migrate_as_production_with_the_direct_url(tmp_path: Path) -> None:
+    result = run(tmp_path, "migrate", DATABASE_URL_MIGRATIONS=DB_URL)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert lines(tmp_path, "make_args") == ["be-migrate"]
+    env = dict(
+        line.split("=", 1)
+        for line in (tmp_path / "state" / "make_env").read_text().splitlines()
+        if "=" in line
+    )
+    assert env["DBX_MIGRATIONS_DATABASE_URL"] == DB_URL
+    assert env["DBX_ENVIRONMENT"] == "production"
+    assert env["UV_LOCKED"] == "1"
+    assert "DATABASE_URL_MIGRATIONS" not in env
+
+
+@pytest.mark.parametrize("url", ["", POOLED])
+def test_migrate_refuses_a_missing_or_pooled_url(tmp_path: Path, url: str) -> None:
+    result = run(tmp_path, "migrate", DATABASE_URL_MIGRATIONS=url)
+    assert result.returncode == 1
+    assert not (tmp_path / "state" / "make_args").exists()
+
+
+def test_failed_migration_stops_the_run(tmp_path: Path) -> None:
+    result = run(tmp_path, "migrate", DATABASE_URL_MIGRATIONS=DB_URL, FAKE_MAKE_EXIT="2")
+    assert result.returncode == 1
+    assert "nothing was deployed" in result.stdout
+    assert "s3cret" not in result.stdout + result.stderr
+
+
+def test_unknown_phase_is_rejected(tmp_path: Path) -> None:
+    assert run(tmp_path, "rollback").returncode == 2
+
+
+# ---------------------------------------------------------------- workflow
+
+
+def workflow() -> dict[Any, Any]:
+    loaded: dict[Any, Any] = yaml.safe_load(WORKFLOW.read_text())
+    return loaded
+
+
+def test_workflow_runs_on_main_in_production_without_cancelling() -> None:
+    wf = workflow()
+    assert wf[True]["push"]["branches"] == ["main"]  # YAML 1.1 reads `on` as True
+    assert "workflow_dispatch" in wf[True]
+    assert wf["concurrency"] == {"group": "production-deploy", "cancel-in-progress": False}
+    job = wf["jobs"]["deploy"]
+    assert job["environment"] == "production"
+    assert "AGENTS_PAUSED" in job["if"]
+
+
+def test_workflow_builds_then_migrates_then_releases_with_scoped_secrets() -> None:
+    steps = workflow()["jobs"]["deploy"]["steps"]
+    phases = [s["run"].split()[-1] for s in steps if "deploy.sh" in s.get("run", "")]
+    assert phases == ["build", "migrate", "release"]
+    for step in steps:
+        env = step.get("env", {})
+        has_db = "DATABASE_URL_MIGRATIONS" in env
+        assert has_db == step.get("run", "").endswith("deploy.sh migrate"), step.get("name")
+
+
+def test_workflow_pins_actions_to_a_sha() -> None:
+    for step in workflow()["jobs"]["deploy"]["steps"]:
+        if "uses" in step:
+            assert len(step["uses"].split("@")[1]) == 40, step["uses"]
+
+
+def test_spike_files_are_gone() -> None:
+    assert not (ROOT / ".github" / "workflows" / "deploy-spike.yml").exists()
+    assert not (ROOT / ".github" / "scripts" / "deploy-spike.sh").exists()
