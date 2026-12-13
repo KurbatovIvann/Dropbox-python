@@ -34,6 +34,9 @@ jobs:
     name: lint
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    env:
+      # Ruff findings become PR annotations.
+      RUFF_OUTPUT_FORMAT: github
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -100,6 +103,7 @@ jobs:
       DBX_STORAGE_ENDPOINT_URL: http://127.0.0.1:9000
       # Turns on backend/tests/integration (skipped locally unless set).
       DBX_INTEGRATION: "1"
+      MINIO_IMAGE: quay.io/minio/minio:RELEASE.2025-09-07T16-13-09Z
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -107,14 +111,17 @@ jobs:
       # Service containers cannot pass `server /data` to MinIO, so start it by hand.
       - name: Start MinIO
         run: |
-          docker run -d --name minio -p 9000:9000 \
-            -e MINIO_ROOT_USER=dbx -e MINIO_ROOT_PASSWORD=dbx-ci-only \
-            minio/minio:RELEASE.2025-09-07T16-13-09Z server /data
+          if ! out=$(docker run -d --name minio -p 9000:9000 \
+              -e MINIO_ROOT_USER=dbx -e MINIO_ROOT_PASSWORD=dbx-ci-only \
+              "$MINIO_IMAGE" server /data 2>&1); then
+            echo "::error title=MinIO did not start::$(echo "$out" | tail -n 3 | tr '\n' ' ')"
+            exit 1
+          fi
           for _ in $(seq 1 30); do
             curl -fsS http://127.0.0.1:9000/minio/health/live && exit 0
             sleep 1
           done
-          docker logs minio
+          echo "::error title=MinIO not healthy::$(docker logs minio 2>&1 | tail -n 3 | tr '\n' ' ')"
           exit 1
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
