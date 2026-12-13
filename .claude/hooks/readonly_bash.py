@@ -82,6 +82,10 @@ GH_POST_ALLOWED = [
     re.compile(r"^/?repos/[^/]+/[^/]+/issues/\d+/comments$"),
     re.compile(r"^/?repos/[^/]+/[^/]+/statuses/[0-9a-f]{7,40}$"),
 ]
+# repository_dispatch is allowed only for the review-status relay (agent-status.yml, DRO-34):
+# cloud sessions cannot POST /statuses, so verdicts go through this event.
+GH_DISPATCH = re.compile(r"^/?repos/[^/]+/[^/]+/dispatches$")
+GH_DISPATCH_FIELD = "event_type=agent-status"
 # Harmless redirections, removed before the checks below: fd duplication and /dev/null.
 SAFE_REDIRECT = re.compile(r"(?:^|(?<=\s))(?:[12]?>&[12]|[12&]?>\s*/dev/null)(?=\s|$)")
 UNSAFE_SYNTAX = re.compile(r"\$\(|`|<\(|;|\n")
@@ -98,6 +102,7 @@ def _check_gh(args: list[str]) -> str | None:  # noqa: PLR0911 - one return per 
     method = "GET"
     endpoint = None
     has_fields = False
+    fields: list[str] = []
     i = 2
     while i < len(args):
         a = args[i]
@@ -109,6 +114,8 @@ def _check_gh(args: list[str]) -> str | None:  # noqa: PLR0911 - one return per 
             method = a.split("=", 1)[1].upper()
         elif a in ("-f", "-F", "--field", "--raw-field", "--input"):
             has_fields = True
+            if i + 1 < len(args):
+                fields.append(args[i + 1])
             i += 2
             continue
         elif not a.startswith("-") and endpoint is None:
@@ -122,7 +129,10 @@ def _check_gh(args: list[str]) -> str | None:  # noqa: PLR0911 - one return per 
         return None
     if method == "GET" and has_fields:
         return "fields turn `gh api` into a POST; pass query params in the URL"
-    if method == "POST" and any(p.match(endpoint.split("?")[0]) for p in GH_POST_ALLOWED):
+    path = endpoint.split("?")[0]
+    if method == "POST" and any(p.match(path) for p in GH_POST_ALLOWED):
+        return None
+    if method == "POST" and GH_DISPATCH.match(path) and GH_DISPATCH_FIELD in fields:
         return None
     return f"`gh api -X {method} {endpoint}` is not a read or an allowed review write"
 

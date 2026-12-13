@@ -37,6 +37,9 @@ def run_hook(command: str, tool: str = "Bash") -> subprocess.CompletedProcess[st
         "gh api -X POST repos/o/r/pulls/5/comments -f body=nit",
         "gh api -X POST repos/o/r/issues/5/comments -f body=done",
         "gh api -X POST repos/o/r/statuses/abcdef1 -f state=success -f context=ai-review",
+        # The review-status relay for cloud sessions (DRO-34).
+        "gh api -X POST repos/o/r/dispatches -f event_type=agent-status"
+        " -f 'client_payload[sha]=abc' -f 'client_payload[context]=ai-review'",
     ],
 )
 def test_allows_read_only_commands(command: str) -> None:
@@ -73,6 +76,11 @@ def test_allows_read_only_commands(command: str) -> None:
         "gh api -X DELETE repos/o/r/issues/comments/1",
         "gh api -X POST repos/o/r/issues/5/labels -f 'labels[]=low'",
         "gh api graphql -f query=mutation",
+        # Any other repository_dispatch would start workflows a read-only role must not run.
+        "gh api -X POST repos/o/r/dispatches -f event_type=deploy",
+        "gh api -X POST repos/o/r/dispatches -f 'client_payload[note]=event_type=agent-status'",
+        "gh api -X POST repos/o/r/actions/workflows/deploy.yml/dispatches -f ref=main"
+        " -f event_type=agent-status",
     ],
 )
 def test_blocks_writes(command: str) -> None:

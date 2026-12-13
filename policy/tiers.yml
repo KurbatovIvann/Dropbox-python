@@ -99,6 +99,8 @@ required_statuses:
   high: [ai-review, qa, security-review]
   critical: [ai-review, qa, security-review]
 
-# Logins whose statuses count. Empty = any account with write access. After DRO-3 gives agents
-# their own GitHub App identity, list the bot here so a status cannot be forged by hand.
+# Logins whose statuses count. Empty = any account with write access. Review statuses from cloud
+# agents are posted by dropbox-python-agent[bot] through agent-status.yml (DRO-34), which only
+# relays dispatches from the repository owner's identity; listing the bot here would also
+# require local (WSL) agents to use the relay.
 trusted_status_creators: []

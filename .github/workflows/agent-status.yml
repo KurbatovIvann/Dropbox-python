@@ -9,8 +9,8 @@
 #
 # Usage (from an agent):
 #   gh api -X POST repos/<owner>/<repo>/dispatches -f event_type=agent-status \
-#     -F 'client_payload[sha]=<40-hex head sha>' -F 'client_payload[context]=qa' \
-#     -F 'client_payload[state]=success' -F 'client_payload[description]=<short text>'
+#     -f 'client_payload[sha]=<40-hex head sha>' -f 'client_payload[context]=qa' \
+#     -f 'client_payload[state]=success' -f 'client_payload[description]=<short text>'
 #
 # Security: dispatching needs write access to the repository, the same right that posting a
 # status needs, so the relay grants nothing new. It never checks out code, passes the payload
@@ -34,7 +34,9 @@ jobs:
     name: post-status
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    if: vars.AGENTS_PAUSED != 'true'
+    # Only the identity agents act under (the repository owner until DRO-3), as in agent-pr.yml:
+    # other tokens with Contents: write must not get bot-signed review statuses.
+    if: vars.AGENTS_PAUSED != 'true' && github.actor == github.repository_owner
     steps:
       - name: Validate the payload
         env:
@@ -69,14 +71,16 @@ jobs:
           CONTEXT: ${{ github.event.client_payload.context }}
           STATE: ${{ github.event.client_payload.state }}
           DESCRIPTION: ${{ github.event.client_payload.description }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
           pr=$(gh api "repos/$REPO/commits/$SHA/pulls" \
-            --jq "[.[] | select(.state == \"open\" and .base.ref == \"$BASE\"
-                    and .head.sha == \"$SHA\" and .head.repo.full_name == \"$REPO\")][0].number // empty")
+            --jq '[.[] | select(.state == "open" and .base.ref == $ENV.BASE
+                    and .head.sha == $ENV.SHA and .head.repo.full_name == $ENV.REPO)][0].number // empty')
           if [[ -z "$pr" ]]; then
             echo "::error::$SHA is not the head of an open PR into $BASE from $REPO"; exit 1
           fi
+          # target_url = this run, so the status shows who asked for it.
           gh api -X POST "repos/$REPO/statuses/$SHA" -f state="$STATE" -f context="$CONTEXT" \
-            -f description="$DESCRIPTION" --silent
+            -f description="$DESCRIPTION" -f target_url="$RUN_URL" --silent
           echo "### PR #$pr: $CONTEXT = $STATE ($DESCRIPTION)" >> "$GITHUB_STEP_SUMMARY"

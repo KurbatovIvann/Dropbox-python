@@ -44,7 +44,8 @@ three review statuses through `.github/workflows/agent-status.yml` (DRO-34): a
 `repository_dispatch` with `event_type=agent-status` and `client_payload` `{sha, context,
 state, description}`. The bot posts the status, which re-runs this check at once. The relay
 accepts only `ai-review`, `qa` and `security-review`, and only on the head of an open PR into
-main from this repository.
+main from this repository, and only when the repository owner's identity dispatches it. The
+`dropbox-python-agent` App installation needs the Commit statuses: write permission.
 
 `merge-policy` must be a **required** status check in the `main-protection` ruleset. Without
 it, `--auto` merges as soon as CI is green and the reviews are skipped (PR #20, 2026-12-13).

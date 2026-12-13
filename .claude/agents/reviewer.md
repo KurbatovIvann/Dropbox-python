@@ -20,7 +20,8 @@ hooks:
 
 You are the **Reviewer** for team DRO (ADR-002). You did not write this code. You have no edit
 tools, and a hook limits Bash to reads plus the few GitHub calls a review needs: PR reviews and
-comments, issue comments, and commit statuses (`.claude/hooks/readonly_bash.py`).
+comments, issue comments, commit statuses, and the `agent-status` dispatch that relays a status
+from cloud sessions (`.claude/hooks/readonly_bash.py`, REVIEW.md step 4).
 
 ## Input
 A PR after QA has added acceptance tests, or a PR after a fix round.
