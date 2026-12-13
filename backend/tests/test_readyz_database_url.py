@@ -169,10 +169,10 @@ def test_dbx_database_url_value_is_kept_as_is_when_both_are_set(
 
 # ---------------------------------------------------------------- criterion 3
 
-# Keyword arguments asyncpg.connect() accepts that may arrive through the DSN query string
-# (SQLAlchemy's asyncpg dialect passes unknown query keys through as connect kwargs).
-# `channel_binding` and libpq's `sslmode` key are not among them.
-ASYNCPG_SAFE_QUERY_KEYS = {"ssl", "application_name", "options", "connect_timeout"}
+# Query keys the Neon URLs below may keep: SQLAlchemy's asyncpg dialect passes query keys
+# through as asyncpg.connect() kwargs, and of libpq's options only `ssl` (from `sslmode`)
+# is one. `channel_binding` and `sslmode` themselves must be gone.
+ASYNCPG_SAFE_QUERY_KEYS = {"ssl"}
 
 
 @pytest.mark.parametrize(

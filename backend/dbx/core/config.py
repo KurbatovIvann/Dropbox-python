@@ -1,38 +1,46 @@
 """Application settings, read from the environment (12-factor)."""
 
 from functools import lru_cache
-from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+from typing import Self
+from urllib.parse import parse_qsl, urlencode
 
-from pydantic import AliasChoices, Field, field_validator
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # The async driver the app uses (ADR-004). Plain `postgres(ql)://` DSNs are rewritten to it.
 ASYNC_PG_SCHEME = "postgresql+asyncpg"
-# libpq query options that asyncpg does not understand. `sslmode` is renamed to asyncpg's
-# `ssl` (same values: disable/allow/prefer/require/verify-ca/verify-full); the rest are
-# dropped because asyncpg has no equivalent (Neon adds `channel_binding=require`).
-_LIBPQ_ONLY_PARAMS = frozenset({"channel_binding", "gssencmode", "target_session_attrs"})
+_LIBPQ_SCHEMES = ("postgres://", "postgresql://")
+# libpq query options that asyncpg does not understand and has no equivalent for (Neon adds
+# `channel_binding=require`). `sslmode` is renamed to asyncpg's `ssl`, which takes the same
+# values (disable/allow/prefer/require/verify-ca/verify-full).
+_LIBPQ_ONLY_PARAMS = frozenset({"channel_binding", "gssencmode"})
 
 
 def normalize_database_url(url: str) -> str:
     """Turn a libpq-style Postgres URL (what Neon and Vercel give) into an asyncpg one.
 
-    `postgres://` and `postgresql://` become `postgresql+asyncpg://`; `sslmode` becomes `ssl`.
-    URLs that already name a driver (`postgresql+asyncpg://...`) keep their scheme. Empty
-    stays empty (= not configured).
+    `postgres://` and `postgresql://` become `postgresql+asyncpg://`; `sslmode` becomes `ssl`
+    (an explicit `ssl` wins over `sslmode`) and libpq-only options are dropped. Everything
+    else is kept byte for byte: URLs that already name a driver, empty hosts (Unix sockets)
+    and percent-encoded credentials. Empty stays empty (= not configured).
     """
-    if not url:
+    for prefix in _LIBPQ_SCHEMES:
+        if url.startswith(prefix):
+            url = f"{ASYNC_PG_SCHEME}://{url.removeprefix(prefix)}"
+            break
+    base, sep, query = url.partition("?")
+    if not sep:
         return url
-    parts = urlsplit(url)
-    scheme = parts.scheme
-    if scheme in {"postgres", "postgresql"}:
-        scheme = ASYNC_PG_SCHEME
-    query: list[tuple[str, str]] = []
-    for key, value in parse_qsl(parts.query, keep_blank_values=True):
-        if key in _LIBPQ_ONLY_PARAMS:
-            continue
-        query.append(("ssl" if key == "sslmode" else key, value))
-    return urlunsplit((scheme, parts.netloc, parts.path, urlencode(query), parts.fragment))
+    pairs = parse_qsl(query, keep_blank_values=True)
+    keys = {key for key, _ in pairs}
+    if "sslmode" not in keys and not keys & _LIBPQ_ONLY_PARAMS:
+        return url
+    kept = [
+        ("ssl" if key == "sslmode" else key, value)
+        for key, value in pairs
+        if key not in _LIBPQ_ONLY_PARAMS and not (key == "sslmode" and "ssl" in keys)
+    ]
+    return f"{base}?{urlencode(kept)}" if kept else base
 
 
 class Settings(BaseSettings):
@@ -44,12 +52,12 @@ class Settings(BaseSettings):
 
     app_name: str = "Dropbox-python"
     environment: str = "local"
-    # Postgres DSN. Empty = not configured. `DBX_DATABASE_URL` wins; otherwise the
-    # `DATABASE_URL` that the Neon-Managed Vercel integration sets (pooled, libpq style)
-    # is used. Either form is normalised to postgresql+asyncpg:// (DRO-19).
-    database_url: str = Field(
-        default="", validation_alias=AliasChoices("DBX_DATABASE_URL", "DATABASE_URL")
-    )
+    # Postgres DSN. Empty = not configured. A non-empty `DBX_DATABASE_URL` (process env or
+    # .env) wins; otherwise the `DATABASE_URL` that the Neon-Managed Vercel integration sets
+    # (pooled, libpq style) is used. Either is normalised for asyncpg (DRO-19).
+    database_url: str = ""
+    # Only the fallback source for `database_url`; read it from there, not from here.
+    neon_database_url: str = Field(default="", validation_alias="DATABASE_URL", repr=False)
     # S3-compatible endpoint (R2 in the cloud, MinIO locally). Empty = not configured.
     storage_endpoint_url: str = ""
     # Timeout for each readiness probe, in seconds.
@@ -58,10 +66,12 @@ class Settings(BaseSettings):
     # when it exists; on Vercel the files are promoted to the CDN at build time (DRO-12).
     frontend_dir: str = "web/dist"
 
-    @field_validator("database_url")
-    @classmethod
-    def _normalize_database_url(cls, value: str) -> str:
-        return normalize_database_url(value)
+    @model_validator(mode="after")
+    def _resolve_database_url(self) -> Self:
+        # Precedence is resolved here, after every source is merged: an alias list on one
+        # field would let a process `DATABASE_URL` beat `DBX_DATABASE_URL` from .env.
+        self.database_url = normalize_database_url(self.database_url or self.neon_database_url)
+        return self
 
 
 @lru_cache
