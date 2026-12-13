@@ -113,7 +113,9 @@ def put_lying(url: str, claimed: int, body: bytes) -> str:
     raw = socket.create_connection((parts.hostname, port), timeout=60)
     sock: socket.socket = raw
     if parts.scheme == "https":
-        sock = ssl.create_default_context().wrap_socket(raw, server_hostname=parts.hostname)
+        context = ssl.create_default_context()
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
+        sock = context.wrap_socket(raw, server_hostname=parts.hostname)
     head = (
         f"PUT {path_of(url)} HTTP/1.1\r\nHost: {parts.netloc}\r\n"
         f"Content-Length: {claimed}\r\nConnection: close\r\n\r\n"
