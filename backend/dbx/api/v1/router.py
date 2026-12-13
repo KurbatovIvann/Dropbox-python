@@ -2,7 +2,9 @@
 
 from fastapi import APIRouter
 
-from dbx.api.v1 import health
+from dbx.api.v1 import health, me
 
 api_router = APIRouter(prefix="/api/v1")
 api_router.include_router(health.router)
+# Every router below needs a signed-in user (route-table test: test_me_api.py).
+api_router.include_router(me.router)
