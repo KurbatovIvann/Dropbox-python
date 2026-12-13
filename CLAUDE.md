@@ -68,9 +68,8 @@ publish their verdicts; the merge stays with the human.
 ## Not built yet
 
 Do not wait for, or claim to have passed, checks that do not exist. As of Phase 0:
-`merge-policy` and auto-merge (DRO-14), so every merge is a human's; Claude Code hooks and
-pre-commit (DRO-9); the deploy workflow (ADR-007, after DRO-12); the generated API client;
-migrations; visual baselines; `require_access` and auth (ADR-006); the GitHub App identity for
+`merge-policy` and auto-merge (DRO-14), so every merge is a human's; the deploy workflow
+(ADR-007, after DRO-12); the generated API client; migrations; visual baselines; `require_access` and auth (ADR-006); the GitHub App identity for
 agents (DRO-3). Until DRO-3, agents act under Ivan's GitHub and Linear account, so the assignee field
 cannot tell agents apart: the claim comment and the handoff are the record. Every role gets
 all Linear tools, so Linear-side "never" rules (H1, accepted ADRs, tiers) are enforced by prompt only.
@@ -112,6 +111,12 @@ never import repositories); frontend `app → routes → features → components
 | `make test` | Unit tests only |
 | `make format` | Auto-format backend and frontend |
 | `make e2e` | Playwright against a local production build (`E2E_BASE_URL` for a deployed URL) |
+| `make hooks-install` | Install the git pre-commit hook (ruff, Prettier, ESLint, gitleaks, no files over 1 MB) |
+
+Claude Code hooks (`.claude/settings.json`) run on every session: an edit to `.env*`, generated
+code or an applied migration is refused; each edited file is formatted and linted (`be-fix-files`,
+`fe-fix-files`); finishing is blocked while `make check-fast` is red (three tries, then hand off
+with `needs-human`).
 
 Backend-only targets are `be-*`, frontend-only targets `fe-*`. Do not call tools directly when a
 target exists: CI runs the same targets.
