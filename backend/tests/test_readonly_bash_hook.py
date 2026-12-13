@@ -37,6 +37,9 @@ def run_hook(command: str, tool: str = "Bash") -> subprocess.CompletedProcess[st
         "gh api -X POST repos/o/r/pulls/5/comments -f body=nit",
         "gh api -X POST repos/o/r/issues/5/comments -f body=done",
         "gh api -X POST repos/o/r/statuses/abcdef1 -f state=success -f context=ai-review",
+        "gh api -XPOST repos/o/r/issues/5/comments --raw-field=body=ok",
+        "gh api repos/o/r/pulls/5 --jq .title -H 'Accept: application/vnd.github+json'",
+        "gh api --paginate 'repos/o/r/pulls/5/files?per_page=100' -q '.[].filename'",
         # The review-status relay for cloud sessions (DRO-34).
         "gh api -X POST repos/o/r/dispatches -f event_type=agent-status"
         " -f 'client_payload[sha]=abc' -f 'client_payload[context]=ai-review'",
@@ -78,6 +81,21 @@ def test_allows_read_only_commands(command: str) -> None:
         "gh api graphql -f query=mutation",
         # Any other repository_dispatch would start workflows a read-only role must not run.
         "gh api -X POST repos/o/r/dispatches -f event_type=deploy",
+        # Raw body or a second event_type must not get past the relay check.
+        "gh api -X POST repos/o/r/dispatches --input - -f event_type=agent-status",
+        "gh api -X POST repos/o/r/dispatches -f event_type=agent-status -f event_type=deploy",
+        "gh api -X POST repos/o/r/dispatches -f event_type=agent-status -f ref=main",
+        # Attached flag forms are writes too (DRO-34 security review).
+        "gh api -XPUT repos/o/r/pulls/23/merge",
+        "gh api -XPOST repos/o/r/actions/workflows/x.yml/dispatches --raw-field=ref=main",
+        "gh api repos/o/r/issues/5/labels -flabels[]=x",
+        "gh api repos/o/r/issues/5/labels --field=labels[]=x",
+        "gh api repos/o/r/pulls/5/merge --method=PUT",
+        "gh api --input=body.json repos/o/r/pulls/5/merge",
+        "gh api --hostname evil.example repos/o/r",
+        "gh api -X POST repos/o/r/issues/5/comments -F body=@secrets.txt",
+        "gh api -X POST repos/o/r/issues/5/comments -H 'X-HTTP-Method-Override: DELETE' -f body=x",
+        "gh api -X POST -X PUT repos/o/r/issues/5/comments -f body=x",
         "gh api -X POST repos/o/r/dispatches -f 'client_payload[note]=event_type=agent-status'",
         "gh api -X POST repos/o/r/actions/workflows/deploy.yml/dispatches -f ref=main"
         " -f event_type=agent-status",

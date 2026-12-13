@@ -12,8 +12,9 @@
 #     -f 'client_payload[sha]=<40-hex head sha>' -f 'client_payload[context]=qa' \
 #     -f 'client_payload[state]=success' -f 'client_payload[description]=<short text>'
 #
-# Security: dispatching needs write access to the repository, the same right that posting a
-# status needs, so the relay grants nothing new. It never checks out code, passes the payload
+# Security: dispatching needs Contents: write, a different right from Commit statuses: write, so
+# the job runs only for the repository owner's identity (the one agents use until DRO-3) and the
+# status links to this run (target_url). It never checks out code, passes the payload
 # through env only, accepts only the three review contexts (never `merge-policy` or a CI check
 # name), and only for the HEAD of an open PR into the default branch from this repository.
 # Runs main's copy of this file only (repository_dispatch always uses the default branch).

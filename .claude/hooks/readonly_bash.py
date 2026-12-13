@@ -9,7 +9,9 @@ Allowed:
 - read-only programs (cat, ls, grep, git diff/log/show, ...), joined by pipes,
   `&&` or `||`;
 - `gh api` reads (GET), plus POST to the few endpoints a reviewer writes to:
-  PR reviews, PR review comments, issue comments, commit statuses.
+  PR reviews, PR review comments, issue comments, commit statuses, and the
+  `agent-status` repository_dispatch that relays a status from cloud sessions (DRO-34).
+  Only known `gh api` flags are accepted; attached forms (`-XPOST`) are normalised first.
 
 Refused: file redirection, command substitution, `;`, background `&`,
 `sed -i`, `sort -o`, `--output`, `find -exec/-delete`, git writes, `gh` other than `gh api`, and
@@ -96,43 +98,96 @@ def _deny(reason: str) -> None:
     sys.exit(2)
 
 
-def _check_gh(args: list[str]) -> str | None:  # noqa: PLR0911 - one return per rule
-    if args[1:2] != ["api"]:
-        return "only `gh api` is allowed"
-    method = "GET"
-    endpoint = None
-    has_fields = False
-    fields: list[str] = []
+# `gh api` flags a read-only role may use, by what their value is. Anything else (notably
+# `--input`, which sends a raw body, and `--hostname`) is refused: an allowlist, so an unknown
+# or new flag cannot smuggle a write past the checks below.
+GH_VALUE_FLAGS = {
+    "-X": "method",
+    "--method": "method",
+    "-f": "field",
+    "--raw-field": "field",
+    "-F": "field",
+    "--field": "field",
+    "-H": "header",
+    "--header": "header",
+    "-q": "jq",
+    "--jq": "jq",
+    "-t": "template",
+    "--template": "template",
+    "--cache": "cache",
+}
+GH_BOOL_FLAGS = frozenset({"--paginate", "--slurp", "-i", "--include", "--silent", "--verbose"})
+
+
+def _parse_gh_api(args: list[str]) -> tuple[dict[str, list[str]], list[str]] | str:
+    """Split `gh api` args into {kind: [values]} and positionals, or return why they are refused.
+
+    Attached forms (`-XPOST`, `-fk=v`, `--field=k=v`) are normalised first, so they are
+    checked exactly like the spaced forms.
+    """
+    opts: dict[str, list[str]] = {}
+    positionals: list[str] = []
     i = 2
     while i < len(args):
         a = args[i]
-        if a in ("-X", "--method") and i + 1 < len(args):
-            method = args[i + 1].upper()
-            i += 2
-            continue
-        if a.startswith("--method="):
-            method = a.split("=", 1)[1].upper()
-        elif a in ("-f", "-F", "--field", "--raw-field", "--input"):
-            has_fields = True
-            if i + 1 < len(args):
-                fields.append(args[i + 1])
-            i += 2
-            continue
-        elif not a.startswith("-") and endpoint is None:
-            endpoint = a
+        name, value = a, None
+        if a.startswith("--") and "=" in a:
+            name, value = a.split("=", 1)
+        elif not a.startswith("--") and a[:2] in GH_VALUE_FLAGS and a[2:]:
+            name, value = a[:2], a[2:]
+        if name in GH_VALUE_FLAGS:
+            if value is None:
+                if i + 1 >= len(args):
+                    return f"`{name}` without a value"
+                value = args[i + 1]
+                i += 1
+            opts.setdefault(GH_VALUE_FLAGS[name], []).append(value)
+        elif name in GH_BOOL_FLAGS and value is None:
+            pass
+        elif a.startswith("-"):
+            return f"`gh api {name}` is not an allowed flag for this role"
+        else:
+            positionals.append(a)
         i += 1
-    if endpoint is None:
-        return "gh api without an endpoint"
+    return opts, positionals
+
+
+def _is_relay_dispatch(fields: list[str]) -> bool:
+    """Exactly one `event_type=agent-status`; every other field is `client_payload[...]`."""
+    event_types = [f for f in fields if f.split("=", 1)[0] == "event_type"]
+    others = [f for f in fields if f.split("=", 1)[0] != "event_type"]
+    return event_types == [GH_DISPATCH_FIELD] and all(
+        f.startswith("client_payload[") for f in others
+    )
+
+
+def _check_gh(args: list[str]) -> str | None:  # noqa: PLR0911 - one return per rule
+    if args[1:2] != ["api"]:
+        return "only `gh api` is allowed"
+    parsed = _parse_gh_api(args)
+    if isinstance(parsed, str):
+        return parsed
+    opts, positionals = parsed
+    if len(positionals) != 1:
+        return "gh api needs exactly one endpoint"
+    endpoint = positionals[0]
+    methods = [m.upper() for m in opts.get("method", [])]
+    method = methods[-1] if methods else "GET"
+    fields = opts.get("field", [])
     if endpoint.startswith("graphql"):
         return "gh api graphql can mutate; use REST reads"
-    if method == "GET" and not has_fields:
+    if any("=@" in f or f.startswith("@") for f in fields):
+        return "`@file` field values would publish local files"
+    if method == "GET" and not fields:
         return None
-    if method == "GET" and has_fields:
+    if method == "GET":
         return "fields turn `gh api` into a POST; pass query params in the URL"
+    if len(set(methods)) > 1 or "header" in opts:
+        return "conflicting methods or headers on a write"
     path = endpoint.split("?")[0]
     if method == "POST" and any(p.match(path) for p in GH_POST_ALLOWED):
         return None
-    if method == "POST" and GH_DISPATCH.match(path) and GH_DISPATCH_FIELD in fields:
+    if method == "POST" and GH_DISPATCH.match(path) and _is_relay_dispatch(fields):
         return None
     return f"`gh api -X {method} {endpoint}` is not a read or an allowed review write"
 
