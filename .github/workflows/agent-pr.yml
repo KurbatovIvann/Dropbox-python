@@ -1,0 +1,72 @@
+# Opens agent pull requests as dropbox-python-agent[bot] (DRO-3).
+#
+# Why a relay: Claude Code cloud sessions reach GitHub only through a proxy that replaces
+# every Authorization header with the session owner's token and blocks the /app endpoints.
+# A cloud session therefore cannot mint or use a GitHub App token itself. It pushes its
+# claude/* or dro-* branch as the owner; this workflow then opens the PR with an App token, so the
+# bot is the PR author and the owner (a Code Owner) can approve it.
+#
+# Opt-in: the pushed head commit must carry the trailer line `Agent-PR: open`.
+# PR title = commit subject, PR body = commit body without trailers. The agent may edit the
+# body afterwards; edits do not change the PR author.
+#
+# Security: runs only for pushes by the repository owner (the identity cloud sessions use),
+# never checks out or runs branch code, passes commit text through env only, and mints a
+# token limited to pull requests.
+name: agent-pr
+
+on:
+  push:
+    # claude/** = cloud sessions (assigned branch), dro-* = WSL agents (Agent conventions §3).
+    branches: ["claude/**", "dro-*"]
+
+permissions: {}
+
+concurrency:
+  group: agent-pr-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  open-pr:
+    name: open-pr
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    if: >-
+      vars.AGENTS_PAUSED != 'true'
+      && github.actor == github.repository_owner
+      && !github.event.deleted
+      && contains(github.event.head_commit.message, 'Agent-PR: open')
+    steps:
+      - name: Mint app token
+        id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ vars.AGENT_APP_ID }}
+          private-key: ${{ secrets.AGENT_APP_PRIVATE_KEY }}
+          permission-pull-requests: write
+
+      - name: Open draft PR as the bot
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          REPO: ${{ github.repository }}
+          OWNER: ${{ github.repository_owner }}
+          BRANCH: ${{ github.ref_name }}
+          BASE: ${{ github.event.repository.default_branch }}
+          MESSAGE: ${{ github.event.head_commit.message }}
+        run: |
+          set -euo pipefail
+          # The trailer must be a whole line, not just a substring.
+          if ! grep -qx 'Agent-PR: open' <<<"$MESSAGE"; then
+            echo "No 'Agent-PR: open' trailer line; nothing to do."; exit 0
+          fi
+          existing=$(gh api "repos/$REPO/pulls?state=open&head=$OWNER:$BRANCH" --jq '.[0].html_url // empty')
+          if [[ -n "$existing" ]]; then
+            echo "PR already open: $existing"; exit 0
+          fi
+          title=$(head -n1 <<<"$MESSAGE")
+          # Body: everything after the subject, minus the trailer lines agents add.
+          body=$(tail -n +2 <<<"$MESSAGE" | sed -E '/^(Agent-PR|Co-Authored-By|Claude-Session|Signed-off-by): /d')
+          url=$(gh api -X POST "repos/$REPO/pulls" -f title="$title" -f head="$BRANCH" -f base="$BASE" \
+                  -F draft=true -f body="$body" --jq '.html_url')
+          echo "Opened $url"
+          echo "### Opened $url" >> "$GITHUB_STEP_SUMMARY"
