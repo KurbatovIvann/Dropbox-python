@@ -24,6 +24,7 @@ class SourceError(RuntimeError):
 
 
 def _request(url: str, token: str, body: dict[str, Any] | None = None, auth: str = "") -> Any:
+    """GET (or POST `body`) JSON. `auth` replaces the GitHub bearer header (Linear API keys)."""
     if not url.startswith("https://"):
         raise SourceError(f"refusing non-HTTPS URL {url}")
     req = urllib.request.Request(  # noqa: S310 - scheme checked above
@@ -31,7 +32,8 @@ def _request(url: str, token: str, body: dict[str, Any] | None = None, auth: str
         data=json.dumps(body).encode() if body is not None else None,
         headers={
             "Authorization": auth or f"Bearer {token}",
-            "Accept": "application/vnd.github+json",
+            # Linear answers 406 to GitHub's media type, so plain JSON for anything else.
+            "Accept": "application/json" if auth else "application/vnd.github+json",
             "Content-Type": "application/json",
             "User-Agent": "dbx-merge-policy",
         },
