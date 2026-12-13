@@ -3,7 +3,7 @@
 # Why a relay: Claude Code cloud sessions reach GitHub only through a proxy that replaces
 # every Authorization header with the session owner's token and blocks the /app endpoints.
 # A cloud session therefore cannot mint or use a GitHub App token itself. It pushes its
-# claude/* branch as the owner; this workflow then opens the PR with an App token, so the
+# claude/* or dro-* branch as the owner; this workflow then opens the PR with an App token, so the
 # bot is the PR author and the owner (a Code Owner) can approve it.
 #
 # Opt-in: the pushed head commit must carry the trailer line `Agent-PR: open`.
@@ -17,7 +17,8 @@ name: agent-pr
 
 on:
   push:
-    branches: ["claude/**"]
+    # claude/** = cloud sessions (assigned branch), dro-* = WSL agents (Agent conventions §3).
+    branches: ["claude/**", "dro-*"]
 
 permissions: {}
 
