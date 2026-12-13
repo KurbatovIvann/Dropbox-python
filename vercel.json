@@ -1,7 +1,7 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": "fastapi",
-  "buildCommand": "pnpm --dir web install --frozen-lockfile && pnpm --dir web build",
+  "buildCommand": "npx --yes pnpm@10.28.0 --dir web install --frozen-lockfile && npx --yes pnpm@10.28.0 --dir web build",
   "functions": {
     "backend/dbx/main.py": {
       "excludeFiles": "{.claude,.github,backend/tests,web}/**"
