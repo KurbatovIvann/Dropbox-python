@@ -205,6 +205,7 @@ async def test_nodes_columns_match_the_spec(engine: AsyncEngine) -> None:
         "status",
         "created_at",
         "deleted_at",
+        "released_at",  # DRO-38: the reservation of a pending upload was released
     }
     udt = {name: u for name, (u, _, _) in cols.items()}
     assert udt["id"] == "uuid"
@@ -213,11 +214,13 @@ async def test_nodes_columns_match_the_spec(engine: AsyncEngine) -> None:
     assert udt["size"] == "int8"
     assert udt["created_at"] == "timestamptz"
     assert udt["deleted_at"] == "timestamptz"
+    assert udt["released_at"] == "timestamptz"
 
     nullable = {name: n for name, (_, n, _) in cols.items()}
     # null = root (folders come later) / not deleted
     assert nullable["parent_id"] == "YES"
     assert nullable["deleted_at"] == "YES"
+    assert nullable["released_at"] == "YES"
     for required in ("id", "owner_id", "kind", "name", "size", "status", "created_at"):
         assert nullable[required] == "NO", required
 

@@ -176,8 +176,9 @@ class UploadService:
             user.used_bytes += node.size
             await self._session.commit()
             return FileInfo.of(node)
-        # The wrong-size object was deleted above, so its reservation can go now.
-        node.deleted_at = self._clock()
+        # The wrong-size object was deleted above, so its reservation can go now; the marker
+        # keeps the stale-upload sweep from releasing it a second time.
+        node.deleted_at = node.released_at = self._clock()
         await self._session.commit()
         raise ProblemError(409, detail="The size does not match. Start a new upload.")
 

@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 import pytest
 
 from dbx.repositories.models import DEFAULT_QUOTA_BYTES, Node, NodeStatus, User
-from dbx.services import files, uploads
+from dbx.services import files, upload_sweep, uploads
 
 NOW = datetime(2026, 12, 13, 12, 0, tzinfo=UTC)
 
@@ -71,6 +71,21 @@ class FakeNodeRepository:
             return None
         return node
 
+    async def get_for_update(self, node_id: uuid.UUID) -> Node | None:
+        self._s.locks.append(f"node:{node_id}")
+        return self._s.nodes.get(node_id)
+
+    async def list_unreleased_uploads(self, created_before: datetime, limit: int) -> list[Node]:
+        held = [
+            n
+            for n in self._s.nodes.values()
+            if n.status == NodeStatus.PENDING
+            and n.released_at is None
+            and n.storage_key is not None
+            and n.created_at < created_before
+        ]
+        return sorted(held, key=lambda n: n.created_at)[:limit]
+
     async def list_ready_files(self, owner_id: str) -> list[Node]:
         ready = [
             n
@@ -84,3 +99,5 @@ def use_fake_repositories(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(uploads, "UserRepository", FakeUserRepository)
     monkeypatch.setattr(uploads, "NodeRepository", FakeNodeRepository)
     monkeypatch.setattr(files, "NodeRepository", FakeNodeRepository)
+    monkeypatch.setattr(upload_sweep, "UserRepository", FakeUserRepository)
+    monkeypatch.setattr(upload_sweep, "NodeRepository", FakeNodeRepository)

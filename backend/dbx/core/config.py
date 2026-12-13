@@ -82,6 +82,10 @@ class Settings(BaseSettings):
     storage_region: str = "auto"
     # Timeout for each readiness probe, in seconds.
     readiness_timeout_s: float = Field(default=2.0, gt=0)
+    # Stale-upload sweep (DRO-38): it handles uploads whose URL expired at least this many
+    # hours ago, so this must outlast the slowest plausible PUT; at most this many per run.
+    sweep_min_age_hours: float = Field(default=24.0, ge=1)
+    sweep_batch_size: int = Field(default=500, ge=1, le=10_000)
     # Built SPA (Vite output), relative to the working directory. Served by app.frontend()
     # when it exists; on Vercel the files are promoted to the CDN at build time (DRO-12).
     frontend_dir: str = "web/dist"

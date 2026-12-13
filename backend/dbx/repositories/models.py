@@ -70,6 +70,12 @@ class Node(Base):
     __table_args__ = (
         CheckConstraint("size >= 0", name="size_non_negative"),
         Index("ix_nodes_owner_id_parent_id", "owner_id", "parent_id"),
+        # The stale-upload sweep's candidates (DRO-38).
+        Index(
+            "ix_nodes_unreleased_uploads",
+            "created_at",
+            postgresql_where=text("status = 'pending' AND released_at IS NULL"),
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
@@ -87,3 +93,7 @@ class Node(Base):
     )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Set when a pending upload's reservation is released without counting it (a size
+    # mismatch, or the stale-upload sweep). A pending node with this null still holds `size`
+    # bytes in `users.reserved_bytes`, whether it is soft-deleted or not.
+    released_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
