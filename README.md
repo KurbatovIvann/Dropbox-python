@@ -36,6 +36,20 @@ make help      # list all targets
 
 `make check-fast` runs the same checks without tests (used by hooks). Backend-only targets are prefixed `be-`, frontend-only targets `fe-`.
 
+### CI
+
+Every PR into `main` runs `.github/workflows/ci.yml`. Each job calls one `make` target with the same name, so you can reproduce any red check locally:
+
+| CI job | Local command | What it runs |
+| -- | -- | -- |
+| `lint` | `make lint` | ruff format check, ruff, import-linter, Prettier check, ESLint |
+| `typecheck` | `make typecheck` | mypy --strict, tsc --noEmit |
+| `test-backend` | `make test-backend` | pytest; CI also runs `backend/tests/integration` against Postgres 18 and MinIO (`DBX_INTEGRATION=1`) |
+| `test-frontend` | `make test-frontend` | Vitest |
+| `security` | `make security` | gitleaks (needs the binary on PATH), pip-audit, pnpm audit (high and critical) |
+
+The `main-protection` ruleset requires these five checks. CodeQL (`codeql.yml`) and Dependabot (`.github/dependabot.yml`) run alongside them.
+
 Health endpoints:
 
 * `GET /healthz` and `GET /api/v1/healthz`: liveness, never touches the database.

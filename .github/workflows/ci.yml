@@ -1,0 +1,206 @@
+# Required checks for every PR into main (DRO-8, ADR-008).
+# Each job calls one `make` target, the same one agents run locally.
+# Job names are part of the contract with the `main-protection` ruleset: do not rename them.
+#
+# Security: this workflow runs untrusted PR code, so it uses `pull_request` (never
+# `pull_request_target`), reads no secrets and gets a read-only token.
+name: ci
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  merge_group:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    # bash -eo pipefail, so `make ... | tee` still fails when make fails.
+    shell: bash
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # Versions in one place; bump through Dependabot or by hand.
+  NODE_VERSION: "24"
+  UV_VERSION: "0.11.32"
+  GITLEAKS_VERSION: "8.30.1"
+  GITLEAKS_SHA256: "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
+  FORCE_COLOR: "1"
+
+jobs:
+  lint:
+    name: lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      # Ruff findings become PR annotations.
+      RUFF_OUTPUT_FORMAT: github
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: web/package.json
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - run: make be-install
+      - name: make lint
+        run: make lint 2>&1 | tee "$RUNNER_TEMP/make.log"
+      - name: Annotate failure
+        if: failure()
+        run: .github/scripts/annotate-log.sh "make lint failed" "$RUNNER_TEMP/make.log"
+
+  typecheck:
+    name: typecheck
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: web/package.json
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - run: make be-install
+      - name: make typecheck
+        run: make typecheck 2>&1 | tee "$RUNNER_TEMP/make.log"
+      - name: Annotate failure
+        if: failure()
+        run: .github/scripts/annotate-log.sh "make typecheck failed" "$RUNNER_TEMP/make.log"
+
+  test-backend:
+    name: test-backend
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      postgres:
+        # Same major as Neon production (PG18).
+        image: postgres:18-alpine
+        env:
+          POSTGRES_USER: dbx
+          POSTGRES_PASSWORD: dbx
+          POSTGRES_DB: dbx
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U dbx -d dbx"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+    env:
+      DBX_ENVIRONMENT: ci
+      DBX_DATABASE_URL: postgresql+asyncpg://dbx:dbx@127.0.0.1:5432/dbx
+      DBX_STORAGE_ENDPOINT_URL: http://127.0.0.1:9000
+      # Turns on backend/tests/integration (skipped locally unless set).
+      DBX_INTEGRATION: "1"
+      # MinIO Inc. no longer publishes images (minio/minio is gone from Docker Hub and quay.io),
+      # so we use the Pigsty community build of the same server, pinned by digest.
+      MINIO_IMAGE: pgsty/minio:RELEASE.2026-08-04T00-00-00Z@sha256:b6bfe7239bfc83fb90d31612d9704d86039dd714f7904b3f1ad68f211e602372
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Service containers cannot pass `server /data` to MinIO, so start it by hand.
+      - name: Start MinIO
+        run: |
+          if ! out=$(docker run -d --name minio -p 9000:9000 \
+              -e MINIO_ROOT_USER=dbx -e MINIO_ROOT_PASSWORD=dbx-ci-only \
+              "$MINIO_IMAGE" server /data 2>&1); then
+            echo "::error title=MinIO did not start::$(echo "$out" | tail -n 3 | tr '\n' ' ')"
+            exit 1
+          fi
+          for _ in $(seq 1 30); do
+            curl -fsS http://127.0.0.1:9000/minio/health/live && exit 0
+            sleep 1
+          done
+          echo "::error title=MinIO not healthy::$(docker logs minio 2>&1 | tail -n 3 | tr '\n' ' ')"
+          exit 1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+      - run: make be-install
+      - name: make test-backend
+        run: make test-backend 2>&1 | tee "$RUNNER_TEMP/make.log"
+      - name: Annotate failure
+        if: failure()
+        run: .github/scripts/annotate-log.sh "make test-backend failed" "$RUNNER_TEMP/make.log"
+
+  test-frontend:
+    name: test-frontend
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: web/package.json
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - name: make test-frontend
+        run: make test-frontend 2>&1 | tee "$RUNNER_TEMP/make.log"
+      - name: Annotate failure
+        if: failure()
+        run: .github/scripts/annotate-log.sh "make test-frontend failed" "$RUNNER_TEMP/make.log"
+
+  security:
+    name: security
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # gitleaks scans the whole history, not only the last commit.
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install gitleaks (checksum-verified)
+        run: |
+          tarball="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -fsSLO "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/${tarball}"
+          echo "${GITLEAKS_SHA256}  ${tarball}" | sha256sum --check --strict
+          mkdir -p "$RUNNER_TEMP/bin"
+          tar -xzf "$tarball" -C "$RUNNER_TEMP/bin" gitleaks
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: web/package.json
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: make security
+        run: make security 2>&1 | tee "$RUNNER_TEMP/make.log"
+      - name: Annotate failure
+        if: failure()
+        run: .github/scripts/annotate-log.sh "make security failed" "$RUNNER_TEMP/make.log"

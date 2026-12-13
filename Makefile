@@ -7,13 +7,16 @@ UV ?= uv
 PY_SRC := backend
 FE_DIR := web
 PNPM ?= pnpm
+GITLEAKS ?= gitleaks
+PIP_AUDIT ?= pip-audit@2.10.1
 FE := $(PNPM) --dir $(FE_DIR)
 
 .DEFAULT_GOAL := help
 .PHONY: help install check check-fast test format dev e2e \
         be-install be-format be-format-check be-lint be-typecheck be-imports be-test be-check be-check-fast be-dev \
         fe-install fe-format fe-format-check fe-lint fe-typecheck fe-test fe-check fe-check-fast \
-        fe-build fe-dev fe-e2e fe-e2e-install
+        fe-build fe-dev fe-e2e fe-e2e-install \
+        lint typecheck test-backend test-frontend security sec-secrets be-audit fe-audit
 
 help: ## Show available targets
 	@grep -hE '^[a-zA-Z_-]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "}; {printf "  %-18s %s\n", $$1, $$2}'
@@ -92,3 +95,24 @@ fe-e2e-install: fe-install ## Download Playwright Chromium (once per machine)
 
 fe-e2e: fe-install ## Playwright smoke tests against a local production build
 	$(FE) e2e
+
+# ---------------------------------------------------------------- CI gates
+# One target per required CI check (.github/workflows/ci.yml, DRO-8). The CI job names equal
+# these target names and the `main-protection` ruleset requires them: keep both stable.
+lint: be-format-check be-lint be-imports fe-format-check fe-lint ## CI `lint`: formatting, linters, import boundaries
+typecheck: be-typecheck fe-typecheck ## CI `typecheck`: mypy --strict and tsc --noEmit
+test-backend: be-test ## CI `test-backend`: pytest (+ integration tests with DBX_INTEGRATION=1)
+test-frontend: fe-test ## CI `test-frontend`: Vitest
+security: sec-secrets be-audit fe-audit ## CI `security`: gitleaks, pip-audit, pnpm audit
+
+sec-secrets: ## Scan the git history for committed secrets (needs gitleaks on PATH)
+	$(GITLEAKS) git --redact --no-banner --exit-code 1 .
+
+be-audit: SHELL := /bin/bash
+be-audit: .SHELLFLAGS := -o pipefail -c
+be-audit: ## Audit locked Python dependencies for known vulnerabilities (pip-audit)
+	$(UV) export --locked --all-groups --no-emit-project --format requirements-txt --no-header --no-annotate --color never --quiet \
+	  | $(UV) tool run $(PIP_AUDIT) --strict --disable-pip --require-hashes --progress-spinner off -r /dev/stdin
+
+fe-audit: fe-install ## Audit locked frontend dependencies (fails on high and critical advisories)
+	$(FE) audit --audit-level high
