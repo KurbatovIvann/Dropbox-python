@@ -40,6 +40,8 @@ def run_hook(command: str, tool: str = "Bash") -> subprocess.CompletedProcess[st
         "gh api -XPOST repos/o/r/issues/5/comments --raw-field=body=ok",
         "gh api repos/o/r/pulls/5 --jq .title -H 'Accept: application/vnd.github+json'",
         "gh api --paginate 'repos/o/r/pulls/5/files?per_page=100' -q '.[].filename'",
+        "grep -n 'a#b' REVIEW.md",
+        'gh api repos/o/r/issues/5/comments --jq ".[].body"',
         # The review-status relay for cloud sessions (DRO-34).
         "gh api -X POST repos/o/r/dispatches -f event_type=agent-status"
         " -f 'client_payload[sha]=abc' -f 'client_payload[context]=ai-review'",
@@ -96,6 +98,17 @@ def test_allows_read_only_commands(command: str) -> None:
         "gh api -X POST repos/o/r/issues/5/comments -F body=@secrets.txt",
         "gh api -X POST repos/o/r/issues/5/comments -H 'X-HTTP-Method-Override: DELETE' -f body=x",
         "gh api -X POST -X PUT repos/o/r/issues/5/comments -f body=x",
+        # Shell expansion: the hook must see the words bash runs (DRO-34 security review).
+        "gh api repos/o/r/pulls/23/merge#x -X PUT",
+        "echo 'touch /tmp/p' a#b | sh",
+        "gh api repos/o/r/pulls/23/merge${IFS}-XPUT",
+        "find . -maxdepth 0 ${IFS}-exec${IFS}touch${IFS}/tmp/p${IFS}{}${IFS}+",
+        "gh api {-XPOST,repos/o/r/actions/workflows/d.yml/dispatches,-fref=main}",
+        'gh api "repos/o/r/pulls/23/merge$X"',
+        "cat ~/.ssh/id_rsa",
+        "cat backend/*.py",
+        "gh api -X POST 'repos/{branch}/x/issues/5/comments' -f body=x",
+        "gh api 'repos/o/r/pulls/5' -H 'X-HTTP-Method-Override: PUT'",
         "gh api -X POST repos/o/r/dispatches -f 'client_payload[note]=event_type=agent-status'",
         "gh api -X POST repos/o/r/actions/workflows/deploy.yml/dispatches -f ref=main"
         " -f event_type=agent-status",

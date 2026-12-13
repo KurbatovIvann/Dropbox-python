@@ -91,6 +91,13 @@ GH_DISPATCH_FIELD = "event_type=agent-status"
 # Harmless redirections, removed before the checks below: fd duplication and /dev/null.
 SAFE_REDIRECT = re.compile(r"(?:^|(?<=\s))(?:[12]?>&[12]|[12&]?>\s*/dev/null)(?=\s|$)")
 UNSAFE_SYNTAX = re.compile(r"\$\(|`|<\(|;|\n")
+# Characters bash expands (or treats differently from shlex) outside single quotes: variables
+# and $IFS splitting, braces, globs, `~`, history `!`, backslash escapes and `#`. The hook must
+# check the words bash will run, so any of these unquoted is refused (DRO-34 security review).
+SHELL_EXPANSION_UNQUOTED = frozenset("${}#*?[]~!\\")
+SHELL_EXPANSION_DOUBLE_QUOTED = frozenset("$`\\!")
+# gh fills `{owner}`, `{repo}`, `{branch}` (and `:owner`...) in endpoints from local git state.
+GH_ENDPOINT_PLACEHOLDER = re.compile(r"[{}#]|:(owner|repo|branch)\b")
 
 
 def _deny(reason: str) -> None:
@@ -176,6 +183,10 @@ def _check_gh(args: list[str]) -> str | None:  # noqa: PLR0911 - one return per 
     fields = opts.get("field", [])
     if endpoint.startswith("graphql"):
         return "gh api graphql can mutate; use REST reads"
+    if GH_ENDPOINT_PLACEHOLDER.search(endpoint):
+        return "write the endpoint out: gh placeholders and `#` change where it goes"
+    if any(not h.lower().startswith("accept:") for h in opts.get("header", [])):
+        return "only `Accept:` headers are allowed"
     if any("=@" in f or f.startswith("@") for f in fields):
         return "`@file` field values would publish local files"
     if method == "GET" and not fields:
@@ -220,6 +231,25 @@ def _check_segment(words: list[str]) -> str | None:  # noqa: PLR0911 - one retur
     return None
 
 
+def _shell_expansion(command: str) -> str | None:
+    """The first character bash would expand or reinterpret, or None (quote-aware)."""
+    quote = ""
+    for ch in command:
+        if quote == "'":
+            if ch == "'":
+                quote = ""
+        elif quote == '"':
+            if ch == '"':
+                quote = ""
+            elif ch in SHELL_EXPANSION_DOUBLE_QUOTED:
+                return ch
+        elif ch in "'\"":
+            quote = ch
+        elif ch in SHELL_EXPANSION_UNQUOTED:
+            return ch
+    return None
+
+
 def check(command: str) -> str | None:
     """Return a reason to block, or None when the command is read-only."""
     command = SAFE_REDIRECT.sub(" ", command)
@@ -227,9 +257,13 @@ def check(command: str) -> str | None:
         return "command substitution, `;` and newlines are not allowed"
     if ">" in command:
         return "output redirection to a file is not allowed"
+    expanded = _shell_expansion(command)
+    if expanded:
+        return f"`{expanded}` would be expanded by the shell; single-quote it"
     try:
         lexer = shlex.shlex(command, posix=True, punctuation_chars="|&")
         lexer.whitespace_split = True
+        lexer.commenters = ""  # bash keeps `#` inside a word; never drop the rest of the line
         tokens = list(lexer)
     except ValueError as exc:
         return f"cannot parse command: {exc}"
