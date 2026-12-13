@@ -55,14 +55,14 @@ select = ["E", "F", "I", "B", "UP", "S", "ASYNC", "SIM", "RUF", "PL"]
 "scripts/*/tests/**" = ["S101", "PLR2004"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["dbx", "merge_policy"]
+known-first-party = ["dbx", "merge_policy", "deploy"]
 
 # ---------------------------------------------------------------- mypy
 [tool.mypy]
 strict = true
 python_version = "3.13"
 mypy_path = "backend:scripts"
-packages = ["dbx", "tests", "merge_policy"]
+packages = ["dbx", "tests", "merge_policy", "deploy"]
 plugins = ["pydantic.mypy"]
 warn_unreachable = true
 
@@ -73,7 +73,7 @@ warn_required_dynamic_aliases = true
 
 # ---------------------------------------------------------------- pytest
 [tool.pytest.ini_options]
-testpaths = ["backend/tests", "scripts/merge_policy/tests"]
+testpaths = ["backend/tests", "scripts/merge_policy/tests", "scripts/deploy/tests"]
 pythonpath = ["backend", "scripts"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"

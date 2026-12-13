@@ -1,0 +1,19 @@
+# Marks the PR events after which a Vercel preview may be due (DRO-50). It does nothing itself:
+# no secret, no checkout, no permissions. Its completion starts `preview-trigger`, which runs
+# main's copy of that workflow and script, so a PR cannot change what runs with the Vercel token.
+name: preview-request
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, synchronize, ready_for_review, labeled]
+
+permissions: {}
+
+jobs:
+  request:
+    name: request
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - run: echo "preview-trigger decides whether this PR needs a preview."
