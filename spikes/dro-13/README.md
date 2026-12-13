@@ -33,3 +33,19 @@ Temporary R2 credentials (`POST /accounts/{id}/r2/temp-access-credentials`, scop
 `dbx-preview` and the `spike-dro-13/` prefix) also work: set `S3_SESSION_TOKEN` as well.
 
 The script prints only the endpoint host, bucket, signed header names, status codes and sizes.
+
+## Results (2026-12-13)
+
+| Case | MinIO (`pgsty/minio` 2026-08-04) | Cloudflare R2 (`dbx-preview`) |
+| -- | -- | -- |
+| 1. signed 1 MiB, send 1 MiB (control) | 200, 1 MiB stored | 200, 1 MiB stored |
+| 2. signed 1 MiB, send 2 MiB | 403 `SignatureDoesNotMatch`, nothing stored | 403 `SignatureDoesNotMatch`, nothing stored |
+| 3. signed 1 MiB, send 0.5 MiB | 403 `SignatureDoesNotMatch`, nothing stored | 403 `SignatureDoesNotMatch`, nothing stored |
+| 4. signed 1 MiB, 2 MiB chunked, no `Content-Length` | 411 `MissingContentLength`, nothing stored | 403 `SignatureDoesNotMatch`, nothing stored |
+| 5. header says 1 MiB, body is 2 MiB | 200, exactly 1 MiB stored | 200, exactly 1 MiB stored |
+| 6. length not signed, send 2 MiB | 200, 2 MiB stored | 200, 2 MiB stored |
+
+Both stores enforce a signed `Content-Length`: no client can store more or fewer bytes than were
+signed. The only difference is the status code for a chunked upload (411 vs 403), so tests assert
+"rejected with 4xx and nothing stored", not a specific code. Case 6 is the real risk: the backend
+must always put `ContentLength` into the presign parameters.
