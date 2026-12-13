@@ -1,0 +1,5 @@
+{
+  "private": true,
+  "description": "Pins pnpm for commands run from the repo root (corepack reads the nearest package.json). The app lives in web/; keep packageManager equal to web/package.json.",
+  "packageManager": "pnpm@10.28.0"
+}
