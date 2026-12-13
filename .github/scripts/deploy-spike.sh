@@ -59,7 +59,8 @@ deploy() {
   log "  - production domain still serves: $(current_prod)"
   # Staged deployment URLs sit behind Vercel Authentication; `vercel curl` bypasses it with the token.
   local hz spa
-  hz=$("${VC[@]}" curl /api/v1/healthz --deployment "$url" --yes 2>/dev/null || echo FAIL)
+  hz=$("${VC[@]}" curl /api/v1/healthz --deployment "$url" --yes 2>"$RUNNER_TEMP/curl-$name.log" \
+    || { echo "FAIL: $(tail -n2 "$RUNNER_TEMP/curl-$name.log" | tr '\n' ' ')"; })
   spa=$("${VC[@]}" curl / --deployment "$url" --yes -- --header 'accept: text/html' 2>/dev/null \
     | grep -c 'id="root"' || true)
   log "  - smoke via \`vercel curl\`: /api/v1/healthz → \`$hz\`; SPA root div found: $spa"
@@ -87,6 +88,10 @@ t0=$(now)
 log "- \`vercel build --prod\` in $(secs "$t0" "$(now)")s"
 test -f .vercel/output/static/index.html || { log "- FAIL: SPA not promoted to static output"; exit 1; }
 log "  - static files on CDN: $(find .vercel/output/static -type f | wc -l); function: $(ls .vercel/output/functions)"
+runtime=$(jq -r .runtime .vercel/output/functions/*.func/.vc-config.json)
+want="python$(cat .python-version)"
+log "  - function runtime: $runtime (want $want)"
+[[ "$runtime" == "$want" ]] || { log "- FAIL: runtime does not match .python-version"; exit 1; }
 
 deploy A
 deploy B
@@ -99,8 +104,8 @@ promote "$DEP_C"; check_public
 # One step back: the documented Instant Rollback.
 t0=$(now); rc=0
 "${VC[@]}" rollback --yes --timeout 3m >"$RUNNER_TEMP/rb1.log" 2>&1 || rc=$?
-log "- \`vercel rollback\` (no argument) exit $rc in $(secs "$t0" "$(now)")s; domain now serves $(current_prod) (expected B=$DEP_B)"
-[[ $rc -eq 0 ]] || sed 's/^/    /' "$RUNNER_TEMP/rb1.log" | tail -n5 | tee -a "$RESULTS"
+log "- \`vercel rollback\` (no argument) exit $rc in $(secs "$t0" "$(now)")s; domain switched to B after $(wait_prod "$DEP_B" || true)s; now serves $(current_prod)"
+sed 's/^/    /' "$RUNNER_TEMP/rb1.log" | tail -n5 | tee -a "$RESULTS"
 check_public
 
 # Two steps back with rollback: Hobby is documented to refuse this.
