@@ -4,7 +4,7 @@ from functools import lru_cache
 from typing import Self
 from urllib.parse import parse_qsl, urlencode
 
-from pydantic import Field, model_validator
+from pydantic import AliasChoices, Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # The async driver the app uses (ADR-004). Plain `postgres(ql)://` DSNs are rewritten to it.
@@ -67,11 +67,35 @@ class Settings(BaseSettings):
     allowed_emails: str = ""
     # S3-compatible endpoint (R2 in the cloud, MinIO locally). Empty = not configured.
     storage_endpoint_url: str = ""
+    # Object storage (ADR-004). Uploads and /readyz need endpoint, bucket and both keys; the
+    # keys also read the names Cloudflare R2 docs use (a `DBX_` name wins).
+    storage_bucket: str = ""
+    storage_access_key_id: str = Field(
+        default="",
+        validation_alias=AliasChoices("DBX_STORAGE_ACCESS_KEY_ID", "R2_ACCESS_KEY_ID"),
+    )
+    storage_secret_access_key: SecretStr = Field(
+        default=SecretStr(""),
+        validation_alias=AliasChoices("DBX_STORAGE_SECRET_ACCESS_KEY", "R2_SECRET_ACCESS_KEY"),
+    )
+    # R2 takes `auto`; MinIO accepts any region.
+    storage_region: str = "auto"
     # Timeout for each readiness probe, in seconds.
     readiness_timeout_s: float = Field(default=2.0, gt=0)
     # Built SPA (Vite output), relative to the working directory. Served by app.frontend()
     # when it exists; on Vercel the files are promoted to the CDN at build time (DRO-12).
     frontend_dir: str = "web/dist"
+
+    @property
+    def storage_configured(self) -> bool:
+        return all(
+            (
+                self.storage_endpoint_url,
+                self.storage_bucket,
+                self.storage_access_key_id,
+                self.storage_secret_access_key.get_secret_value(),
+            )
+        )
 
     @property
     def allowed_email_set(self) -> frozenset[str]:

@@ -1,0 +1,86 @@
+"""In-memory stand-ins for the user and node repositories (unit tests, no Postgres)."""
+
+import uuid
+from collections.abc import Callable
+from datetime import UTC, datetime
+
+import pytest
+
+from dbx.repositories.models import DEFAULT_QUOTA_BYTES, Node, NodeStatus, User
+from dbx.services import files, uploads
+
+NOW = datetime(2026, 12, 13, 12, 0, tzinfo=UTC)
+
+
+class FakeSession:
+    """The in-memory database the fake repositories read and write."""
+
+    def __init__(self) -> None:
+        self.users: dict[str, User] = {}
+        self.nodes: dict[uuid.UUID, Node] = {}
+        self.commits = 0
+        self.locks: list[str] = []
+        self.on_lock: Callable[[], None] | None = None
+
+    async def commit(self) -> None:
+        self.commits += 1
+
+    def add_user(self, user_id: str, used: int = 0, reserved: int = 0) -> User:
+        user = User(
+            id=user_id,
+            email=f"{user_id}@example.com",
+            quota_bytes=DEFAULT_QUOTA_BYTES,
+            used_bytes=used,
+            reserved_bytes=reserved,
+        )
+        self.users[user_id] = user
+        return user
+
+
+class FakeUserRepository:
+    def __init__(self, session: FakeSession) -> None:
+        self._s = session
+
+    async def get_for_update(self, user_id: str) -> User | None:
+        self._s.locks.append(f"user:{user_id}")
+        if self._s.on_lock:
+            self._s.on_lock()
+        return self._s.users.get(user_id)
+
+    async def lock_global_quota(self) -> None:
+        self._s.locks.append("global")
+
+    async def total_bytes(self) -> int:
+        return sum(u.used_bytes + u.reserved_bytes for u in self._s.users.values())
+
+
+class FakeNodeRepository:
+    def __init__(self, session: FakeSession) -> None:
+        self._s = session
+
+    async def add(self, node: Node) -> Node:
+        node.created_at = NOW
+        self._s.nodes[node.id] = node
+        return node
+
+    async def get_owned(
+        self, node_id: uuid.UUID, owner_id: str, *, for_update: bool = False
+    ) -> Node | None:
+        node = self._s.nodes.get(node_id)
+        if node is None or node.owner_id != owner_id or node.deleted_at is not None:
+            return None
+        return node
+
+    async def list_ready_files(self, owner_id: str) -> list[Node]:
+        ready = [
+            n
+            for n in self._s.nodes.values()
+            if n.owner_id == owner_id and n.status == NodeStatus.READY and n.deleted_at is None
+        ]
+        return sorted(ready, key=lambda n: n.created_at, reverse=True)
+
+
+def use_fake_repositories(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(uploads, "UserRepository", FakeUserRepository)
+    monkeypatch.setattr(uploads, "NodeRepository", FakeNodeRepository)
+    monkeypatch.setattr(files, "NodeRepository", FakeNodeRepository)

@@ -14,8 +14,9 @@ from dbx.repositories.probes import (
     NotConfiguredProbe,
     ProbeResult,
     SqlProbe,
-    TcpProbe,
+    StorageProbe,
 )
+from dbx.repositories.storage import S3Storage, StorageError
 
 
 class HealthService:
@@ -46,9 +47,13 @@ def get_health_service(
             postgres = NotConfiguredProbe("postgres", reason="invalid url")
         else:
             postgres = SqlProbe("postgres", engine, settings.readiness_timeout_s)
-    return HealthService(
-        probes=[
-            postgres,
-            TcpProbe("storage", settings.storage_endpoint_url, settings.readiness_timeout_s),
-        ]
-    )
+    storage: DependencyProbe = NotConfiguredProbe("storage")
+    if settings.storage_configured:
+        timeout_s = settings.readiness_timeout_s
+        try:
+            client = S3Storage.from_settings(settings, timeout_s)
+        except StorageError as exc:
+            storage = NotConfiguredProbe("storage", reason=str(exc))
+        else:
+            storage = StorageProbe("storage", client, timeout_s)
+    return HealthService(probes=[postgres, storage])
