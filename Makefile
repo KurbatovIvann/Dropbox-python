@@ -14,6 +14,7 @@ FE := $(PNPM) --dir $(FE_DIR)
 .DEFAULT_GOAL := help
 .PHONY: help install check check-fast test format dev e2e \
         be-install be-format be-format-check be-lint be-typecheck be-imports be-test be-check be-check-fast be-dev \
+        be-migrate \
         fe-install fe-format fe-format-check fe-lint fe-typecheck fe-test fe-check fe-check-fast \
         fe-build fe-dev fe-e2e fe-e2e-install \
         lint typecheck test-backend test-frontend security sec-secrets be-audit fe-audit \
@@ -96,6 +97,12 @@ be-check: be-check-fast be-test ## All backend checks
 
 be-dev: ## Run the API on http://127.0.0.1:8000 with reload
 	$(UV) run fastapi dev backend/dbx/main.py
+
+# Every migration path calls this target: local, CI, preview builds (scripts/deploy/
+# preview-migrate.sh) and the production deploy (DRO-20). backend/migrations/env.py reads
+# DBX_MIGRATIONS_DATABASE_URL (direct URL); only local and CI fall back to the app URL.
+be-migrate: ## Apply database migrations (alembic upgrade head)
+	$(UV) run alembic upgrade head
 
 # ---------------------------------------------------------------- frontend
 fe-install: ## Install frontend dependencies from pnpm-lock.yaml
