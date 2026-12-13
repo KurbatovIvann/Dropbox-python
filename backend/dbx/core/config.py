@@ -58,6 +58,13 @@ class Settings(BaseSettings):
     database_url: str = ""
     # Only the fallback source for `database_url`; read it from there, not from here.
     neon_database_url: str = Field(default="", validation_alias="DATABASE_URL", repr=False)
+    # Neon Auth (ADR-006). The API verifies the EdDSA JWT itself against this JWKS; `iss` and
+    # `aud` are both the Neon Auth URL's origin. Empty JWKS URL = auth not configured (503).
+    auth_jwks_url: str = ""
+    auth_issuer: str = ""
+    auth_audience: str = ""
+    # Closed sign-up: comma-separated emails that may use the API (case-insensitive).
+    allowed_emails: str = ""
     # S3-compatible endpoint (R2 in the cloud, MinIO locally). Empty = not configured.
     storage_endpoint_url: str = ""
     # Timeout for each readiness probe, in seconds.
@@ -65,6 +72,10 @@ class Settings(BaseSettings):
     # Built SPA (Vite output), relative to the working directory. Served by app.frontend()
     # when it exists; on Vercel the files are promoted to the CDN at build time (DRO-12).
     frontend_dir: str = "web/dist"
+
+    @property
+    def allowed_email_set(self) -> frozenset[str]:
+        return frozenset(e.strip().lower() for e in self.allowed_emails.split(",") if e.strip())
 
     @model_validator(mode="after")
     def _resolve_database_url(self) -> Self:
