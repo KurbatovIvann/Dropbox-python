@@ -19,6 +19,9 @@ class Settings(BaseSettings):
     storage_endpoint_url: str = ""
     # Timeout for each readiness probe, in seconds.
     readiness_timeout_s: float = Field(default=2.0, gt=0)
+    # Built SPA (Vite output), relative to the working directory. Served by app.frontend()
+    # when it exists; on Vercel the files are promoted to the CDN at build time (DRO-12).
+    frontend_dir: str = "web/dist"
 
 
 @lru_cache
