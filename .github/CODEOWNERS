@@ -1,0 +1,14 @@
+# Critical paths (ADR-002, ADR-003, ADR-007).
+# The ruleset `main-protection` requires a Code Owner review for any PR that touches these paths,
+# so agents can never auto-merge changes to the process, CI, deploy or destructive migrations.
+
+/.claude/                       @KurbatovIvann
+/CLAUDE.md                      @KurbatovIvann
+/REVIEW.md                      @KurbatovIvann
+/.github/                       @KurbatovIvann
+/policy/                        @KurbatovIvann
+/scripts/merge_policy/          @KurbatovIvann
+/scripts/deploy/                @KurbatovIvann
+/Makefile                       @KurbatovIvann
+/vercel.json                    @KurbatovIvann
+/backend/migrations/contract/   @KurbatovIvann
