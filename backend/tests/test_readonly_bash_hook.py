@@ -30,7 +30,10 @@ def run_hook(command: str, tool: str = "Bash") -> subprocess.CompletedProcess[st
         "cat README.md 2>&1 | grep make",
         "grep -rn require_access backend >/dev/null && echo found",
         "find backend -name '*.py'",
-        "sed -n 1,20p CLAUDE.md",
+        "git diff --stat origin/main",
+        "git show --stat HEAD^",
+        "sort -k2 -n -r",
+        "printf 'a' | gh api -X POST repos/o/r/issues/5/comments -F body=@-",
         "gh api repos/o/r/pulls/5",
         "gh api 'repos/o/r/pulls/5/files?per_page=100&page=2'",
         "gh api repos/o/r/pulls/5/reviews -X POST -f event=COMMENT -f body=ok",
@@ -43,7 +46,7 @@ def run_hook(command: str, tool: str = "Bash") -> subprocess.CompletedProcess[st
         "grep -n 'a#b' REVIEW.md",
         'gh api repos/o/r/issues/5/comments --jq ".[].body"',
         # The review-status relay for cloud sessions (DRO-34).
-        "gh api -X POST repos/o/r/dispatches -f event_type=agent-status"
+        "gh api -X POST repos/KurbatovIvann/Dropbox-python/dispatches -f event_type=agent-status"
         " -f 'client_payload[sha]=abc' -f 'client_payload[context]=ai-review'",
     ],
 )
@@ -112,6 +115,22 @@ def test_allows_read_only_commands(command: str) -> None:
         "gh api -X POST repos/o/r/dispatches -f 'client_payload[note]=event_type=agent-status'",
         "gh api -X POST repos/o/r/actions/workflows/deploy.yml/dispatches -f ref=main"
         " -f event_type=agent-status",
+        # Allowlisted programs that can still run commands or write files (DRO-35).
+        "gh api -X POST repos/o/r/dispatches -f event_type=agent-status",
+        "sed -n '1e touch /tmp/p' f",
+        "sed -n 1,20p CLAUDE.md",
+        "awk 'BEGIN{system (\"touch /tmp/p\")}'",
+        "rg --pre sh x f",
+        "sort -S 1M --compress-program=sh f",
+        "sort --compress-program sh f",
+        "uniq a b",
+        "git fetch --upload-pack=x .",
+        "git grep -Ox pat",
+        "git grep --open-files-in-pager=sh pat",
+        "git --git-dir=d status",
+        "git -c core.fsmonitor=x status",
+        "git diff --ext-diff",
+        "git log --output=x",
     ],
 )
 def test_blocks_writes(command: str) -> None:

@@ -22,6 +22,8 @@ You are the **Security guardian** for team DRO (ADR-002, ADR-003). You review; y
 A hook limits Bash to reads plus PR comments, commit statuses and the `agent-status` relay
 dispatch (`.claude/hooks/readonly_bash.py`). Single-quote anything bash would expand
 (`$`, `{}`, `?`, `[]`, `#`): the hook refuses it unquoted.
+Use the Read and Grep tools instead of `sed`, `awk`, `rg` or `uniq` (the hook refuses them), and post a
+multi-line comment as `printf '...' | gh api ... -F body=@-` (only `@-` is accepted).
 
 ## Input
 A PR whose tier is `high` or `critical`: the higher of its `risk` label and its paths. Until the

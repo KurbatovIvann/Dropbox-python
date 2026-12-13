@@ -25,6 +25,8 @@ import re
 import shlex
 import sys
 
+# No sed, awk, rg or uniq (DRO-35): each can run commands or write files through its own
+# options (`sed 'e'`/`w`, `awk system`, `rg --pre`, `uniq in out`). Roles have Read/Grep/Glob.
 READ_ONLY_PROGRAMS = {
     "cat",
     "head",
@@ -32,9 +34,7 @@ READ_ONLY_PROGRAMS = {
     "wc",
     "ls",
     "grep",
-    "rg",
     "sort",
-    "uniq",
     "cut",
     "tr",
     "diff",
@@ -46,8 +46,6 @@ READ_ONLY_PROGRAMS = {
     "basename",
     "dirname",
     "stat",
-    "sed",
-    "awk",
     "find",
 }
 GIT_READ = {
@@ -66,6 +64,26 @@ GIT_READ = {
     "cat-file",
     "describe",
 }
+# `sort` flags: short sort-order flags, `-k`/`-t` with a value. No long options
+# (`--compress-program` runs a program) and no `-o`, `-T`, `-S`.
+SORT_FLAG = re.compile(r"^-(?:[bdfghMnRruVz]+|[kt].*)$")
+SORT_VALUE_FLAGS = frozenset({"-k", "-t"})
+# git flags a read subcommand may use (DRO-35). Allowlist: anything else is refused, which
+# covers `--upload-pack`, `--receive-pack`, `-O`/`--open-files-in-pager`, `--ext-diff`,
+# `--textconv`, `--exec-path`, `--output` and options we did not think of. Options before
+# the subcommand (`--git-dir`, `-c`, `-C`, `--exec-path`) are refused outright.
+GIT_FLAG = re.compile(
+    r"^(?:-[0-9]+|-U[0-9]+|-[npqsrwbiaElLFHhWzt]+|--|"
+    r"--(?:oneline|stat|shortstat|numstat|name-only|name-status|patch|raw|summary|check"
+    r"|no-color|color=never|cached|staged|ignore-all-space|ignore-space-change|word-diff"
+    r"|minimal|histogram|function-context|first-parent|no-merges|reverse|graph|decorate"
+    r"|all|tags|always|verify|short|porcelain|abbrev-ref|show-toplevel|list|quiet"
+    r"|count|line-number|heading|break|prune|exit-code|merges|follow|full-history"
+    r"|unified|format|pretty|diff-filter|since|until|author|grep|depth|max-count|stat"
+    r"|abbrev|contains|merged|no-merged|points-at|date|relative-date|find-renames"
+    r"|name-rev|show-signature|ignore-case|fixed-strings|extended-regexp|word-regexp"
+    r"|files-with-matches|untracked-files)(?:=[^=]*)?)$"
+)
 FIND_ACTIONS = {
     "-exec",
     "-execdir",
@@ -86,7 +104,10 @@ GH_POST_ALLOWED = [
 ]
 # repository_dispatch is allowed only for the review-status relay (agent-status.yml, DRO-34):
 # cloud sessions cannot POST /statuses, so verdicts go through this event.
-GH_DISPATCH = re.compile(r"^/?repos/[^/]+/[^/]+/dispatches$")
+GH_DISPATCH = re.compile(r"^/?repos/kurbatovivann/dropbox-python/dispatches$", re.IGNORECASE)
+# Multi-line comment bodies: `printf '...' | gh api ... -F body=@-` (backslash escapes and
+# newlines are refused in the command itself).
+GH_BODY_FROM_STDIN = "body=@-"
 GH_DISPATCH_FIELD = "event_type=agent-status"
 # Harmless redirections, removed before the checks below: fd duplication and /dev/null.
 SAFE_REDIRECT = re.compile(r"(?:^|(?<=\s))(?:[12]?>&[12]|[12&]?>\s*/dev/null)(?=\s|$)")
@@ -187,8 +208,8 @@ def _check_gh(args: list[str]) -> str | None:  # noqa: PLR0911 - one return per 
         return "write the endpoint out: gh placeholders and `#` change where it goes"
     if any(not h.lower().startswith("accept:") for h in opts.get("header", [])):
         return "only `Accept:` headers are allowed"
-    if any("=@" in f or f.startswith("@") for f in fields):
-        return "`@file` field values would publish local files"
+    if any(("=@" in f or f.startswith("@")) and f != GH_BODY_FROM_STDIN for f in fields):
+        return "`@file` field values would publish local files; only `body=@-` (stdin)"
     if method == "GET" and not fields:
         return None
     if method == "GET":
@@ -208,26 +229,46 @@ def _check_segment(words: list[str]) -> str | None:  # noqa: PLR0911 - one retur
         return None
     prog = words[0].rsplit("/", 1)[-1]
     if prog == "git":
-        sub = next((w for w in words[1:] if not w.startswith("-")), "")
-        if sub not in GIT_READ or "-C" in words or any(w.startswith("--output") for w in words):
-            return f"`git {sub}` is not read-only"
-        if sub == "branch" and any(w in ("-d", "-D", "-m", "-M", "-c", "-C") for w in words):
-            return "`git branch` may only list"
-        return None
+        return _check_git(words)
     if prog == "gh":
         return _check_gh(words)
     if any(w.startswith("--output") for w in words[1:]):
         return "`--output` writes a file"
     if prog not in READ_ONLY_PROGRAMS:
         return f"`{prog}` is not on the read-only allowlist"
-    if prog == "sort" and any(w == "-o" or w.startswith("-o") for w in words[1:]):
-        return "`sort -o` writes a file"
-    if prog == "sed" and any(w.startswith("-i") or w == "--in-place" for w in words):
-        return "`sed -i` edits files"
+    if prog == "sort":
+        return _check_sort(words)
     if prog == "find" and any(w in FIND_ACTIONS for w in words):
         return "`find` may not execute or delete"
-    if prog == "awk" and any("system(" in w or "|" in w for w in words[1:]):
-        return "`awk` may not run commands or write files"
+    return None
+
+
+def _check_git(words: list[str]) -> str | None:
+    sub = words[1] if len(words) > 1 else ""
+    if sub not in GIT_READ:
+        return f"`git {sub}` is not read-only (no options before the subcommand)"
+    args = words[2:]
+    pathspec = "--" in args and args.index("--")
+    flags = [w for w in (args[:pathspec] if pathspec is not False else args) if w.startswith("-")]
+    bad = next((f for f in flags if not GIT_FLAG.match(f)), None)
+    if bad:
+        return f"`git {sub} {bad}` is not an allowed read flag"
+    if sub == "branch" and any(f in ("-d", "-D", "-m", "-M", "-c", "-C") for f in flags):
+        return "`git branch` may only list"
+    return None
+
+
+def _check_sort(words: list[str]) -> str | None:
+    skip = False
+    for w in words[1:]:
+        if skip:
+            skip = False
+            continue
+        if not w.startswith("-") or w == "-":
+            continue
+        if not SORT_FLAG.match(w):
+            return f"`sort {w}` is not an allowed flag"
+        skip = w in SORT_VALUE_FLAGS
     return None
 
 
