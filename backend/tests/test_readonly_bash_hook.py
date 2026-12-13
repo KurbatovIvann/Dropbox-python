@@ -1,0 +1,85 @@
+"""Tests for the PreToolUse hook that keeps read-only agent roles read-only (DRO-10)."""
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+HOOK = Path(__file__).resolve().parents[2] / ".claude" / "hooks" / "readonly_bash.py"
+
+
+def run_hook(command: str, tool: str = "Bash") -> subprocess.CompletedProcess[str]:
+    payload = json.dumps({"tool_name": tool, "tool_input": {"command": command}})
+    return subprocess.run(  # noqa: S603 - fixed interpreter and script path
+        [sys.executable, "-I", str(HOOK)],
+        input=payload,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git diff origin/main...HEAD",
+        "git log --oneline -5 | head",
+        "git status && git fetch origin main",
+        "cat README.md 2>&1 | grep make",
+        "grep -rn require_access backend >/dev/null && echo found",
+        "find backend -name '*.py'",
+        "sed -n 1,20p CLAUDE.md",
+        "gh api repos/o/r/pulls/5",
+        "gh api 'repos/o/r/pulls/5/files?per_page=100&page=2'",
+        "gh api repos/o/r/pulls/5/reviews -X POST -f event=COMMENT -f body=ok",
+        "gh api -X POST repos/o/r/pulls/5/comments -f body=nit",
+        "gh api -X POST repos/o/r/issues/5/comments -f body=done",
+        "gh api -X POST repos/o/r/statuses/abcdef1 -f state=success -f context=ai-review",
+    ],
+)
+def test_allows_read_only_commands(command: str) -> None:
+    result = run_hook(command)
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git push origin HEAD",
+        "git commit -am fix",
+        "git -C . push",
+        "git diff --output=patch.txt",
+        "echo x > file",
+        "echo a | tee file",
+        "cat x &> out",
+        "sed -i s/a/b/ CLAUDE.md",
+        "sort -o out in",
+        "find . -delete",
+        "find . -exec rm {} +",
+        "awk 'BEGIN { system(\"rm x\") }'",
+        "rm -rf backend",
+        "make check",
+        "uv run pytest",
+        "bash -c 'git push'",
+        "python3 -c 'print(1)'",
+        "ls; rm x",
+        "cat $(echo x)",
+        "sleep 100 &",
+        "gh pr merge 5",
+        "gh api -X PUT repos/o/r/pulls/5/merge",
+        "gh api repos/o/r/pulls/5/merge -f merge_method=squash",
+        "gh api -X DELETE repos/o/r/issues/comments/1",
+        "gh api -X POST repos/o/r/issues/5/labels -f 'labels[]=low'",
+        "gh api graphql -f query=mutation",
+    ],
+)
+def test_blocks_writes(command: str) -> None:
+    result = run_hook(command)
+    assert result.returncode == 2, command
+    assert "Blocked by read-only role hook" in result.stderr
+
+
+def test_ignores_other_tools() -> None:
+    assert run_hook("rm -rf /", tool="Read").returncode == 0
