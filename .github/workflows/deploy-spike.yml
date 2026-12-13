@@ -50,6 +50,11 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ env.NODE_VERSION }}
+      # The Vercel Python builder only honours .python-version when uv already has that
+      # Python installed; otherwise it silently targets the runner's 3.12 while uv builds
+      # 3.13 wheels, and the function fails to import pydantic_core (DRO-12 run 1).
+      - name: Install Python from .python-version
+        run: uv python install "$(cat .python-version)"
       - name: Install Vercel CLI
         run: npm install --global "vercel@${VERCEL_CLI_VERSION}"
       - name: Run the spike
