@@ -1,0 +1,129 @@
+"""Neon Auth JWT verification (ADR-006): EdDSA signature via a cached JWKS, `exp`, `iss`, `aud`.
+
+Only the cryptographic check lives here. Who may use the API (allowlist, users row) is the
+service layer's job (`dbx.services.users`).
+"""
+
+import asyncio
+import time
+from dataclasses import dataclass
+from typing import Any
+
+import httpx
+import jwt
+from jwt import PyJWK
+
+ALGORITHMS = ["EdDSA"]  # Neon Auth signs with Ed25519; anything else is refused.
+JWKS_TIMEOUT_S = 5.0
+# An unknown `kid` refreshes the JWKS at most this often, so forged kids cannot make every
+# request fetch the JWKS.
+JWKS_MIN_REFRESH_S = 60.0
+LEEWAY_S = 30
+
+
+class InvalidTokenError(Exception):
+    """The token is missing, malformed, expired or not ours. Maps to 401."""
+
+
+class AuthNotConfiguredError(Exception):
+    """No JWKS URL, issuer or audience configured. Maps to 503."""
+
+
+@dataclass(frozen=True, slots=True)
+class Claims:
+    sub: str
+    email: str
+    email_verified: bool
+
+
+class JwksCache:
+    """Keys by `kid`, fetched once and refreshed only for an unknown `kid` (rate-limited)."""
+
+    def __init__(self, url: str, *, client: httpx.AsyncClient | None = None) -> None:
+        self._url = url
+        self._client = client
+        self._keys: dict[str, PyJWK] = {}
+        self._fetched_at = float("-inf")
+        self._lock = asyncio.Lock()
+
+    async def get(self, kid: str) -> PyJWK:
+        if kid in self._keys:
+            return self._keys[kid]
+        async with self._lock:
+            if kid not in self._keys and time.monotonic() - self._fetched_at >= JWKS_MIN_REFRESH_S:
+                await self._refresh()
+        if kid not in self._keys:
+            raise InvalidTokenError("unknown signing key")
+        return self._keys[kid]
+
+    async def _refresh(self) -> None:
+        self._fetched_at = time.monotonic()
+        try:
+            if self._client is not None:
+                response = await self._client.get(self._url, timeout=JWKS_TIMEOUT_S)
+            else:
+                async with httpx.AsyncClient() as client:
+                    response = await client.get(self._url, timeout=JWKS_TIMEOUT_S)
+            response.raise_for_status()
+            body: dict[str, Any] = response.json()
+        except (httpx.HTTPError, ValueError):
+            # Keep the old keys; the caller sees "unknown signing key" for new kids only.
+            return
+        keys: dict[str, PyJWK] = {}
+        for jwk in body.get("keys", []):
+            if not isinstance(jwk, dict) or "kid" not in jwk:
+                continue
+            try:
+                keys[str(jwk["kid"])] = PyJWK(jwk)
+            except jwt.PyJWTError:
+                continue
+        if keys:
+            self._keys = keys
+
+
+class TokenVerifier:
+    def __init__(self, jwks: JwksCache, *, issuer: str, audience: str) -> None:
+        self._jwks = jwks
+        self._issuer = issuer
+        self._audience = audience
+
+    async def verify(self, token: str) -> Claims:
+        try:
+            header = jwt.get_unverified_header(token)
+        except jwt.PyJWTError as exc:
+            raise InvalidTokenError("malformed token") from exc
+        if header.get("alg") not in ALGORITHMS:
+            raise InvalidTokenError("unsupported algorithm")
+        kid = header.get("kid")
+        if not isinstance(kid, str):
+            raise InvalidTokenError("token has no key id")
+        key = await self._jwks.get(kid)
+        try:
+            payload = jwt.decode(
+                token,
+                key=key.key,
+                algorithms=ALGORITHMS,
+                issuer=self._issuer,
+                audience=self._audience,
+                leeway=LEEWAY_S,
+                options={"require": ["exp", "iat", "iss", "aud", "sub"]},
+            )
+        except jwt.PyJWTError as exc:
+            raise InvalidTokenError("invalid token") from exc
+        sub, email = payload.get("sub"), payload.get("email")
+        if not isinstance(sub, str) or not sub or not isinstance(email, str) or not email:
+            raise InvalidTokenError("token lacks sub or email")
+        return Claims(sub=sub, email=email, email_verified=payload.get("emailVerified") is True)
+
+
+_verifiers: dict[tuple[str, str, str], TokenVerifier] = {}
+
+
+def get_verifier(jwks_url: str, issuer: str, audience: str) -> TokenVerifier:
+    """One verifier (and JWKS cache) per configuration, kept for the process lifetime."""
+    if not (jwks_url and issuer and audience):
+        raise AuthNotConfiguredError("DBX_AUTH_JWKS_URL, DBX_AUTH_ISSUER, DBX_AUTH_AUDIENCE")
+    key = (jwks_url, issuer, audience)
+    if key not in _verifiers:
+        _verifiers[key] = TokenVerifier(JwksCache(jwks_url), issuer=issuer, audience=audience)
+    return _verifiers[key]

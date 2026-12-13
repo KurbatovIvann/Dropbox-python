@@ -1,5 +1,6 @@
 """Fact collection: issue reference, CODEOWNERS, reviews, statuses and Linear labels."""
 
+import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -131,3 +132,30 @@ def test_collect(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_only_https_is_requested() -> None:
     with pytest.raises(SourceError, match="non-HTTPS"):
         sources._request("file:///etc/passwd", "t")
+
+
+def test_linear_request_asks_for_plain_json(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Linear rejects GitHub's media type with HTTP 406."""
+    seen: dict[str, str] = {}
+
+    class Resp:
+        def __enter__(self) -> "Resp":
+            return self
+
+        def __exit__(self, *exc: object) -> None:
+            return None
+
+        def read(self, *a: object) -> bytes:
+            return b"{}"
+
+    def fake_urlopen(req: Any, timeout: int) -> Resp:
+        seen.update({k.lower(): v for k, v in req.header_items()})
+        return Resp()
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    sources._request(sources.LINEAR_API, "", {"query": "{}"}, "lin_key")
+    assert seen["accept"] == "application/json"
+    assert seen["authorization"] == "lin_key"
+    sources._request("https://api.github.com/x", "tok")
+    assert seen["accept"] == "application/vnd.github+json"
+    assert seen["authorization"] == "Bearer tok"

@@ -1,0 +1,87 @@
+# Posts review verdicts (commit statuses) for agents that cannot write statuses themselves
+# (DRO-34). Ivan chose this relay on 2026-12-13 after PR #20 merged before QA and review.
+#
+# Why a relay: Claude Code cloud sessions reach GitHub through a proxy that refuses
+# POST /statuses (HTTP 403) but allows POST /dispatches (DRO-3 findings). QA, Reviewer and
+# Security agents therefore send a `repository_dispatch` event; this workflow posts the status
+# as dropbox-python-agent[bot], so its `status` event re-runs `merge-policy` right away
+# (statuses posted with GITHUB_TOKEN trigger no workflows).
+#
+# Usage (from an agent):
+#   gh api -X POST repos/<owner>/<repo>/dispatches -f event_type=agent-status \
+#     -f 'client_payload[sha]=<40-hex head sha>' -f 'client_payload[context]=qa' \
+#     -f 'client_payload[state]=success' -f 'client_payload[description]=<short text>'
+#
+# Security: dispatching needs Contents: write, a different right from Commit statuses: write, so
+# the job runs only for the repository owner's identity (the one agents use until DRO-3) and the
+# status links to this run (target_url). It never checks out code, passes the payload
+# through env only, accepts only the three review contexts (never `merge-policy` or a CI check
+# name), and only for the HEAD of an open PR into the default branch from this repository.
+# Runs main's copy of this file only (repository_dispatch always uses the default branch).
+name: agent-status
+
+on:
+  repository_dispatch:
+    types: [agent-status]
+
+permissions: {}
+
+concurrency:
+  group: agent-status-${{ github.event.client_payload.sha }}-${{ github.event.client_payload.context }}
+  cancel-in-progress: false
+
+jobs:
+  post-status:
+    name: post-status
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    # Only the identity agents act under (the repository owner until DRO-3), as in agent-pr.yml:
+    # other tokens with Contents: write must not get bot-signed review statuses.
+    if: vars.AGENTS_PAUSED != 'true' && github.actor == github.repository_owner
+    steps:
+      - name: Validate the payload
+        env:
+          SHA: ${{ github.event.client_payload.sha }}
+          CONTEXT: ${{ github.event.client_payload.context }}
+          STATE: ${{ github.event.client_payload.state }}
+          DESCRIPTION: ${{ github.event.client_payload.description }}
+        run: |
+          set -euo pipefail
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::sha must be 40 lowercase hex"; exit 1; }
+          case "$CONTEXT" in ai-review|qa|security-review) ;; *)
+            echo "::error::context must be ai-review, qa or security-review"; exit 1 ;; esac
+          case "$STATE" in success|failure|pending) ;; *)
+            echo "::error::state must be success, failure or pending"; exit 1 ;; esac
+          (( ${#DESCRIPTION} <= 140 )) || { echo "::error::description over 140 chars"; exit 1; }
+
+      - name: Mint app token
+        id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ vars.AGENT_APP_ID }}
+          private-key: ${{ secrets.AGENT_APP_PRIVATE_KEY }}
+          permission-statuses: write
+          permission-pull-requests: read
+
+      - name: Post the status on an open PR head
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          REPO: ${{ github.repository }}
+          BASE: ${{ github.event.repository.default_branch }}
+          SHA: ${{ github.event.client_payload.sha }}
+          CONTEXT: ${{ github.event.client_payload.context }}
+          STATE: ${{ github.event.client_payload.state }}
+          DESCRIPTION: ${{ github.event.client_payload.description }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          pr=$(gh api "repos/$REPO/commits/$SHA/pulls" \
+            --jq '[.[] | select(.state == "open" and .base.ref == $ENV.BASE
+                    and .head.sha == $ENV.SHA and .head.repo.full_name == $ENV.REPO)][0].number // empty')
+          if [[ -z "$pr" ]]; then
+            echo "::error::$SHA is not the head of an open PR into $BASE from $REPO"; exit 1
+          fi
+          # target_url = this run, so the status shows who asked for it.
+          gh api -X POST "repos/$REPO/statuses/$SHA" -f state="$STATE" -f context="$CONTEXT" \
+            -f description="$DESCRIPTION" -f target_url="$RUN_URL" --silent
+          echo "### PR #$pr: $CONTEXT = $STATE ($DESCRIPTION)" >> "$GITHUB_STEP_SUMMARY"

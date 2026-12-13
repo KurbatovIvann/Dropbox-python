@@ -2,13 +2,16 @@
 # HEAD: pending until the reviews its risk tier needs are in, success when they are, failure when
 # a review failed or the policy cannot be evaluated (it fails closed).
 #
-# Security: `pull_request_target`, `status` and `schedule` run this file and the script from the
-# default branch, never from the PR, so a PR cannot change the gate that judges it. The job never
-# checks out PR code and passes no PR text into shell commands.
+# Security: the job always checks out the default branch, so the script, policy/tiers.yml and the
+# lockfile it runs are main's, never the PR's. On `pull_request` the workflow file itself comes from
+# the PR; a PR that edits it touches `.github/` (tier critical, Code Owner review), so it cannot
+# merge without the human. `status` and `schedule` run main's file. No PR text reaches a shell.
+# Not `pull_request_target`: GitHub blocks it by default in public repositories (DRO-18).
+# Fork PRs get a read-only token and no secrets, so they are skipped and never get the status.
 name: merge-policy
 
 on:
-  pull_request_target:
+  pull_request:
     branches: [main]
     types: [opened, synchronize, reopened, edited, labeled, unlabeled, ready_for_review]
   # A review status (ai-review, qa, security-review) landed on some commit.
@@ -36,8 +39,11 @@ env:
 jobs:
   evaluate:
     name: evaluate
-    # Our own status must not trigger another round.
-    if: github.event_name != 'status' || github.event.context != 'merge-policy'
+    # Our own status must not trigger another round; fork PRs cannot post statuses.
+    if: >-
+      (github.event_name != 'status' || github.event.context != 'merge-policy') &&
+      (github.event_name != 'pull_request' ||
+       github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -64,7 +70,7 @@ jobs:
           PYTHONPATH: scripts
         run: |
           case "$EVENT" in
-            pull_request_target) target=(--pr "$PR") ;;
+            pull_request) target=(--pr "$PR") ;;
             status) target=(--sha "$SHA") ;;
             workflow_dispatch) if [[ -n "$PR" ]]; then target=(--pr "$PR"); else target=(--all-open); fi ;;
             *) target=(--all-open) ;;

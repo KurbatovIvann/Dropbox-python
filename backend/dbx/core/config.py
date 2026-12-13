@@ -1,27 +1,116 @@
 """Application settings, read from the environment (12-factor)."""
 
 from functools import lru_cache
+from typing import Self
+from urllib.parse import parse_qsl, urlencode
 
-from pydantic import Field
+from pydantic import AliasChoices, Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# The async driver the app uses (ADR-004). Plain `postgres(ql)://` DSNs are rewritten to it.
+ASYNC_PG_SCHEME = "postgresql+asyncpg"
+_LIBPQ_SCHEMES = ("postgres://", "postgresql://")
+# libpq query options that asyncpg does not understand and has no equivalent for (Neon adds
+# `channel_binding=require`). `sslmode` is renamed to asyncpg's `ssl`, which takes the same
+# values (disable/allow/prefer/require/verify-ca/verify-full).
+_LIBPQ_ONLY_PARAMS = frozenset({"channel_binding", "gssencmode"})
+
+
+def normalize_database_url(url: str) -> str:
+    """Turn a libpq-style Postgres URL (what Neon and Vercel give) into an asyncpg one.
+
+    `postgres://` and `postgresql://` become `postgresql+asyncpg://`; `sslmode` becomes `ssl`
+    (an explicit `ssl` wins over `sslmode`) and libpq-only options are dropped. Everything
+    else is kept byte for byte: URLs that already name a driver, empty hosts (Unix sockets)
+    and percent-encoded credentials. Empty stays empty (= not configured).
+    """
+    for prefix in _LIBPQ_SCHEMES:
+        if url.startswith(prefix):
+            url = f"{ASYNC_PG_SCHEME}://{url.removeprefix(prefix)}"
+            break
+    base, sep, query = url.partition("?")
+    if not sep:
+        return url
+    pairs = parse_qsl(query, keep_blank_values=True)
+    keys = {key for key, _ in pairs}
+    if "sslmode" not in keys and not keys & _LIBPQ_ONLY_PARAMS:
+        return url
+    kept = [
+        ("ssl" if key == "sslmode" else key, value)
+        for key, value in pairs
+        if key not in _LIBPQ_ONLY_PARAMS and not (key == "sslmode" and "ssl" in keys)
+    ]
+    return f"{base}?{urlencode(kept)}" if kept else base
 
 
 class Settings(BaseSettings):
     """Runtime configuration. Every field can be set via a `DBX_`-prefixed env var."""
 
-    model_config = SettingsConfigDict(env_prefix="DBX_", env_file=".env", extra="ignore")
+    model_config = SettingsConfigDict(
+        env_prefix="DBX_", env_file=".env", extra="ignore", populate_by_name=True
+    )
 
     app_name: str = "Dropbox-python"
     environment: str = "local"
-    # Postgres DSN, e.g. postgresql+asyncpg://user:pass@host:5432/db. Empty = not configured.
+    # Postgres DSN. Empty = not configured. A non-empty `DBX_DATABASE_URL` (process env or
+    # .env) wins; otherwise the `DATABASE_URL` that the Neon-Managed Vercel integration sets
+    # (pooled, libpq style) is used. Either is normalised for asyncpg (DRO-19).
     database_url: str = ""
+    # Only the fallback source for `database_url`; read it from there, not from here.
+    neon_database_url: str = Field(default="", validation_alias="DATABASE_URL", repr=False)
+    # Neon Auth (ADR-006). The API verifies the EdDSA JWT itself against this JWKS; `iss` and
+    # `aud` are both the Neon Auth URL's origin. Empty JWKS URL = auth not configured (503).
+    auth_jwks_url: str = ""
+    auth_issuer: str = ""
+    auth_audience: str = ""
+    # Closed sign-up: comma-separated emails that may use the API (case-insensitive).
+    allowed_emails: str = ""
     # S3-compatible endpoint (R2 in the cloud, MinIO locally). Empty = not configured.
     storage_endpoint_url: str = ""
+    # Object storage (ADR-004). Uploads and /readyz need endpoint, bucket and both keys; the
+    # keys also read the names Cloudflare R2 docs use (a `DBX_` name wins).
+    storage_bucket: str = ""
+    storage_access_key_id: str = Field(
+        default="",
+        validation_alias=AliasChoices("DBX_STORAGE_ACCESS_KEY_ID", "R2_ACCESS_KEY_ID"),
+    )
+    storage_secret_access_key: SecretStr = Field(
+        default=SecretStr(""),
+        validation_alias=AliasChoices("DBX_STORAGE_SECRET_ACCESS_KEY", "R2_SECRET_ACCESS_KEY"),
+    )
+    # R2 takes `auto`; MinIO accepts any region.
+    storage_region: str = "auto"
     # Timeout for each readiness probe, in seconds.
     readiness_timeout_s: float = Field(default=2.0, gt=0)
+    # Stale-upload sweep (DRO-38): it handles uploads whose URL expired at least this many
+    # hours ago, so this must outlast the slowest plausible PUT; at most this many per run.
+    sweep_min_age_hours: float = Field(default=24.0, ge=1)
+    sweep_batch_size: int = Field(default=500, ge=1, le=10_000)
     # Built SPA (Vite output), relative to the working directory. Served by app.frontend()
     # when it exists; on Vercel the files are promoted to the CDN at build time (DRO-12).
     frontend_dir: str = "web/dist"
+
+    @property
+    def storage_configured(self) -> bool:
+        return all(
+            (
+                self.storage_endpoint_url,
+                self.storage_bucket,
+                self.storage_access_key_id,
+                self.storage_secret_access_key.get_secret_value(),
+            )
+        )
+
+    @property
+    def allowed_email_set(self) -> frozenset[str]:
+        return frozenset(e.strip().lower() for e in self.allowed_emails.split(",") if e.strip())
+
+    @model_validator(mode="after")
+    def _resolve_database_url(self) -> Self:
+        # Precedence is resolved here, after every source is merged: an alias list on one
+        # field would let a process `DATABASE_URL` beat `DBX_DATABASE_URL` from .env.
+        self.database_url = normalize_database_url(self.database_url or self.neon_database_url)
+        return self
 
 
 @lru_cache

@@ -4,12 +4,13 @@
 # deleted and the next preview deploy runs. This closes the gap so the 10-branch Free
 # limit is not used up by closed PRs.
 #
-# Security: `pull_request_target` runs this file from main, never the PR's version, and
-# checks out no code. The branch name is untrusted input and is passed only via env.
+# Security: checks out no code. Only branches of this repository qualify (pushing one needs
+# write access); the branch name is untrusted input and is passed only via env.
+# Not `pull_request_target`: GitHub blocks it by default in public repositories (DRO-18).
 name: preview-db-cleanup
 
 on:
-  pull_request_target:
+  pull_request:
     types: [closed]
 
 permissions: {}

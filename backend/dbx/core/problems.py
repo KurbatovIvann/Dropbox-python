@@ -35,6 +35,7 @@ class ProblemError(Exception):
         detail: str | None = None,
         title: str | None = None,
         type_: str = "about:blank",
+        headers: dict[str, str] | None = None,
         **extensions: Any,
     ) -> None:
         super().__init__(detail or title or HTTPStatus(status).phrase)
@@ -42,15 +43,17 @@ class ProblemError(Exception):
         self.detail = detail
         self.title = title or HTTPStatus(status).phrase
         self.type = type_
+        self.headers = headers or {}
         self.extensions = extensions
 
 
-def problem_response(problem: Problem) -> JSONResponse:
+def problem_response(problem: Problem, headers: dict[str, str] | None = None) -> JSONResponse:
     """Serialize a problem with the right media type."""
     return JSONResponse(
         status_code=problem.status,
         content=problem.model_dump(exclude_none=True),
         media_type=PROBLEM_JSON,
+        headers=headers,
     )
 
 
@@ -66,7 +69,8 @@ async def _problem_error_handler(request: Request, exc: Exception) -> JSONRespon
                 "instance": request.url.path,
                 **exc.extensions,
             }
-        )
+        ),
+        headers=exc.headers,
     )
 
 

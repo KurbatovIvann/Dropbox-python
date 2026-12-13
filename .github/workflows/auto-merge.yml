@@ -4,11 +4,14 @@
 # fails while it is on. Only branches of this repository qualify (pushing one needs write
 # access); fork PRs are left alone. Paused when the repository variable AGENTS_PAUSED is true.
 #
-# Security: runs from the default branch (`pull_request_target`), never checks out PR code.
+# Security: checks out and runs the default branch's script, never PR code. The workflow file
+# comes from the PR (`pull_request`); editing it makes the PR critical, so auto-merge is turned
+# off and a Code Owner must review. Not `pull_request_target`: GitHub blocks it by default in
+# public repositories (DRO-18).
 name: auto-merge
 
 on:
-  pull_request_target:
+  pull_request:
     branches: [main]
     types: [opened, reopened, ready_for_review, synchronize, edited, labeled, unlabeled]
 
