@@ -4,6 +4,7 @@ import pytest
 from fastapi import FastAPI
 from httpx import AsyncClient
 
+from dbx.core.config import Settings, get_settings
 from dbx.repositories.probes import DependencyProbe
 from tests.conftest import FakeProbe
 
@@ -60,8 +61,13 @@ async def test_readyz_returns_problem_json_503_when_a_dependency_is_down(
 
 
 async def test_readyz_is_503_with_default_probes_when_nothing_is_configured(
-    client: AsyncClient,
+    app: FastAPI, client: AsyncClient
 ) -> None:
+    # Ignore DBX_* variables and .env from the environment (CI sets them for integration tests).
+    app.dependency_overrides[get_settings] = lambda: Settings(
+        _env_file=None, database_url="", storage_endpoint_url=""
+    )
+
     response = await client.get("/api/v1/readyz")
 
     assert response.status_code == 503
