@@ -98,7 +98,8 @@ root_package = "dbx"
 name = "Layers: api -> services -> repositories -> core"
 type = "layers"
 layers = [
-    "dbx.main",
+    # Entry points: the web app and the scheduled jobs, independent of each other.
+    "dbx.main | dbx.jobs",
     "dbx.api",
     "dbx.services",
     "dbx.repositories",
@@ -111,6 +112,13 @@ type = "forbidden"
 source_modules = ["dbx.api"]
 forbidden_modules = ["dbx.repositories"]
 # Services may use repositories; only direct imports from routers are forbidden.
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+name = "Jobs talk to services only, never to routers or repositories"
+type = "forbidden"
+source_modules = ["dbx.jobs"]
+forbidden_modules = ["dbx.api", "dbx.repositories"]
 allow_indirect_imports = true
 
 # ---------------------------------------------------------------- vercel (DRO-12)

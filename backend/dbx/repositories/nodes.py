@@ -2,6 +2,7 @@
 
 import uuid
 from collections.abc import Sequence
+from datetime import datetime
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -33,6 +34,31 @@ class NodeRepository:
         if for_update:
             query = query.with_for_update().execution_options(populate_existing=True)
         return await self._session.scalar(query)
+
+    async def get_for_update(self, node_id: uuid.UUID) -> Node | None:
+        """The node, deleted or not, locked until the transaction ends (columns reloaded)."""
+        return await self._session.scalar(
+            select(Node)
+            .where(Node.id == node_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+
+    async def list_unreleased_uploads(self, created_before: datetime, limit: int) -> Sequence[Node]:
+        """Pending files that still hold their reservation, soft-deleted or not, oldest first."""
+        result = await self._session.scalars(
+            select(Node)
+            .where(
+                Node.status == NodeStatus.PENDING,
+                Node.released_at.is_(None),
+                Node.kind == NodeKind.FILE,
+                Node.storage_key.is_not(None),
+                Node.created_at < created_before,
+            )
+            .order_by(Node.created_at, Node.id)
+            .limit(limit)
+        )
+        return result.all()
 
     async def list_ready_files(self, owner_id: str) -> Sequence[Node]:
         """The owner's ready, non-deleted files, newest first."""

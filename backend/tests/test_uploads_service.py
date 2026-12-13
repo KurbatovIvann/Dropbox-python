@@ -223,6 +223,7 @@ async def test_complete_with_a_different_size_deletes_releases_and_409s(
     assert exc.status == 409
     assert storage.deleted == [key(pending)]
     assert db.nodes[pending].deleted_at == NOW
+    assert db.nodes[pending].released_at == NOW  # the sweep must not release it again
     assert (db.users["alice"].used_bytes, db.users["alice"].reserved_bytes) == (0, 0)
 
 
