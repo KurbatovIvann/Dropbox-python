@@ -1,0 +1,244 @@
+"""Presigned upload, complete and list against real Postgres and MinIO (DRO-26, DRO-13)."""
+
+import asyncio
+import os
+from collections.abc import AsyncIterator, Callable
+from typing import Any
+from urllib.parse import parse_qs, urlsplit
+
+import boto3
+import httpx
+import pytest
+from fastapi import FastAPI
+from httpx import AsyncClient
+from sqlalchemy import update
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from dbx.api import deps
+from dbx.core.auth import TokenVerifier
+from dbx.core.config import Settings, get_settings
+from dbx.repositories.models import User
+from dbx.repositories.users import UserRepository
+from tests.auth_helpers import AUDIENCE, ISSUER, JWKS_URL, FakeNeonAuth
+
+pytestmark = pytest.mark.skipif(
+    os.environ.get("DBX_INTEGRATION") != "1",
+    reason="needs DBX_INTEGRATION=1 with Postgres and MinIO",
+)
+
+BODY = b"hello, storage"
+
+
+@pytest.fixture
+def neon(
+    app: FastAPI,
+    monkeypatch: pytest.MonkeyPatch,
+    session: AsyncSession,
+    storage_settings: Settings,
+) -> FakeNeonAuth:
+    fake = FakeNeonAuth()
+    verifier = fake.verifier()
+    get: Callable[[str, str, str], TokenVerifier] = lambda *_: verifier  # noqa: E731
+    monkeypatch.setattr(deps, "get_verifier", get)
+    settings = storage_settings.model_copy(
+        update={
+            "auth_jwks_url": JWKS_URL,
+            "auth_issuer": ISSUER,
+            "auth_audience": AUDIENCE,
+            "allowed_emails": "alice@example.com,bob@example.com",
+        }
+    )
+    app.dependency_overrides[get_settings] = lambda: settings
+    return fake
+
+
+@pytest.fixture
+async def storage_http() -> AsyncIterator[httpx.AsyncClient]:
+    """A real HTTP client for the browser's side: the PUT to the presigned URL."""
+    async with httpx.AsyncClient() as http:
+        yield http
+
+
+class Bucket:
+    """Direct access to the test bucket, behind the API's back."""
+
+    def __init__(self, settings: Settings) -> None:
+        self.name = settings.storage_bucket
+        self._s3 = boto3.client(
+            "s3",
+            endpoint_url=settings.storage_endpoint_url,
+            aws_access_key_id=settings.storage_access_key_id,
+            aws_secret_access_key=settings.storage_secret_access_key.get_secret_value(),
+            region_name=settings.storage_region,
+        )
+
+    def has(self, key: str) -> bool:
+        try:
+            self._s3.head_object(Bucket=self.name, Key=key)
+        except self._s3.exceptions.ClientError:
+            return False
+        return True
+
+    def put(self, key: str, body: bytes) -> None:
+        self._s3.put_object(Bucket=self.name, Key=key, Body=body)
+
+
+@pytest.fixture
+def bucket(storage_settings: Settings) -> Bucket:
+    return Bucket(storage_settings)
+
+
+def auth(neon: FakeNeonAuth, who: str = "alice") -> dict[str, str]:
+    token = neon.token(sub=f"sub-{who}", email=f"{who}@example.com")
+    return {"Authorization": f"Bearer {token}"}
+
+
+async def start(client: AsyncClient, headers: dict[str, str], size: int) -> dict[str, Any]:
+    response = await client.post(
+        "/api/v1/uploads",
+        json={"name": "hello.txt", "size": size, "content_type": "text/plain"},
+        headers=headers,
+    )
+    assert response.status_code == 201, response.text
+    body: dict[str, Any] = response.json()
+    return body
+
+
+async def test_exact_size_put_then_complete_and_list(
+    client: AsyncClient,
+    neon: FakeNeonAuth,
+    storage_http: httpx.AsyncClient,
+    session: AsyncSession,
+) -> None:
+    headers = auth(neon)
+    ticket = await start(client, headers, len(BODY))
+
+    put = await storage_http.put(ticket["upload_url"], content=BODY, headers=ticket["headers"])
+    done = await client.post(f"/api/v1/uploads/{ticket['file_id']}/complete", headers=headers)
+    again = await client.post(f"/api/v1/uploads/{ticket['file_id']}/complete", headers=headers)
+    listed = await client.get("/api/v1/files", headers=headers)
+
+    assert put.status_code == 200, put.text
+    assert done.status_code == 200, done.text
+    assert again.json() == done.json()
+    assert done.json()["size"] == len(BODY)
+    assert [f["id"] for f in listed.json()["items"]] == [ticket["file_id"]]
+    user = await UserRepository(session).get("sub-alice")
+    assert user is not None
+    assert (user.used_bytes, user.reserved_bytes) == (len(BODY), 0)
+
+
+async def test_presigned_url_signs_content_length_and_uses_an_opaque_key(
+    client: AsyncClient, neon: FakeNeonAuth
+) -> None:
+    # DRO-13 case 6 regression: without a signed Content-Length, R2 accepts any size.
+    ticket = await start(client, auth(neon), len(BODY))
+
+    url = urlsplit(ticket["upload_url"])
+    query = parse_qs(url.query)
+    assert "content-length" in query["X-Amz-SignedHeaders"][0].split(";")
+    assert query["X-Amz-Expires"] == ["900"]
+    assert url.path.endswith(f"/users/sub-alice/{ticket['file_id']}")
+    assert "hello" not in ticket["upload_url"]
+
+
+@pytest.mark.parametrize("body", [BODY + b"!", BODY[:-1]], ids=["bigger", "smaller"])
+async def test_wrong_size_put_is_rejected_and_nothing_is_stored(
+    client: AsyncClient,
+    neon: FakeNeonAuth,
+    storage_http: httpx.AsyncClient,
+    bucket: Bucket,
+    body: bytes,
+) -> None:
+    headers = auth(neon)
+    ticket = await start(client, headers, len(BODY))
+    key = f"users/sub-alice/{ticket['file_id']}"
+
+    put = await storage_http.put(ticket["upload_url"], content=body, headers=ticket["headers"])
+    done = await client.post(f"/api/v1/uploads/{ticket['file_id']}/complete", headers=headers)
+
+    assert 400 <= put.status_code < 500
+    assert not bucket.has(key)
+    assert done.status_code == 409
+
+
+async def test_chunked_put_is_rejected_and_nothing_is_stored(
+    client: AsyncClient,
+    neon: FakeNeonAuth,
+    storage_http: httpx.AsyncClient,
+    bucket: Bucket,
+) -> None:
+    # DRO-13: chunked upload is 411 on MinIO and 403 on R2; assert "4xx and nothing stored".
+    ticket = await start(client, auth(neon), len(BODY))
+
+    async def chunks() -> AsyncIterator[bytes]:
+        yield BODY
+
+    put = await storage_http.put(ticket["upload_url"], content=chunks(), headers=ticket["headers"])
+
+    assert 400 <= put.status_code < 500
+    key = f"users/sub-alice/{ticket['file_id']}"
+    assert not bucket.has(key)
+
+
+async def test_complete_with_a_different_stored_size_deletes_and_releases(
+    client: AsyncClient,
+    neon: FakeNeonAuth,
+    bucket: Bucket,
+    session: AsyncSession,
+) -> None:
+    headers = auth(neon)
+    ticket = await start(client, headers, len(BODY))
+    key = f"users/sub-alice/{ticket['file_id']}"
+    # Written behind the API's back, as if the size check had been bypassed.
+    bucket.put(key, BODY * 2)
+
+    done = await client.post(f"/api/v1/uploads/{ticket['file_id']}/complete", headers=headers)
+
+    assert done.status_code == 409
+    assert not bucket.has(key)
+    user = await UserRepository(session).get("sub-alice")
+    assert user is not None
+    await session.refresh(user)
+    assert (user.used_bytes, user.reserved_bytes) == (0, 0)
+    listed = await client.get("/api/v1/files", headers=headers)
+    assert listed.json() == {"items": []}
+
+
+async def test_two_users_see_only_their_own_files(
+    client: AsyncClient, neon: FakeNeonAuth, storage_http: httpx.AsyncClient
+) -> None:
+    alice, bob = auth(neon, "alice"), auth(neon, "bob")
+    ticket = await start(client, alice, len(BODY))
+    await storage_http.put(ticket["upload_url"], content=BODY, headers=ticket["headers"])
+
+    bob_complete = await client.post(f"/api/v1/uploads/{ticket['file_id']}/complete", headers=bob)
+    await client.post(f"/api/v1/uploads/{ticket['file_id']}/complete", headers=alice)
+    bob_list = await client.get("/api/v1/files", headers=bob)
+    alice_list = await client.get("/api/v1/files", headers=alice)
+
+    assert bob_complete.status_code == 404
+    assert bob_list.json() == {"items": []}
+    assert [f["id"] for f in alice_list.json()["items"]] == [ticket["file_id"]]
+
+
+async def test_concurrent_reservations_never_exceed_the_quota(
+    client: AsyncClient, neon: FakeNeonAuth, session: AsyncSession
+) -> None:
+    headers = auth(neon)
+    assert (await client.get("/api/v1/me", headers=headers)).status_code == 200
+    await session.execute(update(User).where(User.id == "sub-alice").values(quota_bytes=10))
+    await session.commit()
+
+    responses = await asyncio.gather(
+        *(
+            client.post("/api/v1/uploads", json={"name": f"f{i}", "size": 4}, headers=headers)
+            for i in range(6)
+        )
+    )
+
+    assert sorted(r.status_code for r in responses) == [201, 201, 507, 507, 507, 507]
+    user = await UserRepository(session).get("sub-alice")
+    assert user is not None
+    await session.refresh(user)
+    assert user.reserved_bytes == 8

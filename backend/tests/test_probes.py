@@ -1,55 +1,36 @@
-import asyncio
-from collections.abc import AsyncIterator
-
 import pytest
 
-from dbx.repositories.probes import TcpProbe
+from dbx.repositories.probes import StorageProbe
 from dbx.services.health import HealthService
 from tests.conftest import FakeProbe
+from tests.fake_storage import FakeStorage
 
 
-@pytest.fixture
-async def listening_port() -> AsyncIterator[int]:
-    server = await asyncio.start_server(lambda _r, w: w.close(), "127.0.0.1", 0)
-    port: int = server.sockets[0].getsockname()[1]
-    async with server:
-        yield port
-
-
-async def test_tcp_probe_ok_when_host_accepts_connections(listening_port: int) -> None:
-    probe = TcpProbe("postgres", f"postgresql+asyncpg://u:p@127.0.0.1:{listening_port}/db", 1.0)
-
-    result = await probe.check()
+async def test_storage_probe_ok_when_the_bucket_answers() -> None:
+    result = await StorageProbe("storage", FakeStorage(), 1.0).check()
 
     assert result.ok
     assert result.reason is None
 
 
-async def test_tcp_probe_fails_when_not_configured() -> None:
-    result = await TcpProbe("storage", "", 1.0).check()
+@pytest.mark.parametrize("error", ["HTTP 404", "HTTP 403", "EndpointConnectionError"])
+async def test_storage_probe_reports_the_error_code(error: str) -> None:
+    storage = FakeStorage()
+    storage.error = error
+
+    result = await StorageProbe("storage", storage, 1.0).check()
 
     assert not result.ok
-    assert result.reason == "not configured"
+    assert result.reason == error
 
 
-async def test_tcp_probe_fails_when_port_is_closed(listening_port: int) -> None:
-    # Grab a free port, then close it so nothing listens there.
-    server = await asyncio.start_server(lambda _r, w: w.close(), "127.0.0.1", 0)
-    port: int = server.sockets[0].getsockname()[1]
-    server.close()
-    await server.wait_closed()
+async def test_storage_probe_times_out() -> None:
+    storage = FakeStorage()
+    storage.hang = True
 
-    result = await TcpProbe("storage", f"http://127.0.0.1:{port}", 1.0).check()
+    result = await StorageProbe("storage", storage, 0.01).check()
 
-    assert not result.ok
-    assert result.reason is not None
-
-
-@pytest.mark.parametrize("url", ["not a url", "ftp://host/path"])
-async def test_tcp_probe_rejects_bad_urls(url: str) -> None:
-    result = await TcpProbe("storage", url, 1.0).check()
-
-    assert not result.ok
+    assert (result.ok, result.reason) == (False, "timeout")
 
 
 async def test_health_service_runs_all_probes() -> None:
