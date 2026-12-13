@@ -15,10 +15,15 @@ dev = [
     "httpx>=0.29.0",
     "import-linter>=2.17",
     "mypy>=2.4.1",
+    "pre-commit>=4.7.0",
+    "pre-commit-hooks>=6.0.0",
     "pytest>=9.2.0",
     "pytest-asyncio>=1.5.0",
     "pytest-cov>=7.1.0",
+    # merge-policy reads policy/tiers.yml (scripts/merge_policy, DRO-14).
+    "pyyaml>=6.0.3",
     "ruff>=0.17.7",
+    "types-pyyaml>=6.0.12",
 ]
 
 [build-system]
@@ -32,7 +37,7 @@ packages = ["backend/dbx"]
 [tool.ruff]
 target-version = "py313"
 line-length = 100
-src = ["backend"]
+src = ["backend", "scripts"]
 
 [tool.ruff.lint]
 # ADR-008 rule set.
@@ -40,16 +45,17 @@ select = ["E", "F", "I", "B", "UP", "S", "ASYNC", "SIM", "RUF", "PL"]
 
 [tool.ruff.lint.per-file-ignores]
 "backend/tests/**" = ["S101", "PLR2004"]
+"scripts/*/tests/**" = ["S101", "PLR2004"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["dbx"]
+known-first-party = ["dbx", "merge_policy"]
 
 # ---------------------------------------------------------------- mypy
 [tool.mypy]
 strict = true
 python_version = "3.13"
-mypy_path = "backend"
-packages = ["dbx", "tests"]
+mypy_path = "backend:scripts"
+packages = ["dbx", "tests", "merge_policy"]
 plugins = ["pydantic.mypy"]
 warn_unreachable = true
 
@@ -60,8 +66,8 @@ warn_required_dynamic_aliases = true
 
 # ---------------------------------------------------------------- pytest
 [tool.pytest.ini_options]
-testpaths = ["backend/tests"]
-pythonpath = ["backend"]
+testpaths = ["backend/tests", "scripts/merge_policy/tests"]
+pythonpath = ["backend", "scripts"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 addopts = "-ra --strict-markers --strict-config"

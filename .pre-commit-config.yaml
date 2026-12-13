@@ -1,0 +1,30 @@
+# Layer 2 of the agent harness (ADR-008, DRO-9). Install once per clone: `make hooks-install`.
+# Every hook is local and calls a make target or a locked tool, so versions come from
+# uv.lock, web/pnpm-lock.yaml and the Makefile, the same ones CI uses.
+# gitleaks must be on PATH (CI pins the version in .github/workflows/ci.yml).
+default_install_hook_types: [pre-commit]
+fail_fast: false
+repos:
+  - repo: local
+    hooks:
+      - id: no-large-files
+        name: reject files over 1 MB
+        entry: uv run --quiet check-added-large-files --maxkb=1024 --enforce-all
+        language: system
+      - id: ruff
+        name: ruff format + check (make be-fix-files)
+        entry: bash -c 'make --no-print-directory -s be-fix-files FILES="$*"' --
+        language: system
+        types: [python]
+      - id: prettier-eslint
+        name: prettier + eslint (make fe-fix-files)
+        entry: bash -c 'make --no-print-directory -s fe-fix-files FILES="$*"' --
+        language: system
+        files: ^web/
+        exclude: ^web/pnpm-lock\.yaml$
+        types_or: [ts, tsx, javascript, jsx, css, json, html, markdown, yaml]
+      - id: gitleaks
+        name: gitleaks (staged changes)
+        entry: make --no-print-directory -s sec-secrets-staged
+        language: system
+        pass_filenames: false

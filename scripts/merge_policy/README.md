@@ -1,0 +1,70 @@
+# merge-policy
+
+The deterministic merge gate from ADR-003 (DRO-14). A script, not a model, decides a PR's risk
+tier, so no PR text can argue it down.
+
+## What it does
+
+`.github/workflows/merge-policy.yml` posts the commit status **`merge-policy`** on the PR's HEAD:
+
+1. **Path tier.** Every changed file gets the highest tier among the matching rules in
+   [`policy/tiers.yml`](../../policy/tiers.yml) (`default` if none match). Renames count the old
+   path too; deleting a test file counts as `high` (weakened tests). The PR's path tier is the
+   highest file tier.
+2. **Risk label.** The tier is raised, never lowered, by risk labels (see below).
+3. **Review statuses.** The statuses that `required_statuses` lists for the tier must be
+   `success` on HEAD. Missing or pending → `pending`. Any review status in `failure`/`error` →
+   `failure` ("a fix round is needed"); with `fix-round-2` → `failure` asking for `needs-human`.
+4. **Critical.** Never auto-merges: `merge-policy` fails while auto-merge is on. It also needs an
+   approval from a CODEOWNERS user on HEAD. Until DRO-3, PRs are opened under the code owner's own
+   account, and GitHub does not let an author approve their own PR; for those PRs the human gate
+   is the code owner pressing Merge.
+5. **Kill switch.** With the repository variable `AGENTS_PAUSED=true` every PR stays `pending`.
+
+If a fact cannot be read (GitHub or Linear API error, missing `LINEAR_API_KEY`), the status is
+`failure`: the gate fails closed.
+
+CI checks (`lint`, `typecheck`, `test-backend`, `test-frontend`, `security`) are not re-checked
+here: the `main-protection` ruleset requires them next to `merge-policy`.
+
+## Status contract with the review agents
+
+| Status | Posted by | `success` means |
+| -- | -- | -- |
+| `ai-review` | Reviewer | APPROVE with no Important findings |
+| `qa` | QA | Acceptance tests from the spec pass (ADR-010) |
+| `security-review` | Security | No open findings |
+| `merge-policy` | this workflow only | The tier's conditions hold |
+
+Required per tier: low `ai-review`; medium `+ qa`; high and critical `+ security-review`;
+critical also a Code Owner approval and a manual merge.
+
+## Where the risk label comes from
+
+From **both** the Linear issue and the PR, and the highest wins:
+
+- **Linear** is the source of truth (ADR-001): the Spec writer and Triage set `risk` there. The
+  issue is the `DRO-<n>` in the PR title (else in the branch name). Labels in the `risk` group
+  count as tiers, and `fix-round-1/2` are read from there too. Needs the repository secret
+  `LINEAR_API_KEY` (a read-only Linear API key). A PR that names an issue fails closed without it.
+- **PR labels** `risk:<tier>` (or a bare `low`/`medium`/`high`/`critical`) let anyone raise the
+  tier of a PR that has no Linear issue, such as a Dependabot PR.
+
+Labels can only raise the tier above the path tier, so removing a label can never take a PR
+below what its paths demand. Any agent can still edit labels (all roles have all Linear tools
+until DRO-3), which is why the paths, not the labels, carry the critical guarantees.
+
+## Auto-merge
+
+`.github/workflows/auto-merge.yml` runs on every PR event for branches of this repository (not
+forks). It computes the tier with the same script, then, as the `dropbox-python-agent` bot:
+`gh pr merge --auto --squash` for low/medium/high, `--disable-auto` for critical.
+
+## Running it locally
+
+```sh
+GITHUB_REPOSITORY=KurbatovIvann/Dropbox-python GITHUB_TOKEN=$(gh auth token) \
+LINEAR_API_KEY=... PYTHONPATH=scripts uv run python -m merge_policy evaluate --pr 12
+```
+
+Without `--post` it only prints the decision. Tests: `make be-test`.

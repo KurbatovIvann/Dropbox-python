@@ -4,7 +4,7 @@
 # Aggregate targets (check, test, dev, ...) fan out to both halves.
 
 UV ?= uv
-PY_SRC := backend
+PY_SRC := backend scripts
 FE_DIR := web
 PNPM ?= pnpm
 GITLEAKS ?= gitleaks
@@ -16,7 +16,8 @@ FE := $(PNPM) --dir $(FE_DIR)
         be-install be-format be-format-check be-lint be-typecheck be-imports be-test be-check be-check-fast be-dev \
         fe-install fe-format fe-format-check fe-lint fe-typecheck fe-test fe-check fe-check-fast \
         fe-build fe-dev fe-e2e fe-e2e-install \
-        lint typecheck test-backend test-frontend security sec-secrets be-audit fe-audit
+        lint typecheck test-backend test-frontend security sec-secrets be-audit fe-audit \
+        hooks-install be-fix-files fe-fix-files sec-secrets-staged
 
 help: ## Show available targets
 	@grep -hE '^[a-zA-Z_-]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "}; {printf "  %-18s %s\n", $$1, $$2}'
@@ -30,6 +31,26 @@ format: be-format fe-format ## Auto-format all code
 dev: ## Run API (:8000) and SPA (:5173, proxies /api) together with reload
 	$(MAKE) -j2 be-dev fe-dev
 e2e: fe-e2e ## End-to-end tests (Playwright)
+hooks-install: ## Install the git pre-commit hook (.pre-commit-config.yaml), once per clone
+	$(UV) run pre-commit install
+
+# ---------------------------------------------------------------- file-scoped (hooks)
+# Called by the Claude Code PostToolUse hook and by pre-commit with FILES=<repo-relative paths>
+# (DRO-9, ADR-008 layers 1 and 2). They fix what they can and fail on what they cannot.
+FE_FILES = $(patsubst $(FE_DIR)/%,%,$(filter $(FE_DIR)/%,$(FILES)))
+FE_LINT_FILES = $(filter %.ts %.tsx %.js %.jsx %.mjs %.cjs,$(FE_FILES))
+
+be-fix-files: ## Format and lint the Python FILES (ruff: fix, format, then report what is left)
+	$(UV) run --quiet ruff check --fix --exit-zero --silent $(FILES)
+	$(UV) run --quiet ruff format --quiet $(FILES)
+	$(UV) run --quiet ruff check --quiet $(FILES)
+
+fe-fix-files: ## Format (Prettier) and lint (ESLint) the frontend FILES under web/
+	$(if $(FE_FILES),$(FE) exec prettier --write --log-level warn --ignore-unknown $(FE_FILES))
+	$(if $(FE_LINT_FILES),$(FE) exec eslint --fix --max-warnings 0 --no-warn-ignored $(FE_LINT_FILES))
+
+sec-secrets-staged: ## Scan staged changes for secrets (gitleaks, pre-commit)
+	$(GITLEAKS) git --pre-commit --staged --redact --no-banner --exit-code 1 .
 
 # ---------------------------------------------------------------- local services
 # Postgres and MinIO from compose.yaml (DRO-7); the images match CI.
