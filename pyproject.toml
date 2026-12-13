@@ -105,3 +105,13 @@ source_modules = ["dbx.api"]
 forbidden_modules = ["dbx.repositories"]
 # Services may use repositories; only direct imports from routers are forbidden.
 allow_indirect_imports = true
+
+# ---------------------------------------------------------------- vercel (DRO-12)
+# One Vercel Function serves the API and the SPA (ADR-004). Vercel installs this project
+# with uv, so the `dbx` package is importable; the build script builds the SPA first.
+[tool.vercel]
+entrypoint = "backend.dbx.main:app"
+
+# Serve SPA files from the CDN only; keep them out of the function bundle.
+[tool.vercel.fastapi.static]
+exclude = true

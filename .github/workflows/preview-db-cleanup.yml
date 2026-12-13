@@ -1,0 +1,45 @@
+# Delete a PR's Neon preview branch when the PR closes (DRO-12, ADR-005).
+# The Neon-Managed Vercel integration creates `preview/<git-branch>` from the default
+# branch (`seed`) for each preview deploy, but only cleans up when the Git branch is
+# deleted and the next preview deploy runs. This closes the gap so the 10-branch Free
+# limit is not used up by closed PRs.
+#
+# Security: `pull_request_target` runs this file from main, never the PR's version, and
+# checks out no code. The branch name is untrusted input and is passed only via env.
+name: preview-db-cleanup
+
+on:
+  pull_request_target:
+    types: [closed]
+
+permissions: {}
+
+jobs:
+  delete-branch:
+    name: delete-branch
+    if: github.event.pull_request.head.repo.full_name == github.repository && vars.AGENTS_PAUSED != 'true'
+    environment: preview
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Delete preview/<head branch> in Neon
+        env:
+          NEON_API_KEY: ${{ secrets.NEON_API_KEY }}
+          NEON_PROJECT_ID: ${{ vars.NEON_PROJECT_ID }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          name="preview/${HEAD_REF}"
+          api="https://console.neon.tech/api/v2/projects/${NEON_PROJECT_ID}/branches"
+          auth=(-H "Authorization: Bearer ${NEON_API_KEY}" -H "Accept: application/json")
+          id=$(curl -fsS "${auth[@]}" --get --data-urlencode "search=${name}" "$api" \
+            | jq -r --arg n "$name" '.branches[] | select(.name == $n) | .id' | head -n1)
+          if [[ -z "$id" ]]; then
+            echo "::notice title=preview-db-cleanup::No Neon branch named ${name}; nothing to delete."
+            exit 0
+          fi
+          # Guard: only ever delete preview branches.
+          [[ "$name" == preview/* ]] || { echo "::error::refusing to delete ${name}"; exit 1; }
+          curl -fsS -X DELETE "${auth[@]}" "$api/$id" >/dev/null
+          echo "::notice title=preview-db-cleanup::Deleted Neon branch ${name} (${id})."
