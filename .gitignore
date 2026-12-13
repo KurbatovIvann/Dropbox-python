@@ -28,3 +28,6 @@ test-results/
 
 # Secrets
 *.pem
+
+# agent-browser screenshots (DRO-11)
+web/.screenshots/

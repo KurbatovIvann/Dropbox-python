@@ -109,6 +109,18 @@ make e2e              # Playwright smoke test against a local production build
 
 Set `E2E_BASE_URL` to run the e2e tests against a deployed URL instead of a local build.
 
+Visual self-check for agents (ADR-008): with `make dev` running, drive the app with
+[agent-browser](https://github.com/vercel-labs/agent-browser) through the wrapper, which reuses the
+Playwright Chromium (no `agent-browser install` needed). Screenshots land in `web/.screenshots/`.
+
+```sh
+pnpm --dir web ab open http://localhost:5173/
+pnpm --dir web ab snapshot -i        # accessibility tree with @refs
+pnpm --dir web ab click @e3
+pnpm --dir web ab screenshot
+pnpm --dir web ab close
+```
+
 Code is organised by feature. ESLint (`eslint-plugin-boundaries`) enforces the import direction
 `app → routes → features → components → lib`; a feature never imports another feature.
 
