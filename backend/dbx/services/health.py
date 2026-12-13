@@ -1,0 +1,37 @@
+"""Liveness and readiness logic."""
+
+import asyncio
+from collections.abc import Sequence
+from typing import Annotated
+
+from fastapi import Depends
+
+from dbx.core.config import Settings, get_settings
+from dbx.repositories.probes import DependencyProbe, ProbeResult, TcpProbe
+
+
+class HealthService:
+    """Answers "is the process alive?" and "can it serve traffic?"."""
+
+    def __init__(self, probes: Sequence[DependencyProbe]) -> None:
+        self._probes = probes
+
+    def liveness(self) -> dict[str, str]:
+        """Liveness never touches external dependencies (Better Stack polls it)."""
+        return {"status": "ok"}
+
+    async def readiness(self) -> list[ProbeResult]:
+        """Run every probe concurrently and return their results."""
+        return list(await asyncio.gather(*(probe.check() for probe in self._probes)))
+
+
+def get_health_service(
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> HealthService:
+    """FastAPI dependency: the service wired with the default probes."""
+    return HealthService(
+        probes=[
+            TcpProbe("postgres", settings.database_url, settings.readiness_timeout_s),
+            TcpProbe("storage", settings.storage_endpoint_url, settings.readiness_timeout_s),
+        ]
+    )
