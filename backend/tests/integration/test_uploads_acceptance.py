@@ -369,9 +369,12 @@ async def test_ac3_complete_without_an_object_while_the_url_is_valid_keeps_the_r
     assert listed.json() == {"items": []}
 
 
-async def test_ac3_complete_without_an_object_after_the_url_expired_releases_and_is_409(
+async def test_ac3_complete_without_an_object_after_the_url_expired_keeps_the_reservation(
     client: AsyncClient, neon: FakeNeonAuth, session: AsyncSession
 ) -> None:
+    # Spec change (security and review of PR #25, fix round 2): storage checks the URL's
+    # expiry when a PUT starts, so a slow PUT can still finish. The upload is cancelled but
+    # its bytes stay reserved until the stale-upload sweep confirms the key is gone.
     headers = auth(neon)
     ticket = (await start(client, headers, size=500)).json()
     # Started 20 minutes ago: the 15-minute URL (plus the grace) has expired.
@@ -385,13 +388,18 @@ async def test_ac3_complete_without_an_object_after_the_url_expired_releases_and
     done = await client.post(f"/api/v1/uploads/{ticket['file_id']}/complete", headers=headers)
 
     assert_problem(done, 409)
-    assert done.json()["title"] != "Upload not finished"
+    assert done.json()["title"] == "Upload expired"
+    node = await session.get(Node, uuid.UUID(ticket["file_id"]))
+    assert node is not None
+    await session.refresh(node)
+    assert node.deleted_at is not None
     user = await user_row(session, "sub-alice")
-    assert (user.used_bytes, user.reserved_bytes) == (0, 0)
+    assert (user.used_bytes, user.reserved_bytes) == (0, 500)
     listed = await client.get("/api/v1/files", headers=headers)
     assert listed.json() == {"items": []}
     again = await client.post(f"/api/v1/uploads/{ticket['file_id']}/complete", headers=headers)
     assert_problem(again, 404)
+    assert (await user_row(session, "sub-alice")).reserved_bytes == 500
 
 
 async def test_ac3_complete_with_a_different_size_deletes_the_object_and_releases(

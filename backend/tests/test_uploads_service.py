@@ -254,18 +254,42 @@ async def test_complete_without_the_object_while_the_url_is_valid_keeps_the_rese
 
 
 @pytest.mark.parametrize("moment", [URL_DEADLINE, URL_DEADLINE + timedelta(hours=1)])
-async def test_complete_without_the_object_after_the_url_expired_releases_and_409s(
+async def test_complete_without_the_object_after_the_url_expired_hides_it_and_keeps_the_reservation(
     db: FakeSession, storage: FakeStorage, pending: uuid.UUID, moment: datetime
 ) -> None:
     exc = await problem(at(db, storage, moment).complete("alice", pending))
 
     assert exc.status == 409
-    assert exc.detail is not None
-    assert "missing" in exc.detail
-    assert db.users["alice"].reserved_bytes == 0
+    assert exc.title == "Upload expired"
     assert db.nodes[pending].deleted_at == moment
-    # A released upload is gone: completing it again is 404.
+    # Never seen, so never released here: only the stale-upload sweep releases it.
+    assert (db.users["alice"].used_bytes, db.users["alice"].reserved_bytes) == (0, 100)
+    assert storage.deleted == []
+    # A cancelled upload is gone: completing it again is 404 and changes nothing.
     assert (await problem(at(db, storage, moment).complete("alice", pending))).status == 404
+    assert db.users["alice"].reserved_bytes == 100
+    files = await FileService(db).list_files("alice")  # type: ignore[arg-type]
+    assert pending not in [f.id for f in files]
+
+
+async def test_a_put_that_outlasts_the_url_window_stays_within_reserved_bytes(
+    db: FakeSession, storage: FakeStorage, pending: uuid.UUID
+) -> None:
+    """Regression (security review of PR #25, trickle PoC): storage checks the URL's expiry
+    when a PUT starts, so a slow body can finish after any fixed grace. Complete must not
+    release the bytes of an object it has not seen."""
+    late = URL_DEADLINE + timedelta(minutes=5)
+    exc = await problem(at(db, storage, late).complete("alice", pending))
+    assert exc.title == "Upload expired"
+    assert db.users["alice"].reserved_bytes == 100
+
+    storage.objects[key(pending)] = 100  # the trickled PUT finishes now
+
+    user = db.users["alice"]
+    stored = sum(storage.objects.values())
+    assert user.used_bytes + user.reserved_bytes >= stored
+    assert (await problem(at(db, storage, late).complete("alice", pending))).status == 404
+    assert user.reserved_bytes == 100
 
 
 async def test_complete_before_the_put_then_a_late_put_is_counted_in_used(

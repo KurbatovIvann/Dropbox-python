@@ -127,9 +127,9 @@ class UploadService:
     async def complete(self, user_id: str, file_id: uuid.UUID) -> FileInfo:
         """HEAD the object: the reserved size → ready; a wrong size → delete, release, 409.
 
-        A missing object keeps the reservation while the signed URL may still be used (409,
-        retry later); a late PUT on that URL would otherwise land outside every quota. Once the
-        URL has expired, a missing object is released like a wrong size.
+        A missing object never releases the reservation. While the signed URL may still be used
+        the upload stays pending (409 "Upload not finished", retry later). After that it is
+        cancelled (409 "Upload expired", soft-deleted) but its bytes stay reserved; see below.
         """
         nodes = NodeRepository(self._session)
         node = await nodes.get_owned(file_id, user_id)
@@ -156,17 +156,30 @@ class UploadService:
                 title="Upload not finished",
                 detail="The file has not been uploaded yet. Finish the upload, then complete it.",
             )
+        if stored is None:
+            # Storage checks the URL's expiry when a PUT starts, not when its body ends, so a
+            # PUT begun just before expiry can still be writing now, and no fixed grace bounds
+            # it. Releasing here would let those bytes land outside every counter. The node is
+            # hidden (soft delete keeps the key) but `reserved_bytes` stays as it is: the
+            # stale-upload sweep is the only releaser of never-seen uploads. It deletes the key,
+            # confirms with HEAD that it is gone (or counts it), and only then releases.
+            node.deleted_at = self._clock()
+            await self._session.commit()
+            raise ProblemError(
+                409,
+                title="Upload expired",
+                detail="The upload link expired before the file arrived. Start a new upload.",
+            )
         user.reserved_bytes -= node.size
         if stored == node.size:
             node.status = NodeStatus.READY
             user.used_bytes += node.size
             await self._session.commit()
             return FileInfo.of(node)
-        # Soft delete keeps the key, so stale-upload cleanup can sweep a late PUT.
+        # The wrong-size object was deleted above, so its reservation can go now.
         node.deleted_at = self._clock()
         await self._session.commit()
-        detail = "The uploaded file is missing." if stored is None else "The size does not match."
-        raise ProblemError(409, detail=f"{detail} Start a new upload.")
+        raise ProblemError(409, detail="The size does not match. Start a new upload.")
 
     def _url_may_be_used(self, node: Node) -> bool:
         """True until the PUT URL signed at `start` has expired, plus a grace for clock skew."""

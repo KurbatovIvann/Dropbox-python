@@ -1,6 +1,7 @@
 """HTTP contract of /uploads and /files with a fake user, repositories and storage (DRO-26)."""
 
 import uuid
+from datetime import timedelta
 
 import pytest
 from fastapi import FastAPI
@@ -140,6 +141,35 @@ async def test_complete_with_missing_object_is_409(client: AsyncClient, db: Fake
     # The signed URL is still valid: the upload stays pending and keeps its reservation.
     assert response.json()["title"] == "Upload not finished"
     assert db.users["alice"].reserved_bytes == 3
+
+
+async def test_complete_with_missing_object_after_the_url_expired_is_409_and_keeps_reserved(
+    app: FastAPI,
+    client: AsyncClient,
+    db: FakeSession,
+    storage: FakeStorage,
+    signed_in: dict[str, str],
+) -> None:
+    started = await client.post("/api/v1/uploads", json={"name": "a.txt", "size": 3})
+    file_id = started.json()["file_id"]
+    app.dependency_overrides[get_upload_service] = lambda: UploadService(
+        db,  # type: ignore[arg-type]
+        storage,
+        clock=lambda: NOW + timedelta(hours=1),
+    )
+
+    response = await client.post(f"/api/v1/uploads/{file_id}/complete")
+    again = await client.post(f"/api/v1/uploads/{file_id}/complete")
+    listed = await client.get("/api/v1/files")
+
+    assert response.status_code == 409
+    assert response.headers["content-type"] == "application/problem+json"
+    assert response.json()["title"] == "Upload expired"
+    assert db.nodes[uuid.UUID(file_id)].deleted_at is not None
+    # Never seen, so not released: only the stale-upload sweep releases it.
+    assert db.users["alice"].reserved_bytes == 3
+    assert again.status_code == 404
+    assert listed.json() == {"items": []}
 
 
 @pytest.mark.usefixtures("signed_in")

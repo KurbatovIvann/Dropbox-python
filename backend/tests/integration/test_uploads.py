@@ -2,7 +2,9 @@
 
 import asyncio
 import os
+import uuid
 from collections.abc import AsyncIterator, Callable
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
@@ -17,7 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from dbx.api import deps
 from dbx.core.auth import TokenVerifier
 from dbx.core.config import Settings, get_settings
-from dbx.repositories.models import User
+from dbx.repositories.models import Node, User
 from dbx.repositories.users import UserRepository
 from tests.auth_helpers import AUDIENCE, ISSUER, JWKS_URL, FakeNeonAuth
 
@@ -159,6 +161,50 @@ async def test_complete_before_the_put_keeps_the_reservation_and_a_late_put_coun
     assert (user.used_bytes, user.reserved_bytes) == (len(BODY), 0)
     listed = await client.get("/api/v1/files", headers=headers)
     assert [f["id"] for f in listed.json()["items"]] == [ticket["file_id"]]
+
+
+async def test_complete_after_the_url_window_keeps_the_reservation_for_a_slow_put(
+    client: AsyncClient,
+    neon: FakeNeonAuth,
+    storage_http: httpx.AsyncClient,
+    bucket: Bucket,
+    session: AsyncSession,
+) -> None:
+    """Regression (security review of PR #25, trickle PoC): a PUT begun before the URL expired
+    can finish after complete gave up on it; its bytes must still be inside reserved_bytes."""
+    headers = auth(neon)
+    ticket = await start(client, headers, len(BODY))
+    file_id = uuid.UUID(ticket["file_id"])
+    complete = f"/api/v1/uploads/{file_id}/complete"
+    # Started 20 minutes ago as far as complete can tell: the URL window is over.
+    await session.execute(
+        update(Node)
+        .where(Node.id == file_id)
+        .values(created_at=datetime.now(UTC) - timedelta(minutes=20))
+    )
+    await session.commit()
+
+    expired = await client.post(complete, headers=headers)
+    # The slow PUT finishes now (the real URL is still valid, as for a PUT begun in time).
+    put = await storage_http.put(ticket["upload_url"], content=BODY, headers=ticket["headers"])
+    again = await client.post(complete, headers=headers)
+
+    assert expired.status_code == 409
+    assert expired.headers["content-type"] == "application/problem+json"
+    assert expired.json()["title"] == "Upload expired"
+    assert put.status_code == 200, put.text
+    assert bucket.has(f"users/sub-alice/{file_id}")
+    node = await session.get(Node, file_id)
+    assert node is not None
+    await session.refresh(node)
+    assert node.deleted_at is not None
+    user = await UserRepository(session).get("sub-alice")
+    assert user is not None
+    await session.refresh(user)
+    assert (user.used_bytes, user.reserved_bytes) == (0, len(BODY))
+    assert again.status_code == 404
+    listed = await client.get("/api/v1/files", headers=headers)
+    assert listed.json() == {"items": []}
 
 
 async def test_presigned_url_signs_content_length_and_uses_an_opaque_key(
