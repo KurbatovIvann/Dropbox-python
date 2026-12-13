@@ -1,0 +1,63 @@
+# Creates Vercel previews only for PRs that are ready or labelled `preview` (DRO-50).
+#
+# vercel.json turns git deployments off (`git.deploymentEnabled: false`): on Vercel Hobby every
+# deployment counts toward 100 a day, including builds cancelled by the Ignored Build Step. After
+# each PR event that `preview-request` marks (opened, reopened, push, ready, labelled), this job
+# runs scripts/deploy/vercel_preview.py, which creates a git-sourced preview deployment of the
+# PR's HEAD through the Vercel API when the PR is open and not a draft (or labelled `preview`)
+# and that commit has no live deployment yet.
+#
+# Security: `workflow_run` always runs the default branch's copy of this file, and the job checks
+# out the default branch, so no PR code runs here. The production environment accepts only main,
+# which is why its VERCEL_TOKEN is reachable here and not from PR workflows; `deployment: false`
+# records no GitHub deployment. The script never sets a target, so it creates previews only.
+# Branch and SHA come from the event and reach the script through env only.
+# Not `pull_request_target`: GitHub blocks it by default in public repositories (DRO-18).
+name: preview-trigger
+
+on:
+  workflow_run:
+    workflows: [preview-request]
+    types: [completed]
+
+permissions: {}
+
+concurrency:
+  group: preview-trigger-${{ github.event.workflow_run.head_branch }}
+  cancel-in-progress: false
+
+jobs:
+  trigger:
+    name: trigger
+    if: >-
+      vars.AGENTS_PAUSED != 'true'
+      && github.event.workflow_run.conclusion == 'success'
+      && github.event.workflow_run.event == 'pull_request'
+      && github.event.workflow_run.head_repository.full_name == github.repository
+    environment:
+      name: production
+      deployment: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - name: Start a preview build if one is due
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ vars.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ vars.VERCEL_PROJECT_ID }}
+          REPO_ID: ${{ github.event.repository.id }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          PYTHONPATH: scripts
+        run: |
+          set -euo pipefail
+          [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::head_sha is not a 40-hex SHA"; exit 1; }
+          python3 -m deploy.vercel_preview trigger | tee -a "$GITHUB_STEP_SUMMARY"

@@ -45,6 +45,9 @@ Everything written in Linear, code, commits, branches and PRs is in **English** 
    links the issue. Up to ~400 changed lines excluding tests; bigger work is split into sub-issues.
 6. Move the issue to In Review and leave **exactly one** handoff comment (format in "Agent conventions" §4).
 
+Vercel previews build only for PRs that are ready or labelled `preview` (DRO-50, Hobby allows
+100 deployments a day): to check a draft on a live preview, add the label `preview`.
+
 After the PR opens: QA adds acceptance tests (ADR-010), then the Reviewer (and Security for tier `high`+)
 give verdicts, then the Steward does fix rounds. A **fix round** is one Reviewer "request changes"
 verdict answered by a push; CI-only fixes and merges from `main` do not count. Only the Steward
