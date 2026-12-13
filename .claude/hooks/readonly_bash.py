@@ -117,7 +117,11 @@ GH_BODY_FROM_STDIN = "body=@-"
 GH_DISPATCH_FIELD = "event_type=agent-status"
 # Harmless redirections, removed before the checks below: fd duplication and /dev/null.
 SAFE_REDIRECT = re.compile(r"(?:^|(?<=\s))(?:[12]?>&[12]|[12&]?>\s*/dev/null)(?=\s|$)")
-UNSAFE_SYNTAX = re.compile(r"\$\(|`|<\(|;|\n|>")
+# `(` and `)` too: `cat () (cmd) && cat` defines and runs a function (DRO-35 security review).
+UNSAFE_SYNTAX = re.compile(r"[`;\n>()]")
+CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+# Only a literal text can be piped into a comment body, never a file or the environment.
+GH_STDIN_PRODUCERS = frozenset({"printf", "echo"})
 # Characters bash expands (or treats differently from shlex) outside single quotes: variables
 # and $IFS splitting, braces, globs, `~`, history `!`, backslash escapes and `#`. The hook must
 # check the words bash will run, so any of these unquoted is refused (DRO-34 security review).
@@ -208,7 +212,9 @@ def _is_review_write(path: str, fields: list[str]) -> bool:
     return False
 
 
-def _check_gh(args: list[str]) -> str | None:  # noqa: PLR0911 - one return per rule
+def _check_gh(  # noqa: PLR0911 - one return per rule
+    args: list[str], *, literal_stdin: bool = False
+) -> str | None:
     if args[1:2] != ["api"]:
         return "only `gh api` is allowed"
     parsed = _parse_gh_api(args)
@@ -229,13 +235,19 @@ def _check_gh(args: list[str]) -> str | None:  # noqa: PLR0911 - one return per 
         return "only `Accept:` headers are allowed"
     if any(("=@" in f or f.startswith("@")) and f != GH_BODY_FROM_STDIN for f in fields):
         return "`@file` field values would publish local files; only `body=@-` (stdin)"
+    if GH_BODY_FROM_STDIN in fields and not literal_stdin:
+        return "`body=@-` must read a literal: `printf '...' | gh api ... -F body=@-`"
+    if "://" in endpoint:
+        return "use a GitHub API path, not a full URL"
     if method == "GET" and not fields:
         return None
     if method == "GET":
         return "fields turn `gh api` into a POST; pass query params in the URL"
     if len(set(methods)) > 1 or "header" in opts:
         return "conflicting methods or headers on a write"
-    path = endpoint.split("?")[0]
+    if "?" in endpoint:
+        return "a write endpoint takes no query string"
+    path = endpoint
     if method == "POST" and _is_review_write(path, fields):
         return None
     if method == "POST" and GH_DISPATCH.match(path) and _is_relay_dispatch(fields):
@@ -243,7 +255,9 @@ def _check_gh(args: list[str]) -> str | None:  # noqa: PLR0911 - one return per 
     return f"`gh api -X {method} {endpoint}` is not a read or an allowed review write"
 
 
-def _check_segment(words: list[str]) -> str | None:  # noqa: PLR0911 - one return per rule
+def _check_segment(  # noqa: PLR0911 - one return per rule
+    words: list[str], *, literal_stdin: bool = False
+) -> str | None:
     if not words:
         return None
     prog = words[0]
@@ -252,7 +266,7 @@ def _check_segment(words: list[str]) -> str | None:  # noqa: PLR0911 - one retur
     if prog == "git":
         return _check_git(words)
     if prog == "gh":
-        return _check_gh(words)
+        return _check_gh(words, literal_stdin=literal_stdin)
     if any(w.startswith("--output") for w in words[1:]):
         return "`--output` writes a file"
     if prog not in READ_ONLY_PROGRAMS:
@@ -334,11 +348,13 @@ def _shell_expansion(command: str) -> str | None:
 
 def check(command: str) -> str | None:
     """Return a reason to block, or None when the command is read-only."""
+    if CONTROL_CHARS.search(command):
+        return "control characters are not allowed"
     command = SAFE_REDIRECT.sub(" ", command)
     # Operators count only outside quotes; inside quotes they are text (e.g. a comment body).
     # Inside double quotes `$` and backticks are still refused by _shell_expansion.
     if UNSAFE_SYNTAX.search(_unquoted(command)):
-        return "command substitution, `;`, `>` redirection and newlines are not allowed"
+        return "command substitution, subshells, `;`, `>` redirection and newlines are not allowed"
     expanded = _shell_expansion(command)
     if expanded:
         return f"`{expanded}` would be expanded by the shell; single-quote it"
@@ -349,18 +365,30 @@ def check(command: str) -> str | None:
         tokens = list(lexer)
     except ValueError as exc:
         return f"cannot parse command: {exc}"
-    segment: list[str] = []
-    for tok in [*tokens, "|"]:
+    segments: list[list[str]] = [[]]
+    operators: list[str] = []  # operators[i] joins segments[i] and segments[i + 1]
+    for tok in tokens:
         if tok == "&" or (set(tok) <= {"|", "&"} and tok not in ("|", "||", "&&")):
             return "background `&` is not allowed"
         if tok in ("|", "||", "&&"):
-            reason = _check_segment(segment)
-            if reason:
-                return reason
-            segment = []
+            operators.append(tok)
+            segments.append([])
         else:
-            segment.append(tok)
+            segments[-1].append(tok)
+    for i, words in enumerate(segments):
+        reason = _check_segment(words, literal_stdin=_reads_literal(segments, operators, i))
+        if reason:
+            return reason
     return None
+
+
+def _reads_literal(segments: list[list[str]], operators: list[str], i: int) -> bool:
+    """Segment i reads only the output of a `printf`/`echo` that itself reads nothing."""
+    if i == 0 or operators[i - 1] != "|":
+        return False
+    producer = segments[i - 1]
+    piped_into_producer = i >= 2 and operators[i - 2] == "|"  # noqa: PLR2004
+    return bool(producer) and producer[0] in GH_STDIN_PRODUCERS and not piped_into_producer
 
 
 def main() -> None:
