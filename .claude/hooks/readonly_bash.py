@@ -118,7 +118,8 @@ GH_DISPATCH_FIELD = "event_type=agent-status"
 # Harmless redirections, removed before the checks below: fd duplication and /dev/null.
 SAFE_REDIRECT = re.compile(r"(?:^|(?<=\s))(?:[12]?>&[12]|[12&]?>\s*/dev/null)(?=\s|$)")
 # `(` and `)` too: `cat () (cmd) && cat` defines and runs a function (DRO-35 security review).
-UNSAFE_SYNTAX = re.compile(r"[`;\n>()]")
+# `<` too: an input redirect overrides a pipe into `gh ... body=@-` and opens /dev/tcp.
+UNSAFE_SYNTAX = re.compile(r"[`;\n<>()]")
 CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 # Only a literal text can be piped into a comment body, never a file or the environment.
 GH_STDIN_PRODUCERS = frozenset({"printf", "echo"})
@@ -271,6 +272,8 @@ def _check_segment(  # noqa: PLR0911 - one return per rule
         return "`--output` writes a file"
     if prog not in READ_ONLY_PROGRAMS:
         return f"`{prog}` is not on the read-only allowlist"
+    if prog == "printf" and len(words) > 1 and words[1].startswith("-"):
+        return "`printf` options are not allowed (`-v` assigns variables, even PATH)"
     if prog == "sort":
         return _check_sort(words)
     if prog == "find" and any(w in FIND_ACTIONS for w in words):
