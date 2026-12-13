@@ -1,0 +1,84 @@
+# Production deploy (ADR-007, DRO-20): the only path to production.
+# Every push to main builds one artifact, migrates the production database, deploys the
+# artifact with no traffic, smokes it, promotes it, and watches /healthz; if anything fails
+# after promote, it promotes the last known good deployment again. Logic and rationale live in
+# .github/scripts/deploy.sh; each run is recorded as a GitHub Deployment (task deploy:vercel).
+name: deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  deployments: write
+
+# One production deploy at a time; a running deploy is never cancelled mid-promote.
+concurrency:
+  group: production-deploy
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  NODE_VERSION: "24"
+  UV_VERSION: "0.11.32"
+  VERCEL_CLI_VERSION: "69.1.0"
+  VERCEL_TELEMETRY_DISABLED: "1"
+  PROD_DOMAIN: dropbox-python.vercel.app
+
+jobs:
+  deploy:
+    name: deploy
+    # Production secrets live only here; the environment accepts runs from main only.
+    environment: production
+    if: github.ref == 'refs/heads/main' && vars.AGENTS_PAUSED != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      VERCEL_ORG_ID: ${{ vars.VERCEL_ORG_ID }}
+      VERCEL_PROJECT_ID: ${{ vars.VERCEL_PROJECT_ID }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: web/package.json
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      # The Vercel Python builder only honours .python-version when uv already has that
+      # Python installed; otherwise the function targets the runner's 3.12 (DRO-12 run 1).
+      - name: Install Python from .python-version
+        run: uv python install "$(cat .python-version)"
+      - name: Install Vercel CLI
+        run: npm install --global "vercel@${VERCEL_CLI_VERSION}"
+      - name: Build once
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          # Without it the FastAPI builder keeps the SPA inside the function instead of
+          # promoting app.frontend() files to the CDN (DRO-12, @vercel/python 41).
+          VERCEL_FASTAPI_STATIC_CDN: "1"
+        run: .github/scripts/deploy.sh build
+      # After the build, before any deploy: a failing migration stops the run here.
+      - name: Migrate the production database
+        env:
+          DATABASE_URL_MIGRATIONS: ${{ secrets.DATABASE_URL_MIGRATIONS }}
+        run: .github/scripts/deploy.sh migrate
+      - name: Stage, smoke, promote and watch
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          # Optional: Protection Bypass for Automation; without it the smoke uses `vercel curl`.
+          VERCEL_AUTOMATION_BYPASS_SECRET: ${{ secrets.VERCEL_AUTOMATION_BYPASS_SECRET }}
+          GH_TOKEN: ${{ github.token }}
+          # ADR-007 step 7: watch production for 10 minutes after promote.
+          WATCH_SECONDS: "600"
+          WATCH_INTERVAL: "30"
+        run: .github/scripts/deploy.sh release
