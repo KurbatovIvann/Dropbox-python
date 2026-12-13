@@ -6,8 +6,11 @@ readme = "README.md"
 # Vercel's Python runtime supports 3.12, 3.13 and 3.14; we pin 3.13 (see .python-version).
 requires-python = ">=3.13,<3.14"
 dependencies = [
+    "alembic>=1.20.1",
+    "asyncpg>=0.32.0",
     "fastapi[standard]>=0.168.0",
     "pydantic-settings>=2.16.4",
+    "sqlalchemy[asyncio]>=2.1.10",
 ]
 
 [dependency-groups]
