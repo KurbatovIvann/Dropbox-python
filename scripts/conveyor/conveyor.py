@@ -65,9 +65,10 @@ If you cannot finish, add `needs-human` to {issue} with one concrete question an
 
 CHECK_PROMPT = """You run headless for the conveyor (DRO-74). Check, reading Linear only, whether
 the claim on issue {issue} (branch {branch}) still stands before its work is pushed. Change
-nothing. Answer GONE if the Linear project Dropbox-python has the label agents-paused, or {issue}
-has the label needs-human, is not In Progress, or has no "**Claim ·" comment naming branch
-{branch}. Otherwise answer STANDS. Your final line must be STANDS or GONE."""
+nothing. Answer PAUSED if the Linear project Dropbox-python has the label agents-paused.
+Otherwise answer GONE if {issue} has the label needs-human, is not In Progress, or has no
+"**Claim ·" comment naming branch {branch}. Otherwise answer STANDS. Your final line must be
+STANDS, GONE or PAUSED."""
 
 REPORT_PROMPT = """You run headless for the conveyor (DRO-74). Work on Linear issue {issue}
 (branch {branch}) stopped without a pull request: {reason}.
@@ -128,33 +129,34 @@ class Conveyor:
     def _resume(self) -> int | None:
         """Finish work a kill switch interrupted: a push first, then a claim. None: nothing."""
         if waiting := self.log.pending_push():
-            claim = Claim(*waiting)
-            self.out(f"resuming {claim.issue}: implemented earlier, push waited on the kill switch")
-            # The owner may have undone the claim or added needs-human while paused.
-            prompt = CHECK_PROMPT.format(issue=claim.issue, branch=claim.branch)
-            result = self._session(
-                "check", self._linear_session(prompt, PICK_TOOLS), issue=claim.issue
-            )
-            answer = _last_line(result.text)
-            if answer == "GONE":
-                self.out(f"{claim.issue}: the claim no longer stands; not pushed")
-                self.log.write("push_refused", issue=claim.issue, error="claim no longer stands")
-                return 0
-            if answer != "STANDS":
-                self.out(f"{claim.issue}: could not check the claim ({result.detail}); retry later")
-                return 1
-            if self.host.paused_variable():  # the check can take minutes: re-check before pushing
-                self.out(f"paused before the resumed push of {claim.issue}; still pending")
-                self.log.write(
-                    "paused", issue=claim.issue, reason="AGENTS_PAUSED before resumed push"
-                )
-                return 0
-            return self._push(claim, self.cfg.worktree_dir / claim.branch, "resumed after pause")
+            return self._resume_push(Claim(*waiting))
         if pending := self.log.pending_claim():
             claim = Claim(*pending)
             self.out(f"resuming {claim.issue}: claimed earlier, never implemented")
             return self._implement(claim)
         return None
+
+    def _resume_push(self, claim: Claim) -> int:
+        """Push work whose push waited on the kill switch, if its claim still stands: the owner
+        may have undone the claim or added needs-human meanwhile. A pause keeps it pending."""
+        self.out(f"resuming {claim.issue}: implemented earlier, push waited on the kill switch")
+        prompt = CHECK_PROMPT.format(issue=claim.issue, branch=claim.branch)
+        result = self._session("check", self._linear_session(prompt, PICK_TOOLS), issue=claim.issue)
+        answer = _last_line(result.text)
+        if answer == "GONE":
+            self.out(f"{claim.issue}: the claim no longer stands; not pushed")
+            self.log.write("push_refused", issue=claim.issue, error="claim no longer stands")
+            return 0
+        if answer not in {"STANDS", "PAUSED"}:
+            self.out(f"{claim.issue}: could not check the claim ({result.detail}); retry later")
+            return 1
+        # PAUSED means wait, not gone. The check can take minutes: re-read the variable too.
+        if answer == "PAUSED" or self.host.paused_variable():
+            reason = "agents-paused label" if answer == "PAUSED" else "AGENTS_PAUSED"
+            self.out(f"paused ({reason}) before the resumed push of {claim.issue}; still pending")
+            self.log.write("paused", issue=claim.issue, reason=f"{reason} before resumed push")
+            return 0
+        return self._push(claim, self.cfg.worktree_dir / claim.branch, "resumed after pause")
 
     def _may_start(self, dry_run: bool) -> bool:
         """The kill switch, then the daily caps (UTC) and the back-off after an idle pick."""

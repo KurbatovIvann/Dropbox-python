@@ -287,19 +287,47 @@ def test_session_commits_without_any_git_config_file(clone: Path, tmp_path: Path
     assert git("log", "-1", "--format=%an <%ae>", cwd=clone).strip() == "N <n@e>"
 
 
-def test_toolchain_dirs_reopen_only_install_roots(
+def test_toolchain_dirs_never_reopen_shared_parents(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     home = tmp_path / "home"
-    node_bin = home / ".nvm" / "versions" / "node" / "v22" / "bin"
-    node_bin.mkdir(parents=True)
-    (node_bin / "node").write_text("#!/bin/sh\n")
-    (node_bin / "node").chmod(0o755)
-    (home / ".local" / "share" / "uv").mkdir(parents=True)
-    monkeypatch.setenv("PATH", f"{node_bin}:/usr/bin:/bin")
+    bins = {
+        "node": home / ".nvm" / "versions" / "node" / "v22" / "bin",
+        "uv": home / ".local" / "bin",
+        "pnpm": home / ".cargo" / "bin",  # stands in for any tool under ~/.cargo
+    }
+    for tool, folder in bins.items():
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / tool).write_text("#!/bin/sh\n")
+        (folder / tool).chmod(0o755)
+    (home / ".nvm" / "versions" / "node" / "v22" / "lib").mkdir()
+    (home / ".local" / "share" / "uv" / "python").mkdir(parents=True)
+    (home / ".local" / "share" / "uv" / "credentials").mkdir()
+    (home / ".cargo" / "credentials.toml").write_text("token\n")
+    monkeypatch.setenv("PATH", ":".join(str(b) for b in bins.values()) + ":/usr/bin:/bin")
     dirs = toolchain_dirs(home)
-    assert str(node_bin.parent) in dirs and str(home / ".local" / "share" / "uv") in dirs
-    assert str(home) not in dirs
+    assert str(bins["node"]) in dirs and str(bins["node"].parent / "lib") in dirs
+    assert str(bins["uv"]) in dirs and str(bins["pnpm"]) in dirs
+    assert str(home / ".local" / "share" / "uv" / "python") in dirs
+    for shared in (home, home / ".local", home / ".cargo", home / ".local" / "share" / "uv"):
+        assert str(shared) not in dirs
+
+
+def test_sessions_never_write_where_the_host_loads_code(tmp_path: Path) -> None:
+    """Shared uv/pnpm/corepack caches hardlink into venvs and node_modules that run outside the
+    sandbox (security review round 4): sessions get caches of their own, copied not linked."""
+    repo, state = tmp_path / "repo", tmp_path / "state"
+    settings = json.loads(locked_settings(repo, state))
+    writable = settings["sandbox"]["filesystem"]["allowWrite"]
+    session = tmp_path / "state-session"
+    assert writable == [str(repo / ".git"), *(str(session / n) for n in
+                        ("uv-cache", "pnpm-store", "corepack", "cache"))]  # fmt: skip
+    assert not any("~" in w for w in writable)
+    env = session_env({"PATH": "/bin"}, session, "N", "n@e")
+    assert env["UV_CACHE_DIR"] == str(session / "uv-cache") and env["UV_LINK_MODE"] == "copy"
+    assert env["npm_config_store_dir"] == str(session / "pnpm-store")
+    assert env["npm_config_package_import_method"] == "copy"
+    assert env["COREPACK_HOME"] == str(session / "corepack")
 
 
 def test_session_git_cannot_push_to_github(clone: Path, tmp_path: Path) -> None:

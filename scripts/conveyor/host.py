@@ -48,19 +48,41 @@ CREDENTIAL_PATHS = (
 TOOLS = ("uv", "node", "pnpm", "corepack")
 
 
+def session_dir_for(state_dir: Path) -> Path:
+    """Sessions' own directory, next to (never inside) the state dir they cannot read."""
+    return state_dir.with_name(state_dir.name + "-session")
+
+
+def session_caches(session_dir: Path) -> dict[str, Path]:
+    """Package caches that only sessions use. The host's own caches (`~/.cache/uv`, the pnpm
+    store, corepack) hardlink into venvs and `node_modules` that run outside the sandbox, so a
+    session must never write them (security review round 4)."""
+    return {
+        "UV_CACHE_DIR": session_dir / "uv-cache",
+        "npm_config_store_dir": session_dir / "pnpm-store",
+        "COREPACK_HOME": session_dir / "corepack",
+        "XDG_CACHE_HOME": session_dir / "cache",
+    }
+
+
 def toolchain_dirs(home: Path | None = None) -> list[str]:
-    """Home-dir install roots of the tools that `make` runs (uv and its Pythons, node, pnpm),
-    which the read block would hide from sandboxed commands. Resolved when settings are built."""
+    """Home-dir directories of the tools that `make` runs (uv's Pythons, uv, node, pnpm), which
+    the read block would hide from sandboxed commands. Resolved when settings are built. Only
+    the directory that holds each binary (plus a sibling `lib`), never a shared parent such as
+    `~/.local` or `~/.cargo`, whose other files may hold credentials."""
     home = home or Path.home()
-    found = {home / ".local" / "share" / "uv"}
+    found = {home / ".local" / "share" / "uv" / "python"}
     for tool in TOOLS:
         if not (where := shutil.which(tool)):
             continue
-        real = Path(where).resolve()
-        if real.is_relative_to(home):
-            # .../<install root>/bin/<tool>: re-open the install root, not the whole home.
-            found.add(real.parent.parent if real.parent.name == "bin" else real.parent)
-    return sorted(str(d) for d in found if d.exists() and d != home)
+        for path in {Path(where).absolute(), Path(where).resolve()}:
+            if not path.is_relative_to(home):
+                continue
+            found.add(path.parent)
+            if path.parent.name == "bin":  # node: .../bin/node and .../lib/node_modules
+                found.add(path.parent.parent / "lib")
+    shared = {home, home / ".local", home / ".config", home / ".cache", home / ".local" / "lib"}
+    return sorted(str(d) for d in found if d.is_dir() and d not in shared)
 
 
 def locked_settings(repo_dir: Path, state_dir: Path, read_dirs: Sequence[str] = ()) -> str:
@@ -103,7 +125,11 @@ def locked_settings(repo_dir: Path, state_dir: Path, read_dirs: Sequence[str] = 
                     "allowRead": list(read_dirs),
                     # Commits write objects and refs to the shared repository, never its config
                     # or hooks (which the host's own git commands would read).
-                    "allowWrite": [str(git_dir), "~/.cache", "~/.local/share/pnpm"],
+                    # Never a directory the host loads code from (see session_caches).
+                    "allowWrite": [
+                        str(git_dir),
+                        *(str(d) for d in session_caches(session_dir_for(state_dir)).values()),
+                    ],
                     "denyWrite": [str(git_dir / "config"), str(git_dir / "hooks"), str(state_dir)],
                 },
                 "network": {"allowedDomains": list(SANDBOX_DOMAINS)},
@@ -173,14 +199,24 @@ def parse_session(returncode: int, stdout: str) -> SessionResult:
     return SessionResult("failure", f"exit {returncode}: {kind}", sid, turns, text)
 
 
-def session_env(base: Mapping[str, str], state_dir: Path, name: str, email: str) -> dict[str, str]:
+def session_env(
+    base: Mapping[str, str], session_dir: Path, name: str, email: str
+) -> dict[str, str]:
     """The environment of a `claude` session: no GitHub token, no SSH agent, an empty `gh`
     config (which also drops the `gh auth git-credential` helper), no global git config, and
     the author in environment variables (no file the sandbox might hide). Git may commit but
     has no credential to push with."""
     env = {k: v for k, v in base.items() if k not in SECRET_ENV}
-    gh_dir = state_dir / "gh-empty"
+    gh_dir = session_dir / "gh-empty"
     gh_dir.mkdir(parents=True, exist_ok=True)
+    for key, path in session_caches(session_dir).items():
+        path.mkdir(parents=True, exist_ok=True)
+        env[key] = str(path)
+    env.update(
+        # Copy, never hardlink, out of the caches.
+        UV_LINK_MODE="copy",
+        npm_config_package_import_method="copy",
+    )
     env.update(
         GH_CONFIG_DIR=str(gh_dir),
         GIT_CONFIG_GLOBAL="/dev/null",
@@ -327,7 +363,7 @@ class LocalHost:
         ]  # fmt: skip
         try:
             # Its own directory: sessions get nothing from the state dir, which they cannot read.
-            session_dir = cfg.state_dir.with_name(cfg.state_dir.name + "-session")
+            session_dir = session_dir_for(cfg.state_dir)
             env = session_env(os.environ, session_dir, *self._author())
             # Own process group, so a timeout also stops the tools the session started.
             proc = subprocess.Popen(  # noqa: S603 - fixed argv, no shell

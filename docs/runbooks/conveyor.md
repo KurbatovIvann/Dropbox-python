@@ -22,11 +22,20 @@ also gets `--settings` (command-line settings outrank user and project files) th
   `~/.git-credentials`, `~/.claude`, `~/.claude.json`, `~/.aws`, the conveyor state and the checkout's
   `scripts/` and `Makefile`;
 - run Bash in the Claude Code sandbox with `failIfUnavailable` and no unsandboxed fallback:
-  the same paths are unreadable, the read block hides the rest of the home dir except the
-  toolchain install roots (`~/.local/share/uv` and the home-dir roots of `uv`, `node`, `pnpm`,
-  `corepack` found on `PATH`, re-opened with `allowRead`), writes are allowed only in the worktree, the shared `.git`
-  (never its `config` or `hooks`), `~/.cache` and pnpm's store, and the network reaches only
-  `pypi.org`, `files.pythonhosted.org` and `registry.npmjs.org`.
+  the same paths are unreadable; the read block hides the rest of the home dir except the
+  toolchain (`~/.local/share/uv/python` and, for `uv`, `node`, `pnpm` and `corepack` found
+  on `PATH`, the directory that holds the binary plus a sibling `lib`, never a shared parent
+  such as `~/.local` or `~/.cargo`, re-opened with `allowRead`); writes are allowed only in
+  the worktree, the shared `.git` (never its `config` or `hooks`) and the sessions' own package
+  caches under `<state_dir>-session/` (`UV_CACHE_DIR`, the pnpm store, `COREPACK_HOME`,
+  `XDG_CACHE_HOME`, with copy instead of hardlinks); the network reaches only `pypi.org`,
+  `files.pythonhosted.org` and `registry.npmjs.org`.
+
+Sessions never write a directory the host loads code from. The host's own caches
+(`~/.cache/uv`, the pnpm store, corepack) hardlink into the checkout's `.venv` and
+`node_modules`, which run outside the sandbox, so they stay read-only to sessions. The
+conveyor itself is stdlib only and runs outside the project venv
+(`uv run --no-project --isolated python -s`), so no `.pth` file in a venv reaches it.
 
 Git inside a session cannot reach GitHub either: SSH is `/bin/false`, there is no credential
 helper or askpass, and `pushInsteadOf` sends pushes to GitHub to `/dev/null`.
@@ -54,8 +63,9 @@ helper or askpass, and `pushInsteadOf` sends pushes to GitHub to `/dev/null`.
    polls cannot use up the day.
 4. **Resume.** If an earlier pass stopped on the kill switch after the Implementer finished
    (`push_pending`), this pass first runs a read-only check session (does the claim still
-   stand: In Progress, claim comment, no `needs-human`, no `agents-paused`), re-reads
-   `AGENTS_PAUSED`, and then goes to the push (step 9); if the claim is gone it pushes nothing. If it stopped after the
+   stand: In Progress, claim comment, no `needs-human`), re-reads `AGENTS_PAUSED`, and then
+   goes to the push (step 9). If the claim is gone it pushes nothing; if either kill switch is
+   on (label or variable) the push stays pending. If it stopped after the
    claim, it continues at the worktree (step 7). A claim is never left without its work.
 5. **Pick** (read-only session, `claude -p --agent implementer`, Linear read tools only). It
    names the next eligible issue per Agent conventions §3 (Todo, `agent-ready`, no
@@ -151,8 +161,15 @@ user (or container) without those files; Ivan decides whether that is done befor
 (DRO-76) is enabled.
 
 **Shared object store.** Sessions write commits into the checkout's `.git`, so they can add
-objects and refs there. Host git runs with `GIT_NO_REPLACE_OBJECTS=1`, so `refs/replace/*`
+objects and refs there, including `refs/heads/main`. Nothing on the host runs code from refs,
+and `fetch` resets `origin/main`; before a manual `git pull`, `checkout` or `reset` in the
+checkout, compare `main` with `origin/main`. Host git runs with `GIT_NO_REPLACE_OBJECTS=1`, so `refs/replace/*`
 cannot change what the trailer check reads; the pushed content is reviewed anyway.
+
+**One session per worktree.** A worktree serves exactly one session (`create_worktree` refuses
+an existing path), and Linear sessions run in the checkout, which sessions cannot write. Keep
+both: a later session started in a worktree would load the settings, `.mcp.json` and agent
+definitions the earlier one could edit.
 
 **Linear as an outlet.** Linear tools run in the CLI process, outside the sandbox: anything a
 session can read (its worktree and home files not on the deny lists) could be posted to Linear.

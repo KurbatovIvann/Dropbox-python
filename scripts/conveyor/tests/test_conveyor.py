@@ -156,6 +156,13 @@ def test_resumed_push_skipped_when_the_claim_is_gone(cfg: Config, tmp_path: Path
     assert RunLog(cfg.state_dir).pending_push() is None
 
 
+def test_resumed_push_waits_on_the_paused_label(cfg: Config, tmp_path: Path) -> None:
+    run(cfg, FakeHost(tmp_path, paused=[False, False, False, True]))
+    later = FakeHost(tmp_path, check=ok("PAUSED"))
+    assert run(cfg, later)[-1] == "exit 0" and later.calls == ["check"]
+    assert RunLog(cfg.state_dir).pending_push() == ("DRO-12", BRANCH)
+
+
 def test_resumed_push_rechecks_the_kill_switch(cfg: Config, tmp_path: Path) -> None:
     run(cfg, FakeHost(tmp_path, paused=[False, False, False, True]))
     later = FakeHost(tmp_path, paused=[False, True])
