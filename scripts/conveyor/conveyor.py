@@ -143,6 +143,12 @@ class Conveyor:
             if answer != "STANDS":
                 self.out(f"{claim.issue}: could not check the claim ({result.detail}); retry later")
                 return 1
+            if self.host.paused_variable():  # the check can take minutes: re-check before pushing
+                self.out(f"paused before the resumed push of {claim.issue}; still pending")
+                self.log.write(
+                    "paused", issue=claim.issue, reason="AGENTS_PAUSED before resumed push"
+                )
+                return 0
             return self._push(claim, self.cfg.worktree_dir / claim.branch, "resumed after pause")
         if pending := self.log.pending_claim():
             claim = Claim(*pending)

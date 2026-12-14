@@ -54,8 +54,8 @@ helper or askpass, and `pushInsteadOf` sends pushes to GitHub to `/dev/null`.
    polls cannot use up the day.
 4. **Resume.** If an earlier pass stopped on the kill switch after the Implementer finished
    (`push_pending`), this pass first runs a read-only check session (does the claim still
-   stand: In Progress, claim comment, no `needs-human`, no `agents-paused`) and then goes to
-   the push (step 9); if the claim is gone it pushes nothing. If it stopped after the
+   stand: In Progress, claim comment, no `needs-human`, no `agents-paused`), re-reads
+   `AGENTS_PAUSED`, and then goes to the push (step 9); if the claim is gone it pushes nothing. If it stopped after the
    claim, it continues at the worktree (step 7). A claim is never left without its work.
 5. **Pick** (read-only session, `claude -p --agent implementer`, Linear read tools only). It
    names the next eligible issue per Agent conventions §3 (Todo, `agent-ready`, no
