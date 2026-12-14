@@ -285,6 +285,11 @@ class ReviewStage:
         if self._paused(pr, "marking ready"):  # the check session can take minutes
             return
         try:
+            # The verdicts are for pr.sha; a push since then (Steward, update-branch) has none.
+            if self.host.pr_head(pr.number) != pr.sha:
+                self.out(f"PR #{pr.number}: HEAD moved since its verdicts; not marked ready")
+                self.log.write("ready_skipped", pr=pr.number, sha=pr.sha, reason="head moved")
+                return
             self.host.mark_ready(pr)
         except (HostError, OSError) as exc:
             self.out(f"PR #{pr.number}: could not mark it ready ({exc})")

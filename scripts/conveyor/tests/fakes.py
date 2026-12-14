@@ -40,7 +40,7 @@ def pull(  # noqa: PLR0913 - a test builder
     statuses = {k.replace("_", "-"): Verdict(v, BOT) for k, v in every.items()}
     if tier:
         statuses["merge-policy"] = Verdict(
-            "pending", "github-actions[bot]", f"Tier {tier} (path x): waiting"
+            "pending", "dropbox-python-agent[bot]", f"Tier {tier} (path x): waiting"
         )
     files = ("backend/dbx/api/files.py",)
     return AgentPull(
@@ -76,6 +76,7 @@ class FakeHost:
     dispatched: list[tuple[str, str, str, str]] = field(default_factory=list)
     allowed_paths: list[Callable[[str], bool]] = field(default_factory=list)
     ready_check: SessionResult = field(default_factory=lambda: ok("READY"))
+    heads: dict[int, str] = field(default_factory=dict)  # HEAD that moved after the listing
 
     def paused_variable(self) -> bool:
         # One answer per check; the last one repeats.
@@ -164,6 +165,9 @@ class FakeHost:
 
     def mark_ready(self, pr: AgentPull) -> None:
         self.calls.append(f"ready #{pr.number}")
+
+    def pr_head(self, number: int) -> str:
+        return self.heads.get(number) or next(p.sha for p in self.pulls if p.number == number)
 
 
 __all__ = ["HostError"]

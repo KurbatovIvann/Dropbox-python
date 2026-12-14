@@ -109,13 +109,18 @@ def label_tier(labels: Iterable[str]) -> int | None:
     return max(found) if found else None
 
 
-def tier_of(pr: AgentPull, policy_creators: Iterable[str] = ("github-actions[bot]",)) -> str | None:
+# merge-policy posts as the agent bot from DRO-90 on (its key lives in a main-only environment).
+POLICY_CREATORS = ("dropbox-python-agent[bot]",)
+
+
+def tier_of(pr: AgentPull, policy_creators: Iterable[str] = POLICY_CREATORS) -> str | None:
     """The tier the review stage trusts, or None (callers treat None as high).
 
     The base is merge-policy's own status on HEAD (`Tier <x> (...)`), which counts paths and the
-    Linear risk label. It is trusted only if github-actions[bot] posted it AND the PR changes no
+    Linear risk label. It is trusted only if the agent bot posted it (DRO-90) AND the PR changes no
     workflow (else the PR's own workflows could post a lower one) AND the changed files are
-    known. Labels only raise a known tier; they never replace an unknown one."""
+    known. Labels only raise a known tier; they never replace an unknown one. The tier only
+    informs prompts: no decision depends on it (see required_contexts)."""
     policy = pr.statuses.get(MERGE_POLICY)
     if (
         policy is None

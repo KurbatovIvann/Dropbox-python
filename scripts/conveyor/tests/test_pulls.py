@@ -83,7 +83,7 @@ def pr_with(
     return AgentPull(1, "n", "dro-1-x", "DRO-1", SHA, True, labels, statuses or {}, files)
 
 
-def policy(tier: str, creator: str = "github-actions[bot]") -> Verdict:
+def policy(tier: str, creator: str = "dropbox-python-agent[bot]") -> Verdict:
     return Verdict("pending", creator, f"Tier {tier} (risk label {tier}): waiting for qa")
 
 
@@ -108,7 +108,11 @@ def test_tier_from_merge_policy_and_labels() -> None:
         # Changed files unknown.
         ({"merge-policy": policy("low")}, frozenset(), None),
         # Unparseable description.
-        ({"merge-policy": Verdict("pending", "github-actions[bot]", "Cannot evaluate")}, (), ()),
+        (
+            {"merge-policy": Verdict("pending", "dropbox-python-agent[bot]", "Cannot evaluate")},
+            (),
+            (),
+        ),
     ],
 )
 def test_untrusted_tier_is_unknown(
@@ -141,3 +145,10 @@ def test_review_state_trusts_only_the_bot() -> None:
         }
     )
     assert review_state(pr, (BOT,)) == (["ai-review"], ["security-review"])
+
+
+def test_merge_policy_tier_counts_only_from_the_agent_bot() -> None:
+    """From DRO-90 on merge-policy posts as the agent bot; github-actions[bot] can be any
+    workflow run on the same sha."""
+    assert tier_of(pr_with({"merge-policy": policy("medium")})) == "medium"
+    assert tier_of(pr_with({"merge-policy": policy("medium", "github-actions[bot]")})) is None

@@ -501,3 +501,13 @@ def test_old_relayed_verdict_timestamps(cfg: Config, tmp_path: Path) -> None:
     record = log.find("verdict")[0]
     old = {**record, "at": (datetime.now(UTC) - timedelta(hours=1)).isoformat()}
     assert stage._older(old, cfg.relay_wait_s)
+
+
+def test_moved_head_is_not_marked_ready(cfg: Config, tmp_path: Path) -> None:
+    """The verdicts belong to the listed HEAD; a push since then has none (Security A2)."""
+    done = pull(qa="success", ai_review="success", security_review="success")
+    host = FakeHost(tmp_path, pulls=[done], pick=ok("NONE"), heads={7: NEW_SHA})
+    out = run(cfg, host)
+    assert "ready #7" not in host.calls
+    assert any("HEAD moved" in line for line in out)
+    assert events(cfg, "ready_skipped")

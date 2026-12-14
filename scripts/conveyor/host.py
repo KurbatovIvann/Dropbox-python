@@ -234,6 +234,7 @@ class Host(Protocol):
     def add_label(self, number: int, label: str) -> None: ...
     def wait_preview(self, pr: AgentPull) -> str | None: ...
     def mark_ready(self, pr: AgentPull) -> None: ...
+    def pr_head(self, number: int) -> str: ...
 
 
 def parse_session(returncode: int, stdout: str) -> SessionResult:
@@ -987,6 +988,13 @@ class LocalHost:
             if time.monotonic() >= deadline:
                 return None
             time.sleep(30)
+
+    def pr_head(self, number: int) -> str:
+        """The PR's HEAD sha right now (it may have moved since `agent_pulls`)."""
+        sha = self._run("gh", "api", f"repos/{self.cfg.repo}/pulls/{number}", "--jq", ".head.sha")
+        if not SHA.fullmatch(sha.strip()):
+            raise HostError("GitHub gave no head sha for the pull request")
+        return sha.strip()
 
     def mark_ready(self, pr: AgentPull) -> None:
         """Draft → ready for review (GraphQL; the local `gh` allows it)."""
