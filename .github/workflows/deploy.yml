@@ -99,6 +99,17 @@ jobs:
         run: uv python install "$(cat .python-version)"
       - name: Install Vercel CLI
         run: npm install --global "vercel@${VERCEL_CLI_VERSION}"
+      # `playwright install --with-deps` runs `apt-get update`, which fails the whole step when any
+      # apt source of the runner image is broken. The image's packages.microsoft.com source answered
+      # 403 on 2026-12-14 (DRO-86). The deploy installs nothing from it and the runner is ephemeral,
+      # so drop that source first. Every other source stays.
+      - name: Drop the runner's Microsoft apt source
+        run: |
+          mapfile -t ms < <(grep -rlF packages.microsoft.com /etc/apt/sources.list.d/ 2>/dev/null || true)
+          if ((${#ms[@]})); then
+            sudo rm -f -- "${ms[@]}"
+            echo "::notice title=deploy::removed ${#ms[@]} Microsoft apt source file(s) before the browser install"
+          fi
       # The browser smoke (web/e2e/smoke.spec.ts) runs with the Playwright pinned in web/.
       - name: Install Playwright Chromium
         run: make fe-e2e-install
