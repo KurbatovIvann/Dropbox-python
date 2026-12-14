@@ -262,8 +262,13 @@ def test_dump_records_counts_from_the_snapshot_pg_dump_uses(tmp_path: Path) -> N
     assert session.index("\\!") < session.index("COMMIT;")
     (dump_call,) = calls(tmp_path, "pg_dump")
     assert "--format=custom" in dump_call["args"]
-    # neon_auth belongs to Neon Auth: unreadable for dbx_migrator and never dumped.
-    assert "--schema=public" in dump_call["args"]
+    # neon_auth belongs to Neon Auth: unreadable for dbx_migrator and never dumped. No --schema/-n:
+    # it would dump SCHEMA public, which pg_restore --clean cannot drop as dbx_migrator.
+    assert "--exclude-schema=neon_auth" in dump_call["args"]
+    assert not any(
+        a == "-n" or a.startswith(("--schema=", "-n")) or a == "--schema"
+        for a in dump_call["args"]
+    )
     assert "--snapshot=00000003-00000004-1" in dump_call["args"]
     assert f"--dbname={DB_URL}" in dump_call["args"]
     assert_no_secret(result)
