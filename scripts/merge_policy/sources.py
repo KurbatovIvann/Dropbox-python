@@ -65,6 +65,9 @@ class GitHub:
                 return items
         raise SourceError(f"{path}: more than 3000 items")
 
+    def post(self, path: str, body: dict[str, Any]) -> Any:
+        return _request(f"{self.api}/repos/{self.repo}/{path}", self.token, body)
+
     def post_status(self, sha: str, state: str, description: str, target_url: str) -> None:
         body = {
             "state": state,
