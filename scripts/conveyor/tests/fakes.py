@@ -1,0 +1,53 @@
+"""A fake host: scripted `claude` answers per stage, recorded calls, no network."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from conveyor.host import Session, SessionResult
+
+
+def ok(text: str) -> SessionResult:
+    return SessionResult("success", "session finished", "sid", 3, text)
+
+
+CLAIM_JSON = '{"issue": "DRO-12", "branch": "dro-12-add-download"}'
+
+
+@dataclass
+class FakeHost:
+    root: Path
+    paused: list[bool] = field(default_factory=lambda: [False])
+    pick: SessionResult = field(default_factory=lambda: ok("Taking DRO-12.\n" + CLAIM_JSON))
+    implement: SessionResult = field(default_factory=lambda: ok("PR opened"))
+    report: SessionResult = field(default_factory=lambda: ok("DONE"))
+    pr: str | None = "https://github.com/o/r/pull/9"
+    worktree_error: Exception | None = None
+    sessions: list[Session] = field(default_factory=list)
+    calls: list[str] = field(default_factory=list)
+
+    def paused_variable(self) -> bool:
+        # One answer per check; the last one repeats.
+        return self.paused.pop(0) if len(self.paused) > 1 else self.paused[0]
+
+    def create_worktree(self, branch: str) -> Path:
+        self.calls.append(f"worktree {branch}")
+        if self.worktree_error:
+            raise self.worktree_error
+        return self.root / branch
+
+    def run_session(self, session: Session) -> SessionResult:
+        self.sessions.append(session)
+        if "only picks" in session.prompt:
+            self.calls.append("pick")
+            return self.pick
+        if "ended without a pull request" in session.prompt:
+            self.calls.append("report")
+            return self.report
+        self.calls.append("implement")
+        return self.implement
+
+    def pull_request_url(self, branch: str) -> str | None:
+        self.calls.append(f"pr {branch}")
+        return self.pr

@@ -18,7 +18,7 @@ FE := $(PNPM) --dir $(FE_DIR)
         fe-install fe-format fe-format-check fe-lint fe-typecheck fe-test fe-check fe-check-fast \
         fe-build fe-dev fe-e2e fe-e2e-install fe-smoke fe-smoke-user \
         lint typecheck test-backend test-frontend security sec-secrets be-audit fe-audit \
-        hooks-install be-fix-files fe-fix-files sec-secrets-staged
+        hooks-install be-fix-files fe-fix-files sec-secrets-staged conveyor conveyor-dry-run
 
 help: ## Show available targets
 	@grep -hE '^[a-zA-Z_-]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "}; {printf "  %-18s %s\n", $$1, $$2}'
@@ -151,6 +151,15 @@ fe-smoke: fe-install ## Production smoke, anonymous part (needs E2E_BASE_URL)
 	$(SMOKE_RUN) --project=chromium
 fe-smoke-user: fe-install ## Production smoke incl. the smoke user (needs E2E_BASE_URL and SMOKE_USER_*)
 	$(SMOKE_RUN) --project=chromium --project=smoke-user
+
+# ---------------------------------------------------------------- conveyor (DRO-74)
+# One local pass of the agent pipeline: claim one ready Linear issue and run the Implementer.
+# No secret: needs a signed-in `gh` and `claude` (with its Linear MCP); docs/runbooks/conveyor.md.
+CONVEYOR := PYTHONPATH=scripts $(UV) run --locked python -m conveyor
+conveyor: ## Run one conveyor pass (claims at most one issue)
+	$(CONVEYOR)
+conveyor-dry-run: ## Print what the conveyor would claim; change nothing
+	$(CONVEYOR) --dry-run
 
 # ---------------------------------------------------------------- CI gates
 # One target per required CI check (.github/workflows/ci.yml, DRO-8). The CI job names equal
