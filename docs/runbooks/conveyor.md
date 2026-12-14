@@ -18,7 +18,8 @@ That is the whole manual part. It asks for your sudo password once, then:
 2. if `dbx-agent`'s Linear MCP is not connected yet, opens `claude` as `dbx-agent`: type
    `/login` (browser sign-in), then `/mcp` → `linear` → Authenticate, then `/exit`;
 3. checks git ≥ 2.29, `gh auth status`, the Linear MCP, and the repository variable
-   `AGENTS_PAUSED` (creates it as `false` if it is missing; leaves `true` alone);
+   `AGENTS_PAUSED` (creates it as `false` only when GitHub answers 404; leaves `true`
+   alone; any other read error stops the install and changes nothing);
 4. runs `make conveyor-smoke` (one real sandboxed session as `dbx-agent`, pushes nothing);
 5. only if all of that passed, installs and starts the systemd user timers.
 

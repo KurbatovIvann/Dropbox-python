@@ -70,14 +70,23 @@ MSG
 fi
 say "$AGENT's claude is signed in and its Linear MCP is connected"
 
-paused=$(gh api "repos/$REPO/actions/variables/AGENTS_PAUSED" --jq .value 2>/dev/null || true)
-if [[ -z $paused ]]; then
+# Create the variable only when GitHub says it does not exist (404). Any other read error
+# (5xx, rate limit, network) may hide a `true`: never overwrite the kill switch on a guess.
+err=$(mktemp)
+if paused=$(gh api "repos/$REPO/actions/variables/AGENTS_PAUSED" --jq .value 2>"$err"); then
+  rm -f "$err"
+  [[ ${paused,,} == false ]] \
+    || say "warning: AGENTS_PAUSED is '$paused': every pass will log 'paused' until it is false"
+elif grep -q 'HTTP 404' "$err"; then
+  rm -f "$err"
   # The conveyor treats a missing variable as paused; create it as `false` (agents run).
   gh variable set AGENTS_PAUSED --repo "$REPO" --body false \
     || die "could not create the repository variable AGENTS_PAUSED"
   say "created the repository variable AGENTS_PAUSED=false"
-elif [[ ${paused,,} != false ]]; then
-  say "warning: AGENTS_PAUSED is '$paused': every pass will log 'paused' until it is false"
+else
+  reason=$(tr '\n' ' ' <"$err" | cut -c1-200)
+  rm -f "$err"
+  die "could not read the repository variable AGENTS_PAUSED ($reason); left unchanged, retry later"
 fi
 
 # ---------------------------------------------------------------- the gate

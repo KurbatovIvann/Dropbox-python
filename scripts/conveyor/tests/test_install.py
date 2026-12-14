@@ -15,7 +15,8 @@ FAKES = {
     "gh": """echo "gh $*" >> "$LOG"
 case "$1" in
   auth) exit 0 ;;
-  api) [ -n "$FAKE_PAUSED" ] && echo "$FAKE_PAUSED" && exit 0; exit 1 ;;
+  api) [ -n "$FAKE_PAUSED" ] && echo "$FAKE_PAUSED" && exit 0
+       echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
 esac""",
     # `sudo -n -u dbx-agent -- env -i ... claude mcp list`
     "sudo": 'echo "sudo $*" >> "$LOG"; [ "$FAKE_LINEAR" = 1 ] && '
