@@ -27,6 +27,7 @@ class FakeHost:
     pr: str | None = "https://github.com/o/r/pull/9"
     worktree_error: Exception | None = None
     push_error: Exception | None = None
+    git_dir_error: Exception | None = None
     fingerprints: list[str] = field(default_factory=lambda: ["same"])
     sessions: list[Session] = field(default_factory=list)
     calls: list[str] = field(default_factory=list)
@@ -43,6 +44,10 @@ class FakeHost:
 
     def git_fingerprint(self) -> str:
         return self.fingerprints.pop(0) if len(self.fingerprints) > 1 else self.fingerprints[0]
+
+    def check_git_dir(self) -> None:
+        if self.git_dir_error:
+            raise self.git_dir_error
 
     def push_branch(self, worktree: Path, branch: str) -> None:
         self.calls.append(f"push {branch}")

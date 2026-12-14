@@ -13,7 +13,7 @@ import sys
 
 from conveyor.config import Config, ConfigError
 from conveyor.conveyor import Conveyor
-from conveyor.host import LocalHost
+from conveyor.host import HostError, LocalHost
 from conveyor.state import AlreadyRunning, RunLog, single_run
 
 
@@ -40,7 +40,11 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     conveyor = Conveyor(cfg, LocalHost(cfg), RunLog(cfg.state_dir), _out)
     if args.trust:
-        conveyor.trust()
+        try:
+            conveyor.trust()
+        except HostError as exc:
+            _out(f"not trusted: {exc}; remove it and see where it pointed first")
+            return 1
         _out("current git config, hooks and conveyor code recorded as trusted")
         return 0
     if args.dry_run:  # no lock: a dry run writes nothing, so it cannot collide

@@ -65,10 +65,15 @@ helper or askpass, and `pushInsteadOf` sends pushes to GitHub to `/dev/null`.
    `false`, the pass prints why and exits without any write. **The variable must exist and be
    `false`**: missing or unreadable counts as paused. The Linear label `agents-paused` is checked
    by each session before any Linear write.
-2. **Trust latch.** The program hashes the files that steer its own git commands or its code:
-   the checkout's `.git/config`, `~/.gitconfig`, the XDG git config, every file they
-   `include`, `.git/hooks/*`, worktree `config.worktree` files, `scripts/conveyor/**` and the
-   `Makefile`. It reads them as files and runs no git before the check. The first pass records
+2. **Trust latch.** First the program walks `.git/{objects,refs,logs,worktrees}` without
+   following links: any symlink, any directory it cannot list or that is not `rwx` for its
+   owner, and an `objects/info/alternates` file stop the pass (log `untrusted`)
+   before git runs, and `make conveyor-trust` refuses to record them. Then it hashes the files
+   that steer its own git commands or its code: the checkout's `.git/config`, `~/.gitconfig`,
+   the XDG git config, every file they `include`, `.git/hooks/*`, worktree `config.worktree`
+   files, a `commondir` file, `scripts/conveyor/**`, the top-level files in `scripts/`, each `scripts/*/__init__.py`
+   and the list of names in `scripts/` (all of it is on `PYTHONPATH`), and the `Makefile`. It
+   reads them as files and runs no git before the check. The first pass records
    the hash in `<state_dir>/trusted.fingerprint`; a later pass with a different hash exits
    without any write, naming the changed files, until Ivan reviews the change and runs
    `make conveyor-trust`. Worktrees are created with `--no-track`, so a claim itself never
@@ -120,6 +125,9 @@ mode (`dontAsk` or `acceptEdits`).
 
 - `claude` signed in as Ivan, and `claude mcp list` shows the Linear server connected.
 - `gh` and git signed in as Ivan (read the variable, push, look up the PR); `uv` on PATH.
+  Host git pushes over https to a fixed URL, never SSH: run `gh auth setup-git` once so git
+  gets an https credential for github.com, then check it with
+  `git push --dry-run https://github.com/KurbatovIvann/Dropbox-python.git HEAD:refs/heads/conveyor-smoke`.
 - `git config user.name` / `user.email` set in the checkout: sessions commit with them
   (passed as environment variables).
 - The Claude Code sandbox needs `bubblewrap` and `socat` on WSL2
@@ -198,3 +206,7 @@ session can read (its worktree and home files not on the deny lists) could be po
   fix the issue or the environment, undo the claim (assignee, claim comment, In Progress → Todo,
   `git worktree remove` and delete the branch), then remove `needs-human`.
 - **Exit 2:** a setting is missing or unsafe; the message names it.
+- **`untrusted` with a symlink, alternates or unreadable directory in `.git`:** a
+  session planted it. Do not run `make conveyor-trust` (it refuses anyway). Look where the link
+  points (`ls -l`) and whether anything was written there, delete it, then pause the agents and
+  review the last session's worktree before the next pass.

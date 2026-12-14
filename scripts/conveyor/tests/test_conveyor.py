@@ -303,3 +303,12 @@ def test_resume_check_is_read_only_and_counts_as_a_pick(cfg: Config, tmp_path: P
     for _ in range(cfg.daily_pick_cap - log.sessions_today(("pick", "check"))):
         log.write("session_start", stage="check")
     assert "daily pick cap" in run(cfg, FakeHost(tmp_path))[0]
+
+
+def test_planted_git_files_stop_the_pass_before_any_claim(cfg: Config, tmp_path: Path) -> None:
+    host = FakeHost(tmp_path, git_dir_error=HostError("the repository's .git holds a symlink"))
+    out = run(cfg, host)
+    assert host.calls == [] and "remove it" in out[0] and out[-1] == "exit 0"
+    assert events(cfg)[-1] == "untrusted"
+    with pytest.raises(HostError):
+        Conveyor(cfg, host, RunLog(cfg.state_dir), print).trust()

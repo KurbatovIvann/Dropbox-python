@@ -188,6 +188,7 @@ class Host(Protocol):
     def paused_variable(self) -> bool: ...
     def create_worktree(self, branch: str) -> Path: ...
     def git_fingerprint(self) -> str: ...
+    def check_git_dir(self) -> None: ...
     def run_session(self, session: Session) -> SessionResult: ...
     def push_branch(self, worktree: Path, branch: str) -> None: ...
     def pull_request_url(self, branch: str) -> str | None: ...
@@ -369,7 +370,7 @@ class LocalHost:
         if path.exists():
             raise HostError(f"worktree {path} already exists")
         self.cfg.worktree_dir.mkdir(parents=True, exist_ok=True)
-        self._refuse_planted_git_files()
+        self.check_git_dir()
         git = self._git()
         self._run(
             *git, "fetch", "--quiet", self.push_url, "+refs/heads/main:refs/remotes/origin/main"
@@ -401,7 +402,9 @@ class LocalHost:
         # Modules that `PYTHONPATH=scripts` puts ahead of the standard library (json.py,
         # sitecustomize.py, ...) in the host process.
         scripts = self.cfg.repo_dir / "scripts"
-        files += sorted(p for p in scripts.glob("*") if p.is_file()) if scripts.is_dir() else []
+        if scripts.is_dir():
+            files += sorted(p for p in scripts.glob("*") if p.is_file())
+            files += sorted(scripts.glob("*/__init__.py"))  # packages shadow modules too
         files += _included(files[:3])
         # One line per file, so a tripped latch can name what changed.
         lines = []
@@ -409,10 +412,15 @@ class LocalHost:
             body = f.read_bytes() if f.is_file() else b"<absent>"
             lines.append(f"{hashlib.sha256(body).hexdigest()}  {f}")
         lines += [f"symlink  {link}" for link in git_symlinks(common)]
+        if scripts.is_dir():  # a new package or module next to conveyor changes the import path
+            names = ",".join(sorted(p.name for p in scripts.iterdir() if p.name != "__pycache__"))
+            lines.append(f"{hashlib.sha256(names.encode()).hexdigest()}  {scripts}/*")
         return "\n".join(lines)
 
-    def _refuse_planted_git_files(self) -> None:
-        """Checked right before host git writes refs: symlinks or alternates in .git."""
+    def check_git_dir(self) -> None:
+        """Raise HostError if .git holds what host git must not touch (symlinks, locked
+        directories, alternates). Checked before trusting, before a pass picks anything, and
+        right before host git writes refs."""
         common = self.cfg.repo_dir / ".git"
         if git_symlinks(common) or (common / "objects" / "info" / "alternates").exists():
             raise HostError(
@@ -471,7 +479,7 @@ class LocalHost:
         tip must carry the relay trailer. Fixed URL and refspec, never main; no hooks, no
         fsmonitor."""
         del worktree  # deliberately unused: see above
-        self._refuse_planted_git_files()
+        self.check_git_dir()
         git = self._git()
         ref = f"refs/heads/{branch}"
         try:

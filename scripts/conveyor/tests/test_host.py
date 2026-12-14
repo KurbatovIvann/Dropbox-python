@@ -272,7 +272,16 @@ def test_fingerprint_sees_config_and_hook_changes(clone: Path, tmp_path: Path) -
     assert with_sshcommand != with_include
     (clone / "scripts" / "conveyor").mkdir(parents=True)
     (clone / "scripts" / "conveyor" / "config.py").write_text("CAP = 999\n")
-    assert host.git_fingerprint() != with_sshcommand
+    with_code = host.git_fingerprint()
+    assert with_code != with_sshcommand
+    (clone / "scripts" / "run.py").write_text("x = 1\n")  # top-level module on PYTHONPATH
+    with_top = host.git_fingerprint()
+    assert with_top != with_code and "scripts/run.py" in with_top
+    with_code = with_top
+    (clone / "scripts" / "json").mkdir()  # a package that would shadow the stdlib
+    assert host.git_fingerprint() != with_code
+    (clone / "scripts" / "json" / "__init__.py").write_text("x = 1\n")
+    assert "scripts/json/__init__.py" in host.git_fingerprint()
 
 
 def test_a_claim_does_not_trip_the_trust_latch(clone: Path, tmp_path: Path) -> None:
@@ -483,6 +492,19 @@ def test_host_git_ignores_planted_hooks(clone: Path, tmp_path: Path) -> None:
     git("config", "core.hooksPath", str(clone / ".git" / "hooks"), cwd=clone)
     host.create_worktree("dro-1-x")
     assert not marker.exists()
+
+
+def test_host_git_pins_every_hardening_option(clone: Path, tmp_path: Path) -> None:
+    """Each pin closes a path a session could plant in .git; dropping one must fail here."""
+    argv = " ".join(host_for(clone, tmp_path)._git())
+    for pin in (
+        "core.hooksPath=/dev/null",
+        "core.fsmonitor=false",
+        "protocol.allow=never",
+        "core.alternateRefsCommand=true",
+    ):
+        assert f"-c {pin}" in argv
+    assert "ext.allow" not in argv and "ssh.allow" not in argv
 
 
 def test_allow_read_never_reopens_conveyor_state(tmp_path: Path) -> None:

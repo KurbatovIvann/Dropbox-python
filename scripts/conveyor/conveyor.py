@@ -168,12 +168,21 @@ class Conveyor:
             if not dry_run:
                 self.log.write("paused", reason=reason)
             return False
+        if not dry_run:  # before any Linear write: a claim would only end in needs-human
+            try:
+                self.host.check_git_dir()
+            except HostError as exc:
+                self.out(f"{exc}; remove it and see where it pointed, then retry; nothing done")
+                self.log.write("untrusted", reason=str(exc))
+                return False
         if not dry_run and not self._trusted():
             return False
         return self._budget_left(dry_run)
 
     def trust(self) -> None:
-        """Record the current git config, hooks and conveyor code as trusted (by hand only)."""
+        """Record the current git config, hooks and conveyor code as trusted (by hand only).
+        Refuses (HostError) while .git holds something host git would refuse anyway."""
+        self.host.check_git_dir()
         self.cfg.state_dir.mkdir(parents=True, exist_ok=True)
         (self.cfg.state_dir / TRUST_FILE).write_text(self.host.git_fingerprint() + "\n")
         self.log.write("trusted")
