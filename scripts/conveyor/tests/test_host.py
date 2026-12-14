@@ -35,7 +35,9 @@ def script(path: Path, body: str) -> str:
 
 
 def git(*args: str, cwd: Path | None = None) -> str:
-    cfg = ["-c", "init.defaultBranch=main"]
+    # No detached auto gc/maintenance: it would rewrite .git while the host scans it and
+    # make the scan's fail-closed refusal flaky (CI run 49318425816).
+    cfg = ["-c", "init.defaultBranch=main", "-c", "gc.auto=0", "-c", "maintenance.auto=false"]
     proc = subprocess.run(  # noqa: S603 - test-only, fixed argv
         ["git", *cfg, *args],  # noqa: S607
         check=True,
@@ -128,7 +130,9 @@ def test_session_env_is_built_from_nothing(tmp_path: Path) -> None:
     assert (env["GIT_AUTHOR_NAME"], env["GIT_COMMITTER_EMAIL"]) == ("N", "n@example.test")
     assert env["GIT_TERMINAL_PROMPT"] == "0" and env["GIT_CONFIG_NOSYSTEM"] == "1"
     assert env["GIT_SSH_COMMAND"] == "/bin/false"
-    assert env["GIT_CONFIG_COUNT"] == "3"
+    assert env["GIT_CONFIG_COUNT"] == "5"
+    assert (env["GIT_CONFIG_KEY_3"], env["GIT_CONFIG_VALUE_3"]) == ("gc.auto", "0")
+    assert (env["GIT_CONFIG_KEY_4"], env["GIT_CONFIG_VALUE_4"]) == ("maintenance.auto", "false")
     assert {env["GIT_CONFIG_VALUE_1"], env["GIT_CONFIG_VALUE_2"]} == {
         "git@github.com:",
         "https://github.com/",

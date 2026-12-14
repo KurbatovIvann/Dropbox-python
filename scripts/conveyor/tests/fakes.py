@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from conveyor.host import Session, SessionResult
+from conveyor.host import HostError, Session, SessionResult
+from conveyor.pulls import AgentPull, Verdict
 
 
 def ok(text: str) -> SessionResult:
@@ -13,6 +15,37 @@ def ok(text: str) -> SessionResult:
 
 
 CLAIM_JSON = '{"issue": "DRO-12", "branch": "dro-12-add-download"}'
+SHA = "a" * 40
+NEW_SHA = "b" * 40
+BOT = "dropbox-python-agent[bot]"
+
+
+def verdict(text: str = "success") -> SessionResult:
+    return ok(f'Done.\n{{"verdict": "{text}", "summary": "{text} on all criteria"}}')
+
+
+def pull(  # noqa: PLR0913 - a test builder
+    *,
+    number: int = 7,
+    sha: str = SHA,
+    draft: bool = True,
+    labels: frozenset[str] = frozenset(),
+    tier: str | None = "high",
+    states: dict[str, str] | None = None,
+    **more: str,
+) -> AgentPull:
+    """An agent PR whose HEAD has bot statuses `states` (qa=..., ai_review=..., security_review=...)
+    and merge-policy's tier."""
+    every = {**(states or {}), **more}
+    statuses = {k.replace("_", "-"): Verdict(v, BOT) for k, v in every.items()}
+    if tier:
+        statuses["merge-policy"] = Verdict(
+            "pending", "dropbox-python-agent[bot]", f"Tier {tier} (path x): waiting"
+        )
+    files = ("backend/dbx/api/files.py",)
+    return AgentPull(
+        number, "PR_node", "dro-80-download", "DRO-80", sha, draft, labels, statuses, files
+    )
 
 
 @dataclass
@@ -33,6 +66,17 @@ class FakeHost:
     prepared: int = 0
     sessions: list[Session] = field(default_factory=list)
     calls: list[str] = field(default_factory=list)
+    # Review stage (DRO-75)
+    pulls: list[AgentPull] = field(default_factory=list)
+    pulls_error: Exception | None = None
+    roles: dict[str, SessionResult] = field(default_factory=dict)
+    pushed_sha: str | None = None
+    ff_error: Exception | None = None
+    preview: str | None = "https://dropbox-python-git-dro-80-x.vercel.app"
+    dispatched: list[tuple[str, str, str, str]] = field(default_factory=list)
+    allowed_paths: list[Callable[[str], bool]] = field(default_factory=list)
+    ready_check: SessionResult = field(default_factory=lambda: ok("READY"))
+    heads: dict[int, str] = field(default_factory=dict)  # HEAD that moved after the listing
 
     def paused_variable(self) -> bool:
         # One answer per check; the last one repeats.
@@ -60,8 +104,14 @@ class FakeHost:
         if self.push_error:
             raise self.push_error
 
-    def run_session(self, session: Session) -> SessionResult:
+    def run_session(self, session: Session) -> SessionResult:  # noqa: PLR0911 - one per stage
         self.sessions.append(session)
+        if "about to mark it ready" in session.prompt:
+            self.calls.append("ready_check")
+            return self.ready_check
+        if "started by the conveyor (DRO-75)" in session.prompt:
+            self.calls.append(f"role {session.agent}")
+            return self.roles.get(session.agent, verdict())
         if "only READS" in session.prompt:
             self.calls.append("pick")
             return self.pick
@@ -80,3 +130,44 @@ class FakeHost:
     def pull_request_url(self, branch: str) -> str | None:
         self.calls.append(f"pr {branch}")
         return self.pr
+
+    def agent_pulls(self) -> list[AgentPull]:
+        if self.pulls_error:
+            raise self.pulls_error
+        return list(self.pulls)
+
+    def pr_worktree(self, branch: str, sha: str, name: str) -> Path:
+        self.calls.append(f"pr_worktree {name} {sha[:1]}")
+        return self.root / "review" / f"{name}-{branch}"
+
+    def remove_worktree(self, path: Path) -> None:
+        self.calls.append(f"remove {path.name}")
+
+    def push_fast_forward(
+        self, local_branch: str, branch: str, base_sha: str, allowed: Callable[[str], bool]
+    ) -> str | None:
+        self.calls.append(f"ff {local_branch} -> {branch} on {base_sha[:1]}")
+        self.allowed_paths.append(allowed)
+        if self.ff_error:
+            raise self.ff_error
+        return self.pushed_sha
+
+    def dispatch_status(self, sha: str, context: str, state: str, description: str) -> None:
+        self.calls.append(f"status {context}={state} on {sha[:1]}")
+        self.dispatched.append((sha, context, state, description))
+
+    def add_label(self, number: int, label: str) -> None:
+        self.calls.append(f"label #{number} {label}")
+
+    def wait_preview(self, pr: AgentPull) -> str | None:
+        self.calls.append("wait_preview")
+        return self.preview
+
+    def mark_ready(self, pr: AgentPull) -> None:
+        self.calls.append(f"ready #{pr.number}")
+
+    def pr_head(self, number: int) -> str:
+        return self.heads.get(number) or next(p.sha for p in self.pulls if p.number == number)
+
+
+__all__ = ["HostError"]

@@ -23,12 +23,13 @@ import stat
 import subprocess
 import tempfile
 import time
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Protocol
 
 from conveyor.config import Config
+from conveyor.pulls import SHA, VERDICT_CONTEXTS, AgentPull, latest_statuses, parse_pulls
 
 TRAILER = "Agent-PR: open"
 # Hosts sandboxed Bash may reach: package registries only (Linear and Anthropic are reached by
@@ -52,6 +53,14 @@ CREDENTIAL_PATHS = (
 # sessions; commits, resets and new branches work.
 GIT_WRITABLE = ("objects", "refs", "logs", "worktrees")
 MAX_BUNDLE_BYTES = 512 * 1024 * 1024
+# Vercel's comment on a PR links the branch preview: [Preview](https://<alias>.vercel.app).
+PREVIEW_LINK = re.compile(r"\[Preview\]\((https://[a-z0-9-]{1,100}\.vercel\.app)/?\)")
+VERCEL_BOT = "vercel[bot]"
+# File modes a review session may not push: symlinks and submodules (git diff --raw).
+FORBIDDEN_MODES = frozenset({"120000", "160000"})
+MAX_PUSHED_COMMITS = 20
+PAGE = 100
+MAX_DESCRIPTION = 140  # GitHub's limit for a commit status description
 WSL_INTEROP = Path("/proc/sys/fs/binfmt_misc/WSLInterop")
 # Exit code of coreutils `timeout` when the limit is hit (137 after its follow-up SIGKILL).
 TIMEOUT_EXIT = frozenset({124, 137})
@@ -121,6 +130,7 @@ def locked_settings(
     session_dir: Path,
     hidden: Sequence[str] = (),
     read_dirs: Sequence[str] = (),
+    extra_domains: Sequence[str] = (),
 ) -> str:
     """`--settings` for every session; command-line settings outrank user and project files.
 
@@ -163,7 +173,8 @@ def locked_settings(
                     ],
                     "denyWrite": [str(git_dir / "config"), str(git_dir / "hooks")],
                 },
-                "network": {"allowedDomains": list(SANDBOX_DOMAINS)},
+                # extra_domains: the PR's preview host, for QA's e2e run only (DRO-75).
+                "network": {"allowedDomains": [*SANDBOX_DOMAINS, *extra_domains]},
             },
         },
         sort_keys=True,
@@ -191,6 +202,7 @@ class Session:
     max_turns: int
     timeout_s: int
     permission_mode: str = "dontAsk"
+    allowed_domains: tuple[str, ...] = ()  # beyond the package registries (QA's preview)
 
 
 @dataclass(frozen=True)
@@ -211,6 +223,18 @@ class Host(Protocol):
     def run_session(self, session: Session) -> SessionResult: ...
     def push_branch(self, worktree: Path, branch: str) -> None: ...
     def pull_request_url(self, branch: str) -> str | None: ...
+    # Review stage (DRO-75); the Steward stage (DRO-77) reuses them.
+    def agent_pulls(self) -> list[AgentPull]: ...
+    def pr_worktree(self, branch: str, sha: str, name: str) -> Path: ...
+    def remove_worktree(self, path: Path) -> None: ...
+    def push_fast_forward(
+        self, local_branch: str, branch: str, base_sha: str, allowed: Callable[[str], bool]
+    ) -> str | None: ...
+    def dispatch_status(self, sha: str, context: str, state: str, description: str) -> None: ...
+    def add_label(self, number: int, label: str) -> None: ...
+    def wait_preview(self, pr: AgentPull) -> str | None: ...
+    def mark_ready(self, pr: AgentPull) -> None: ...
+    def pr_head(self, number: int) -> str: ...
 
 
 def parse_session(returncode: int, stdout: str) -> SessionResult:
@@ -265,13 +289,19 @@ def session_env(home: Path, session_dir: Path, name: str, email: str) -> dict[st
         SSH_ASKPASS="/bin/false",
         # An empty helper value resets any helper the repository's own config names, and every
         # push URL to GitHub is rewritten to nowhere; fetch still works (public repository).
-        GIT_CONFIG_COUNT="3",
+        GIT_CONFIG_COUNT="5",
         GIT_CONFIG_KEY_0="credential.helper",
         GIT_CONFIG_VALUE_0="",
         GIT_CONFIG_KEY_1="url.file:///dev/null.pushInsteadOf",
         GIT_CONFIG_VALUE_1="git@github.com:",
         GIT_CONFIG_KEY_2="url.file:///dev/null/.pushInsteadOf",
         GIT_CONFIG_VALUE_2="https://github.com/",
+        # No detached auto gc/maintenance after a session's commit: it would outlive the
+        # session (it daemonizes) and rewrite the clone while the next step reads it.
+        GIT_CONFIG_KEY_3="gc.auto",
+        GIT_CONFIG_VALUE_3="0",
+        GIT_CONFIG_KEY_4="maintenance.auto",
+        GIT_CONFIG_VALUE_4="false",
     )
     return env
 
@@ -596,7 +626,8 @@ class LocalHost:
             "--output-format", "json",
             "--permission-mode", session.permission_mode,
             "--settings", locked_settings(
-                cfg.agent_clone, cfg.session_dir, hidden, toolchain_dirs(cfg.agent_home)
+                cfg.agent_clone, cfg.session_dir, hidden, toolchain_dirs(cfg.agent_home),
+                session.allowed_domains,
             ),
             "--allowedTools", ",".join(session.tools),
         ]  # fmt: skip
@@ -779,3 +810,198 @@ class LocalHost:
             if url or time.monotonic() >= deadline:
                 return url or None
             time.sleep(20)
+
+    # ------------------------------------------------------------ review stage (DRO-75)
+
+    def _gh_json(self, path: str) -> object:
+        try:
+            return json.loads(self._run("gh", "api", path))
+        except ValueError as exc:
+            raise HostError("GitHub answered something that is not JSON") from exc
+
+    def _gh_pages(self, path: str, max_pages: int) -> list[object] | None:
+        """All items of a paged list endpoint (`per_page=100`), or None if it has more than
+        `max_pages` pages. Pages explicitly: `--paginate` can stop after the first page."""
+        items: list[object] = []
+        for page in range(1, max_pages + 1):
+            batch = self._gh_json(f"{path}{'&' if '?' in path else '?'}per_page=100&page={page}")
+            if not isinstance(batch, list):
+                raise HostError("GitHub answered something that is not a list")
+            items += batch
+            if len(batch) < PAGE:
+                return items
+        return None
+
+    def agent_pulls(self) -> list[AgentPull]:
+        """Open agent PRs (`dro-*` branches of this repository into main) with the latest
+        commit status per context on each HEAD and the changed paths. Read with the owner's
+        `gh`. Statuses are paged in full: re-posted verdicts pile up on one HEAD."""
+        repo = self.cfg.repo
+        items = self._gh_pages(f"repos/{repo}/pulls?state=open&base=main", 5) or []
+        pulls = []
+        for pr in parse_pulls(items, repo):  # type: ignore[arg-type]
+            statuses = self._gh_pages(f"repos/{repo}/commits/{pr.sha}/statuses", 20)
+            if statuses is None:
+                raise HostError("too many statuses on a pull request head")
+            # GitHub lists at most 3000 files; more (or none listed) leaves them unknown.
+            files = self._gh_pages(f"repos/{repo}/pulls/{pr.number}/files", 29)
+            paths = None if files is None else tuple(
+                str(f.get("filename", "")) for f in files if isinstance(f, dict)
+            )  # fmt: skip
+            found = latest_statuses(statuses)  # type: ignore[arg-type]
+            pulls.append(replace(pr, statuses=found, files=paths))
+        return pulls
+
+    def _review_root(self) -> Path:
+        return self.cfg.worktree_dir / "review"
+
+    def pr_worktree(self, branch: str, sha: str, name: str) -> Path:
+        """A fresh worktree at the PR's HEAD `sha` on the local branch `conveyor/<name>/<branch>`
+        (reset if it exists) in the session user's clone, made by that user (DRO-87), so each
+        role starts clean. Also refreshes `origin/main` for the session's diff. The worktree is
+        added at the sha itself, never at a ref the session user could move, so the content is
+        that commit's (replace objects are off in session_env)."""
+        if not SHA.fullmatch(sha) or not re.fullmatch(r"[a-z]+", name):
+            raise HostError("bad sha or worktree name")
+        cfg = self.cfg
+        path = self._review_root() / f"{name}-{branch}"
+        self.remove_worktree(path)
+        self._agent_run(
+            "git", "-c", "gc.auto=0", "-c", "maintenance.auto=false", "fetch", "--quiet",
+            "--no-tags", "origin", "+refs/heads/main:refs/remotes/origin/main",
+            f"+refs/heads/{branch}:refs/conveyor/pr/{branch}", cwd=cfg.agent_clone,
+        )  # fmt: skip
+        self._agent_run(
+            "git", "worktree", "add", "--quiet", "--no-track", "-B", f"conveyor/{name}/{branch}",
+            str(path), f"{sha}^{{commit}}", cwd=cfg.agent_clone,
+        )  # fmt: skip
+        return path
+
+    def remove_worktree(self, path: Path) -> None:
+        """Delete a review worktree as the session user (it owns it; rm never follows links)
+        and prune git's record of it in that user's clone."""
+        if path.parent != self._review_root() or not re.fullmatch(
+            r"[a-z]+-dro-[a-z0-9-]+", path.name
+        ):
+            raise HostError("refusing to remove a worktree outside the review directory")
+        clone = self.cfg.agent_clone
+        self._agent_run("/bin/rm", "-rf", "--", str(path))
+        self._agent_run("git", "worktree", "prune", cwd=clone)
+
+    def push_fast_forward(
+        self, local_branch: str, branch: str, base_sha: str, allowed: Callable[[str], bool]
+    ) -> str | None:
+        """Push the commits a session added on `local_branch` (in the session user's clone) on
+        top of `base_sha` (the PR's HEAD) to `branch`. None if it added none. The branch comes
+        over as a bundle into a private ref of the checkout (`fetch_branch`, objects checked);
+        every check runs there, as the owner, never in the session user's repository. Refuses
+        (HostError) unless `base_sha` is an ancestor of the new tip, at most MAX_PUSHED_COMMITS
+        were added, none is a merge, and every commit on its own touches only paths `allowed`
+        accepts and adds no symlink or submodule. Pushed by sha without force, so GitHub
+        rejects it if the branch moved meanwhile."""
+        if not SHA.fullmatch(base_sha):
+            raise HostError("bad base sha")
+        git = self._git()
+        try:
+            tip = self.fetch_branch(local_branch)
+            if tip == base_sha:
+                return None
+            try:
+                self._run(*git, "merge-base", "--is-ancestor", base_sha, tip)
+            except HostError as exc:
+                raise HostError("the session's commits do not build on the PR's head") from exc
+            commits = self._run(*git, "rev-list", "--parents", f"{base_sha}..{tip}").split("\n")
+            parents = [c.split() for c in commits if c.strip()]
+            if len(parents) > MAX_PUSHED_COMMITS:
+                raise HostError(f"the session added more than {MAX_PUSHED_COMMITS} commits")
+            if any(len(c) != len(("sha", "parent")) for c in parents):  # no merge commits
+                raise HostError("the session added a merge commit")
+            # Every commit on its own, so a change undone by a later commit is refused too.
+            for sha, parent in parents:
+                raw = self._run(*git, "diff-tree", "-r", "--raw", "--no-renames", "-z", parent, sha)
+                self._check_paths(raw, allowed)
+            self._run(
+                *git, "push", "--no-verify", "--quiet", self.push_url,
+                f"{tip}:refs/heads/{branch}", timeout=300,
+            )  # fmt: skip
+            return tip
+        finally:
+            self.drop_private_ref(local_branch)
+
+    @staticmethod
+    def _check_paths(raw: str, allowed: Callable[[str], bool]) -> None:
+        """`git diff-tree -r --raw -z` output: refuse symlinks, submodules and paths that
+        `allowed` rejects."""
+        fields = raw.split("\0")
+        for meta, path in zip(fields[0::2], fields[1::2], strict=False):
+            if not meta:
+                continue
+            modes = meta.lstrip(":").split()[:2]
+            if FORBIDDEN_MODES.intersection(modes):
+                raise HostError(f"the session added a symlink or submodule: {path[:120]}")
+            if not allowed(path):
+                raise HostError(f"the session changed a path it may not change: {path[:120]}")
+
+    def dispatch_status(self, sha: str, context: str, state: str, description: str) -> None:
+        """Ask the agent-status relay to post a verdict as the bot (merge-policy reads it)."""
+        if not SHA.fullmatch(sha) or context not in VERDICT_CONTEXTS:
+            raise HostError("bad sha or status context")
+        if state not in {"success", "failure"} or len(description) > MAX_DESCRIPTION:
+            raise HostError("bad status state or description")
+        self._run(
+            "gh", "api", "-X", "POST", f"repos/{self.cfg.repo}/dispatches",
+            "-f", "event_type=agent-status", "-f", f"client_payload[sha]={sha}",
+            "-f", f"client_payload[context]={context}", "-f", f"client_payload[state]={state}",
+            "-f", f"client_payload[description]={description}",
+        )  # fmt: skip
+
+    def add_label(self, number: int, label: str) -> None:
+        self._run(
+            "gh", "api", "-X", "POST", f"repos/{self.cfg.repo}/issues/{number}/labels",
+            "-f", f"labels[]={label}",
+        )  # fmt: skip
+
+    def _preview_ready(self, sha: str) -> bool:
+        statuses = self._gh_pages(f"repos/{self.cfg.repo}/commits/{sha}/statuses", 20) or []
+        vercel = latest_statuses(statuses).get("Vercel")  # type: ignore[arg-type]
+        return bool(vercel and vercel.creator == VERCEL_BOT and vercel.state == "success")
+
+    def _preview_link(self, number: int) -> str | None:
+        comments = self._gh_json(f"repos/{self.cfg.repo}/issues/{number}/comments?per_page=100")
+        for comment in reversed(comments if isinstance(comments, list) else []):
+            if (comment.get("user") or {}).get("login") != VERCEL_BOT:
+                continue
+            if m := PREVIEW_LINK.search(str(comment.get("body") or "")):
+                return m.group(1)
+        return None
+
+    def wait_preview(self, pr: AgentPull) -> str | None:
+        """The preview URL once Vercel reports a successful deployment of the PR's HEAD, or
+        None after `preview_wait_s`. The link is the branch alias from Vercel's PR comment."""
+        deadline = time.monotonic() + self.cfg.preview_wait_s
+        while True:
+            try:
+                if self._preview_ready(pr.sha) and (url := self._preview_link(pr.number)):
+                    return url
+            except (HostError, OSError, subprocess.TimeoutExpired):
+                pass
+            if time.monotonic() >= deadline:
+                return None
+            time.sleep(30)
+
+    def pr_head(self, number: int) -> str:
+        """The PR's HEAD sha right now (it may have moved since `agent_pulls`)."""
+        sha = self._run("gh", "api", f"repos/{self.cfg.repo}/pulls/{number}", "--jq", ".head.sha")
+        if not SHA.fullmatch(sha.strip()):
+            raise HostError("GitHub gave no head sha for the pull request")
+        return sha.strip()
+
+    def mark_ready(self, pr: AgentPull) -> None:
+        """Draft → ready for review (GraphQL; the local `gh` allows it)."""
+        if not re.fullmatch(r"[A-Za-z0-9_=-]{1,100}", pr.node_id):
+            raise HostError("bad pull request node id")
+        self._run(
+            "gh", "api", "graphql", "-f", f"id={pr.node_id}", "-f",
+            "query=mutation($id: ID!) { markPullRequestReadyForReview(input: {pullRequestId: $id})"
+            " { pullRequest { isDraft } } }",
+        )  # fmt: skip
