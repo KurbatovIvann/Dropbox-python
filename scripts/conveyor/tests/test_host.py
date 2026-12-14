@@ -63,6 +63,7 @@ def host_for(clone: Path, tmp_path: Path, claude_bin: str = "claude") -> LocalHo
         )
     )
     host.protocols = ("https", "file")  # the test origin is a local bare repository
+    host.push_url = str(tmp_path / "origin")
     return host
 
 
@@ -325,9 +326,7 @@ def test_sessions_never_write_where_the_host_loads_code(tmp_path: Path) -> None:
     settings = json.loads(locked_settings(repo, state))
     writable = settings["sandbox"]["filesystem"]["allowWrite"]
     session = tmp_path / "state-session"
-    git_parts = [
-        str(repo / ".git" / p) for p in ("objects", "refs", "logs", "packed-refs", "worktrees")
-    ]
+    git_parts = [str(repo / ".git" / p) for p in ("objects", "refs", "logs", "worktrees")]
     caches = [str(session / n) for n in ("uv-cache", "pnpm-store", "corepack", "cache")]
     assert writable == git_parts + caches
     assert str(repo / ".git") not in writable  # never config, hooks or commondir
@@ -415,7 +414,14 @@ def test_planted_commondir_and_ext_url_never_run_on_the_host(clone: Path, tmp_pa
 def test_host_git_refuses_ext_remotes(clone: Path, tmp_path: Path) -> None:
     host = host_for(clone, tmp_path)
     marker = tmp_path / "pwned"
-    git("remote", "set-url", "origin", f"ext::sh -c touch% {marker}", cwd=clone)
+    host.push_url = f"ext::sh -c touch% {marker}"
     with pytest.raises(HostError):
         host.create_worktree("dro-1-x")
     assert not marker.exists()
+
+
+def test_fetch_ignores_the_origin_url(clone: Path, tmp_path: Path) -> None:
+    """An SSH (or any other) `origin` must not matter: host git fetches the fixed URL."""
+    host = host_for(clone, tmp_path)
+    git("remote", "set-url", "origin", "git@github.com:o/r.git", cwd=clone)
+    assert host.create_worktree("dro-1-x").is_dir()

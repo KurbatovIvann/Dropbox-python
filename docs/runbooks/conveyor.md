@@ -28,14 +28,16 @@ also gets `--settings` (command-line settings outrank user and project files) th
   such as `~/.local` or `~/.cargo`, and never one inside or above a credential path or a
   conveyor directory, re-opened with `allowRead`); writes are allowed only in
   the worktree, the parts of the shared `.git` a commit needs (`objects`, `refs`, `logs`,
-  `packed-refs`, `worktrees`; never `.git` itself, so no `config`, `hooks` or `commondir`)
+  `worktrees`; never `.git` itself, so no `config`, `hooks` or `commondir`; deleting refs
+  fails in sessions because `packed-refs.lock` lives at the top level)
   and the sessions' own package
   caches under `<state_dir>-session/` (`UV_CACHE_DIR`, the pnpm store, `COREPACK_HOME`,
   `XDG_CACHE_HOME`, with copy instead of hardlinks); the network reaches only `pypi.org`,
   `files.pythonhosted.org` and `registry.npmjs.org`.
 
-Host git pins `GIT_DIR`/`GIT_COMMON_DIR` to the checkout's `.git`, allows only the `https`
-transport (`protocol.allow=never`), and runs without hooks or fsmonitor; the trust latch also
+Host git pins `GIT_DIR`/`GIT_COMMON_DIR` to the checkout's `.git`, fetches and pushes the
+fixed URL `https://github.com/KurbatovIvann/Dropbox-python.git` (so `origin` may be SSH),
+allows only the `https` transport (`protocol.allow=never`), and runs without hooks or fsmonitor; the trust latch also
 requires `.git/commondir` to stay absent.
 
 Sessions never write a directory the host loads code from. The host's own caches
@@ -83,7 +85,7 @@ helper or askpass, and `pushInsteadOf` sends pushes to GitHub to `/dev/null`.
    the `agents-paused` label, moves exactly that issue to In Progress, assigns itself and posts
    `**Claim · Implementer** · branch dro-<n>-<slug>`; answers `CLAIMED` or `SKIPPED`. Any other
    ending goes to a human (step 10), because the program already knows the issue.
-7. **Worktree.** Re-checks `AGENTS_PAUSED`, then
+7. **Worktree.** Re-checks `AGENTS_PAUSED`, fetches `main` from the fixed https URL, then
    `git -c core.hooksPath=/dev/null -c core.fsmonitor=false worktree add --no-track -b <branch> <worktree_dir>/<branch> origin/main`.
 8. **Implementer** in the worktree (it first checks that its claim still stands) with `--max-turns`, `--permission-mode dontAsk`,
    an explicit `--allowedTools` list and a wall-clock timeout. It only commits; the last commit
@@ -150,7 +152,7 @@ mode (`dontAsk` or `acceptEdits`).
 
 `runs.jsonl` holds one JSON object per line: `paused`, `trusted`, `untrusted`, `session_start` and `session_end` (stage
 `pick|check|claim|implement|report`, outcome `success|failure|timeout|max_turns`, session id, turns,
-seconds), `pick_answer` (`none|claim|invalid|skipped`), `claimed`, `worktree_failed`, `push_pending`,
+seconds), `pick_answer` (`none|claim|invalid|skipped|paused`), `claimed`, `worktree_failed`, `push_pending`,
 `pushed`, `push_refused` (with the local git detail), `outcome` (PR URL or null), `needs_human`,
 `needs_human_failed`. Linear only ever gets fixed wording, never git or session output.
 

@@ -46,7 +46,9 @@ CREDENTIAL_PATHS = (
 
 
 TOOLS = ("uv", "node", "pnpm", "corepack")
-GIT_WRITABLE = ("objects", "refs", "logs", "packed-refs", "worktrees")
+# packed-refs is rewritten through a lock file at the .git top level, so ref deletes fail in
+# sessions; commits, resets and new branches work.
+GIT_WRITABLE = ("objects", "refs", "logs", "worktrees")
 
 
 def session_dir_for(state_dir: Path) -> Path:
@@ -283,7 +285,9 @@ def _stop_group(proc: subprocess.Popen[str], grace_s: float = 10) -> None:
 class LocalHost:
     def __init__(self, cfg: Config) -> None:
         self.cfg = cfg
-        self.push_url = f"https://github.com/{cfg.repo}.git"  # fixed; tests point it at a file
+        # Fixed URL for fetch and push, whatever `origin` says (it may be an SSH URL, which
+        # host git does not allow). Tests point it at a local bare repository.
+        self.push_url = f"https://github.com/{cfg.repo}.git"
         # Transports host git may use: no ext::, ssh or file remotes a session could plant.
         self.protocols: tuple[str, ...] = ("https",)
 
@@ -339,7 +343,9 @@ class LocalHost:
             raise HostError(f"worktree {path} already exists")
         self.cfg.worktree_dir.mkdir(parents=True, exist_ok=True)
         git = self._git()
-        self._run(*git, "fetch", "--quiet", "origin", "main")
+        self._run(
+            *git, "fetch", "--quiet", self.push_url, "+refs/heads/main:refs/remotes/origin/main"
+        )  # fmt: skip
         # --no-track: tracking would add a [branch] section to .git/config, which the trust
         # latch covers, so every pass after a claim would refuse to run.
         self._run(
