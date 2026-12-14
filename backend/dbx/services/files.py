@@ -1,16 +1,24 @@
-"""The signed-in user's files: what the list shows (spec "List")."""
+"""The signed-in user's files: what the list shows (spec "List") and delete (DRO-61)."""
 
+import logging
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Annotated
 
 from fastapi import Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from dbx.core.config import Settings, get_settings
 from dbx.core.db import get_session
-from dbx.repositories.models import Node
+from dbx.core.problems import ProblemError
+from dbx.repositories.models import Node, NodeKind, NodeStatus
 from dbx.repositories.nodes import NodeRepository
+from dbx.repositories.storage import ObjectStorage, S3Storage, StorageError
+from dbx.repositories.users import UserRepository
+
+log = logging.getLogger("dbx.services.files")
 
 
 @dataclass(frozen=True, slots=True)
@@ -26,15 +34,76 @@ class FileInfo:
         return cls(node.id, node.name, node.size, node.content_type, node.created_at)
 
 
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
 class FileService:
-    def __init__(self, session: AsyncSession) -> None:
+    def __init__(
+        self,
+        session: AsyncSession,
+        storage: ObjectStorage | None = None,
+        clock: Callable[[], datetime] = _now,
+    ) -> None:
         self._session = session
+        self._storage = storage
+        self._clock = clock
 
     async def list_files(self, owner_id: str) -> list[FileInfo]:
         """The owner's ready, non-deleted files, newest first."""
         nodes = await NodeRepository(self._session).list_ready_files(owner_id)
         return [FileInfo.of(node) for node in nodes]
 
+    async def delete(self, owner_id: str, file_id: uuid.UUID) -> None:
+        """Hide the owner's ready file and stop counting it, then delete its object.
+
+        404 for anything that is not one of the owner's visible `ready` files: another user's
+        id, an unknown id, a deleted file (so a repeated delete is 404) and a `pending` upload.
+        A pending upload's reservation belongs to `complete` and the stale-upload sweep
+        (DRO-38), so delete never touches `reserved_bytes`.
+
+        The node and `used_bytes` change in one transaction, under the user row lock (the same
+        lock order as `complete`: user, then node). The object is deleted after the commit, so
+        no transaction stays open across a storage call. If that DELETE fails the file is
+        already gone for the user and its bytes are no longer counted; the object is left
+        orphaned in the bucket and logged (accepted for now, see DRO-61).
+        """
+        if self._storage is None:
+            raise ProblemError(503, detail="File storage is unavailable.")
+        user = await UserRepository(self._session).get_for_update(owner_id)
+        node = await NodeRepository(self._session).get_owned(file_id, owner_id, for_update=True)
+        if (
+            user is None
+            or node is None
+            or node.kind != NodeKind.FILE
+            or node.status != NodeStatus.READY
+            or node.storage_key is None
+        ):
+            await self._session.commit()  # ends the transaction and its locks
+            raise ProblemError(404, detail="File not found.")
+        key = node.storage_key
+        node.deleted_at = self._clock()
+        # Never below zero: the CHECK constraint would reject it and fail the delete.
+        user.used_bytes = max(0, user.used_bytes - node.size)
+        await self._session.commit()
+        try:
+            await self._storage.delete(key)
+        except StorageError as exc:
+            log.warning("file %s deleted but its object was not: %s", file_id, exc)
+
 
 def get_file_service(session: Annotated[AsyncSession, Depends(get_session)]) -> FileService:
+    """For reads: no storage needed, so the list works even when storage is not configured."""
     return FileService(session)
+
+
+def get_file_service_with_storage(
+    settings: Annotated[Settings, Depends(get_settings)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> FileService:
+    """For delete: storage is configured or the request is 503."""
+    try:
+        storage = S3Storage.from_settings(settings)
+    except StorageError as exc:
+        raise ProblemError(503, detail="File storage is unavailable.") from exc
+    return FileService(session, storage)
