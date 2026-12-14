@@ -347,14 +347,17 @@ restore() {
   mask "$target"
 
   # --clean drops the branch's copy of every object in the dump first, so the rows after the
-  # restore come from the dump alone. Its log is never printed: server messages (ERROR,
-  # DETAIL, CONTEXT) can quote row data, and the Actions log is public.
-  if ! pg_restore --clean --if-exists --single-transaction --exit-on-error --dbname="$target" \
-    "$DUMP" >"$TMP/restore.log" 2>&1; then
+  # restore come from the dump alone. --no-acl: the dump carries default privileges of Neon's
+  # own roles (neondb_owner, cloud_admin), which dbx_migrator may not set; grants are not what
+  # the rehearsal checks (the runbook re-grants after a real restore). Its log is never
+  # printed: server messages (ERROR, DETAIL, CONTEXT) can quote row data, and the Actions log
+  # is public. "from TOC entry" lines name only the object, so they are shown.
+  if ! pg_restore --clean --if-exists --no-acl --single-transaction --exit-on-error \
+    --dbname="$target" "$DUMP" >"$TMP/restore.log" 2>&1; then
     errors=$(grep -c '^pg_restore: error:' "$TMP/restore.log" || true)
-    { grep -E '^pg_restore: error:' "$TMP/restore.log" \
+    { grep -E '^pg_restore: (error:|from TOC entry [0-9]+;)' "$TMP/restore.log" \
       | sed -E 's/:? *(ERROR|FATAL|DETAIL|CONTEXT|HINT|STATEMENT|LINE [0-9]+):.*$//' \
-      | head -n 5 | cut -c1-160 >&2; } || true
+      | head -n 6 | cut -c1-160 >&2; } || true
     rm -f "$TMP/restore.log"
     fail "pg_restore into branch $id failed ($errors error line(s); server messages are not printed)"
   fi

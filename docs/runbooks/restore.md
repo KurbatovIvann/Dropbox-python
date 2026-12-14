@@ -58,8 +58,8 @@ the damage, not the newest one.
    `restore rehearsal passed: <date>.dump restored into br-…, users=N nodes=M match the dump`.
 3. If it fails, the annotation says which step: no complete backup, sha256 mismatch,
    `pg_restore` error, or `row counts differ`. For a `pg_restore` error the step log shows only
-   the number of error lines and up to five `pg_restore: error:` lines cut before the server
-   message: server messages (`ERROR`, `DETAIL`, `CONTEXT`) can quote row data and the log is
+   the number of error lines and up to six `pg_restore: error:` / `pg_restore: from TOC entry`
+   lines (the TOC line names the object) cut before the server message: server messages (`ERROR`, `DETAIL`, `CONTEXT`) can quote row data and the log is
    public. To see the full error, repeat section 2 steps 3 to 5 on your machine.
 
 ## 2. Restore production
@@ -116,7 +116,7 @@ an issue, PR or log.
 
    ```bash
    SCRATCH='postgresql://dbx_migrator:…@<restore branch host>/neondb?sslmode=require'
-   pg_restore --clean --if-exists --single-transaction --exit-on-error --dbname="$SCRATCH" backup.dump
+   pg_restore --clean --if-exists --no-acl --single-transaction --exit-on-error --dbname="$SCRATCH" backup.dump
    psql -XAt "$SCRATCH" -c "SELECT (SELECT count(*) FROM users), (SELECT count(*) FROM nodes)"
    ```
 
@@ -126,12 +126,29 @@ an issue, PR or log.
 
    ```bash
    PROD='postgresql://dbx_migrator:…@<production direct host>/neondb?sslmode=require'
-   pg_restore --clean --if-exists --single-transaction --exit-on-error --dbname="$PROD" backup.dump
+   pg_restore --clean --if-exists --no-acl --single-transaction --exit-on-error --dbname="$PROD" backup.dump
    psql -XAt "$PROD" -c "SELECT (SELECT count(*) FROM users), (SELECT count(*) FROM nodes)"
    ```
 
    `--single-transaction` makes it all or nothing: on any error production keeps its previous
    state. The counts must again equal the metadata.
+
+   `--no-acl` is needed because the dump also carries default privileges of Neon's own roles
+   (`neondb_owner`, `cloud_admin`), which `dbx_migrator` may not set. It also skips the app's
+   grants, so give them back (the same grants as migration 0003), as `dbx_migrator`:
+
+   ```bash
+   psql -X -v ON_ERROR_STOP=1 "$PROD" <<'SQL'
+   GRANT USAGE ON SCHEMA public TO dbx_app;
+   GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO dbx_app;
+   GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO dbx_app;
+   ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO dbx_app;
+   ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO dbx_app;
+   SQL
+   psql -XAt "$PROD" -c "SELECT has_table_privilege('dbx_app', 'nodes', 'INSERT')"
+   ```
+
+   The last line must print `t`.
 7. **Bring the schema forward.** The dump carries `alembic_version` from dump time. Do not use
    the `deploy` workflow here: it skips its job while `AGENTS_PAUSED` is `true`. Run the same
    migration the deploy runs, from a checkout of `main` (`make install` done):

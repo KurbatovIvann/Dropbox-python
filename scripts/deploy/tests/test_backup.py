@@ -517,7 +517,7 @@ def test_restore_goes_to_the_branch_host_and_compares_counts(tmp_path: Path) -> 
     assert result.returncode == 0, result.stdout + result.stderr
     (restore_call,) = calls(tmp_path, "pg_restore")
     args = restore_call["args"]
-    for flag in ("--clean", "--if-exists", "--single-transaction", "--exit-on-error"):
+    for flag in ("--clean", "--if-exists", "--no-acl", "--single-transaction", "--exit-on-error"):
         assert flag in args
     target = f"postgresql://dbx_migrator:{PASSWORD}@{BRANCH_HOST}/neondb?sslmode=require"
     assert f"--dbname={target}" in args
@@ -749,3 +749,21 @@ def test_actions_are_pinned_to_a_commit() -> None:
                 ref = step["uses"].split("@", 1)[1]
                 assert len(ref) == 40
                 assert all(c in "0123456789abcdef" for c in ref)
+
+
+def test_a_failed_pg_restore_names_the_object_without_row_data(tmp_path: Path) -> None:
+    # The first rehearsal on production failed with one bare error line: show which TOC entry.
+    fetched(tmp_path)
+    marker = "MARKER-bob@example.com"
+    log = (
+        "pg_restore: from TOC entry 3460; 826 16399 DEFAULT ACL public DEFAULT PRIVILEGES"
+        " FOR TABLES neondb_owner\n"
+        "pg_restore: error: could not execute query: ERROR:  permission denied"
+        f" -- {marker}\n"
+        f"Command was: ALTER DEFAULT PRIVILEGES -- {marker}\n"
+    )
+    result = run(tmp_path, "restore", BRANCH, FAKE_RESTORE_EXIT="1", FAKE_RESTORE_LOG=log)
+    assert result.returncode != 0
+    assert "from TOC entry 3460; 826 16399 DEFAULT ACL public" in result.stderr
+    output = result.stdout + result.stderr + (tmp_path / "summary.md").read_text()
+    assert marker not in output
