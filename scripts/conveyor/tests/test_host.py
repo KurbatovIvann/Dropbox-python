@@ -529,6 +529,9 @@ def _export_as(host: LocalHost, monkeypatch: pytest.MonkeyPatch, script_text: st
         ("printf x; exec sleep 30", "timed out"),  # one byte, then a stall
         ("exec sleep 30", "timed out"),  # never writes, never closes
         ("head -c 3000000 /dev/zero; sleep 30", "too large"),
+        # A detached child keeps streaming after the cap: nothing may buffer it (round 2, I1).
+        ("setsid cat /dev/zero & exec sleep 30", "too large"),
+        ("printf x; setsid sh -c 'sleep 2; exec cat /dev/zero' & exec sleep 30", "timed out"),
     ],
 )
 def test_bundle_export_is_bounded(

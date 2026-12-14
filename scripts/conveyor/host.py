@@ -353,6 +353,18 @@ def _stop_group(proc: subprocess.Popen[str] | subprocess.Popen[bytes], grace_s: 
             continue
 
 
+def _stop_without_reading(proc: subprocess.Popen[bytes], grace_s: float = 1) -> None:
+    """Like `_stop_group`, but only waits for the exit: never reads the process's output."""
+    for sig, wait in ((signal.SIGTERM, grace_s), (signal.SIGKILL, 30.0)):
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(proc.pid, sig)
+        try:
+            proc.wait(timeout=wait)
+            return
+        except subprocess.TimeoutExpired:
+            continue
+
+
 class LocalHost:
     def __init__(self, cfg: Config) -> None:
         self.cfg = cfg
@@ -661,7 +673,11 @@ class LocalHost:
                     "could not export the claimed branch: it does not exist or is unreadable"
                 )
         except BaseException:
-            _stop_group(proc, grace_s=1)
+            # Close our end first: a descendant the session user detached (setsid) may keep
+            # streaming, and nothing may read it into memory while the export is stopped.
+            proc.stdout.close()
+            self._kill_leftovers()
+            _stop_without_reading(proc)
             raise
         finally:
             proc.stdout.close()
