@@ -540,3 +540,38 @@ def test_git_scan_flags_dirs_without_owner_rwx(clone: Path) -> None:
         assert locked in git_symlinks(clone / ".git")
     finally:
         locked.chmod(0o755)
+
+
+@pytest.mark.parametrize("mode", [0o400, 0o600])
+def test_dir_without_search_bit_is_reported_not_raised(
+    clone: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: int
+) -> None:
+    """A listable dir without x lists names but cannot lstat them (QA round 8): the scan and
+    check_git_dir must report it, never crash the pass with PermissionError."""
+    locked = clone / ".git" / "refs" / "heads"
+    real_is_symlink = Path.is_symlink
+
+    def is_symlink(self: Path) -> bool:
+        if os.geteuid() == 0 and self.parent == locked:  # root ignores modes: simulate
+            raise PermissionError(13, "denied", str(self))
+        return real_is_symlink(self)
+
+    monkeypatch.setattr(Path, "is_symlink", is_symlink)
+    locked.chmod(mode)
+    try:
+        assert locked in git_symlinks(clone / ".git")
+        with pytest.raises(HostError, match="locked directory"):
+            host_for(clone, tmp_path).check_git_dir()
+    finally:
+        locked.chmod(0o755)
+
+
+def test_check_git_dir_turns_any_scan_error_into_a_refusal(
+    clone: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def boom(_: Path) -> list[Path]:
+        raise PermissionError(13, "denied")
+
+    monkeypatch.setattr("conveyor.host.git_symlinks", boom)
+    with pytest.raises(HostError):
+        host_for(clone, tmp_path).check_git_dir()

@@ -290,9 +290,15 @@ def git_symlinks(git_dir: Path) -> list[Path]:
             continue
         for root, dirs, files in os.walk(top, onerror=unreadable):
             here = Path(root)
-            if stat.S_IMODE(here.lstat().st_mode) & stat.S_IRWXU != stat.S_IRWXU:
+            # A directory without x lists its names but cannot lstat them (PermissionError,
+            # QA round 8); a racing prune removes one. Either way: report, never raise.
+            try:
+                if stat.S_IMODE(here.lstat().st_mode) & stat.S_IRWXU != stat.S_IRWXU:
+                    found.append(here)
+                    continue
+                found += [here / n for n in (*dirs, *files) if (here / n).is_symlink()]
+            except OSError:
                 found.append(here)
-            found += [here / n for n in (*dirs, *files) if (here / n).is_symlink()]
     return sorted(set(found))
 
 
@@ -422,7 +428,13 @@ class LocalHost:
         directories, alternates). Checked before trusting, before a pass picks anything, and
         right before host git writes refs."""
         common = self.cfg.repo_dir / ".git"
-        if git_symlinks(common) or (common / "objects" / "info" / "alternates").exists():
+        try:
+            planted = bool(git_symlinks(common)) or os.path.lexists(
+                common / "objects" / "info" / "alternates"
+            )
+        except OSError:
+            planted = True
+        if planted:
             raise HostError(
                 "the repository's .git holds a symlink, a locked directory or alternates;"
                 " not touching it"
