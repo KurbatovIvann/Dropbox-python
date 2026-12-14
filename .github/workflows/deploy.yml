@@ -1,7 +1,7 @@
 # Production deploy (ADR-007, DRO-20): the only path to production.
 # Every push to main builds one artifact, migrates the production database, deploys the
-# artifact with no traffic, smokes it (/healthz, /readyz and a sign-in + upload scenario as the
-# smoke user, DRO-29), promotes it, smokes the domain and watches /healthz; if anything fails
+# artifact with no traffic, smokes it (/healthz, /readyz and the anonymous browser test, DRO-29),
+# promotes it, runs the signed-in upload smoke on the domain and watches /healthz; if anything fails
 # after promote, it promotes the last known good deployment again. Logic and rationale live in
 # .github/scripts/deploy.sh; each run is recorded as a GitHub Deployment (task deploy:vercel).
 name: deploy
@@ -79,25 +79,16 @@ jobs:
       - name: Stage, smoke, promote and watch
         env:
           VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
-          # Protection Bypass for Automation: the browser smoke needs it for the staged URL;
-          # without it the /healthz and /readyz checks fall back to `vercel curl`.
+          # Protection Bypass for Automation: required, the browser smoke needs it for the staged
+          # URL. deploy.sh passes it only to the staged checks, never to the domain smoke.
           VERCEL_AUTOMATION_BYPASS_SECRET: ${{ secrets.VERCEL_AUTOMATION_BYPASS_SECRET }}
           GH_TOKEN: ${{ github.token }}
-          # The smoke user (DRO-29): allowlisted and verified; its credentials live only here.
+          # The smoke user (DRO-29): allowlisted and verified; its credentials live only here and
+          # are used only on the production domain. No Playwright trace is kept or uploaded: the
+          # repository is public. Failures show in the job summary and annotations.
           SMOKE_USER_EMAIL: ${{ secrets.SMOKE_USER_EMAIL }}
           SMOKE_USER_PASSWORD: ${{ secrets.SMOKE_USER_PASSWORD }}
           # ADR-007 step 7: watch production for 10 minutes after promote.
           WATCH_SECONDS: "600"
           WATCH_INTERVAL: "30"
         run: .github/scripts/deploy.sh release
-      # Only after a failed release: the Playwright traces of a failed smoke. The repository is
-      # public, so artifacts are readable by any GitHub user: the spec keeps the password and the
-      # bypass secret out of the trace and signs the session out, and retention is short.
-      - name: Upload the smoke traces
-        if: failure()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: smoke-traces
-          path: web/test-results/smoke-*/
-          retention-days: 3
-          if-no-files-found: ignore

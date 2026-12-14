@@ -6,18 +6,20 @@ import {
   type Page,
 } from "@playwright/test";
 
-// Production smoke (ADR-007 step 5, DRO-29). `deploy.sh release` runs this file with
-// `make fe-smoke` against the staged deployment before `vercel promote`, and again against the
-// production domain after it; a failure blocks the promote or rolls production back.
+// Production smoke (ADR-007 step 5, DRO-29). `deploy.sh release` runs the anonymous test with
+// `make fe-smoke` against the staged deployment before `vercel promote` (a failure blocks the
+// promote), and both tests with `make fe-smoke-user` against the production domain right after it
+// (a failure rolls production back). The signed-in test cannot run on a staged URL: Neon Auth
+// trusted origins and the dbx-prod R2 CORS allow only the production domain (decided 2026-12-14).
 //
 // The anonymous test needs nothing and also runs in `make e2e`. The signed-in test needs the
 // smoke user (SMOKE_USER_EMAIL / SMOKE_USER_PASSWORD, production environment only); the
-// Playwright project `smoke` exists only when they are set (playwright.config.ts).
+// Playwright project `smoke-user` exists only when they are set (playwright.config.ts).
 //
-// The trace of a failed run is uploaded as a workflow artifact, and the repository is public, so
-// the trace must not hold secrets that outlive the run: tracing starts only after the sign-in
-// (no password), the bypass secret is sent only before that (Vercel then uses its bypass cookie),
-// cleanup calls go through a separate, untraced request context, and the session is signed out.
+// The repository is public, so nothing a run leaves may hold secrets: the smoke runs without a
+// trace, screenshot or video, assertions never print the credentials, cleanup goes through a
+// separate request context, and the session is signed out at the end. The bypass secret is sent
+// only when deploy.sh passes it, which it does only for the staged URL.
 
 const SMOKE_PREFIX = "dbx-smoke-";
 const BYPASS_SECRET = process.env.VERCEL_AUTOMATION_BYPASS_SECRET ?? "";
@@ -58,7 +60,7 @@ async function deleteFile(api: APIRequestContext, id: string, mustExist: boolean
 
 /**
  * Delete the file this run uploaded, then any smoke file an earlier run left behind (its cleanup
- * failed), so the smoke user's quota never fills. Uses a request context of its own: not traced.
+ * failed), so the smoke user's quota never fills. Uses a request context of its own.
  */
 async function cleanUp(baseURL: string, uploaded: Uploaded): Promise<void> {
   if (!uploaded.token) {
@@ -67,10 +69,7 @@ async function cleanUp(baseURL: string, uploaded: Uploaded): Promise<void> {
   }
   const api = await apiRequest.newContext({
     baseURL,
-    extraHTTPHeaders: {
-      Authorization: `Bearer ${uploaded.token}`,
-      ...(BYPASS_SECRET ? { "x-vercel-protection-bypass": BYPASS_SECRET } : {}),
-    },
+    extraHTTPHeaders: { Authorization: `Bearer ${uploaded.token}` },
   });
   try {
     if (uploaded.fileId) await deleteFile(api, uploaded.fileId, uploaded.ready);
@@ -100,33 +99,27 @@ test("an anonymous visitor is sent to the sign-in form", async ({ page, baseURL 
 
 test.describe("signed in as the smoke user", () => {
   const uploaded: Uploaded = { token: null, fileId: null, ready: false };
-  let tracing = false;
 
   test.beforeEach(() => {
     uploaded.token = null;
     uploaded.fileId = null;
     uploaded.ready = false;
-    tracing = false;
   });
 
-  test.afterEach(async ({ page, baseURL }, testInfo) => {
+  test.afterEach(async ({ page, baseURL }) => {
     const errors: unknown[] = [];
     try {
       await cleanUp(baseURL ?? "", uploaded);
     } catch (error) {
       errors.push(error);
     }
-    // Ends the Neon Auth session, so a session cookie in the trace is useless afterwards.
+    // Ends the Neon Auth session of this run.
     const signOut = page.getByTestId("sign-out-button");
     if (await signOut.isVisible().catch(() => false)) {
       await signOut.click().catch((error: unknown) => errors.push(error));
       await expect(page)
         .toHaveURL(/\/sign-in$/)
         .catch((error: unknown) => errors.push(error));
-    }
-    if (tracing) {
-      const failed = testInfo.status !== testInfo.expectedStatus || errors.length > 0;
-      await page.context().tracing.stop(failed ? { path: testInfo.outputPath("trace.zip") } : {});
     }
     if (errors.length > 0) throw errors[0];
   });
@@ -154,8 +147,7 @@ test.describe("signed in as the smoke user", () => {
         });
       });
 
-      // ---- sign in (untraced: the password and the bypass secret never reach the trace)
-      await sendBypassToApp(page, origin);
+      // ---- sign in (on the public production domain: no bypass secret)
       await page.goto("/sign-in");
       await page.getByLabel("Email").fill(email);
       await page.getByLabel("Password").fill(password);
@@ -164,9 +156,6 @@ test.describe("signed in as the smoke user", () => {
       await expect(page.getByRole("heading", { level: 1, name: "My files" })).toBeVisible();
       await expect(page.getByTestId("files-skeleton")).toHaveCount(0, { timeout: 20_000 });
       await expect(page.getByTestId("files-error")).toHaveCount(0);
-      await page.context().unrouteAll({ behavior: "wait" });
-      await page.context().tracing.start({ screenshots: true, snapshots: true });
-      tracing = true;
 
       // ---- upload through the Upload button, with progress, and see the row appear
       let navigations = 0;

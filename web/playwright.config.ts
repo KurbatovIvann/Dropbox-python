@@ -15,15 +15,22 @@ export default defineConfig({
   },
   projects: [
     { name: "chromium", use: { ...devices["Desktop Chrome"] }, grepInvert: /@smoke-user/ },
-    // The production smoke (DRO-29, `make fe-smoke`): only with the smoke user's credentials, so
-    // `make e2e` never needs them and `--project=smoke` fails loudly without them. The spec
-    // records its own trace after the sign-in, so the password never reaches it.
+    // The signed-in production smoke (DRO-29, `make fe-smoke-user`): only with the smoke user's
+    // credentials, so `make e2e` never needs them and `--project=smoke-user` fails loudly without
+    // them. No trace, screenshot or video: the repository is public and they would hold the smoke
+    // user's email and tokens.
     ...(process.env.SMOKE_USER_EMAIL
       ? [
           {
-            name: "smoke",
+            name: "smoke-user",
             testMatch: /smoke\.spec\.ts$/,
-            use: { ...devices["Desktop Chrome"], trace: "off" as const },
+            grep: /@smoke-user/,
+            use: {
+              ...devices["Desktop Chrome"],
+              trace: "off" as const,
+              screenshot: "off" as const,
+              video: "off" as const,
+            },
           },
         ]
       : []),
