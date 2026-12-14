@@ -12,18 +12,20 @@
 #
 # Security: runs only for pushes by the repository owner (the identity cloud sessions use),
 # never checks out or runs branch code, passes commit text through env only, and mints a
-# token limited to pull requests.
+# token limited to pull requests. The bot's private key lives in the `agent-bot` environment
+# (deployments from main only, DRO-90), so the push wakes this workflow through
+# bot-relay-trigger.yml (`workflow_run`), which always runs main's copy of this file.
 name: agent-pr
 
 on:
-  push:
-    # claude/** = cloud sessions (assigned branch), dro-* = WSL agents (Agent conventions §3).
-    branches: ["claude/**", "dro-*"]
+  workflow_run:
+    workflows: [bot-relay-trigger]
+    types: [completed]
 
 permissions: {}
 
 concurrency:
-  group: agent-pr-${{ github.ref }}
+  group: agent-pr-${{ github.event.workflow_run.head_branch }}
   cancel-in-progress: false
 
 jobs:
@@ -33,9 +35,14 @@ jobs:
     timeout-minutes: 5
     if: >-
       vars.AGENTS_PAUSED != 'true'
-      && github.actor == github.repository_owner
-      && !github.event.deleted
-      && contains(github.event.head_commit.message, 'Agent-PR: open')
+      && github.event.workflow_run.event == 'push'
+      && github.event.workflow_run.head_repository.full_name == github.repository
+      && github.event.workflow_run.actor.login == github.repository_owner
+      && (startsWith(github.event.workflow_run.head_branch, 'claude/')
+          || startsWith(github.event.workflow_run.head_branch, 'dro-'))
+      && contains(github.event.workflow_run.head_commit.message, 'Agent-PR: open')
+    # Holds AGENT_APP_PRIVATE_KEY; deployments from main only (DRO-90).
+    environment: agent-bot
     steps:
       - name: Mint app token
         id: app
@@ -50,9 +57,9 @@ jobs:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           REPO: ${{ github.repository }}
           OWNER: ${{ github.repository_owner }}
-          BRANCH: ${{ github.ref_name }}
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
           BASE: ${{ github.event.repository.default_branch }}
-          MESSAGE: ${{ github.event.head_commit.message }}
+          MESSAGE: ${{ github.event.workflow_run.head_commit.message }}
         run: |
           set -euo pipefail
           # The trailer must be a whole line, not just a substring.

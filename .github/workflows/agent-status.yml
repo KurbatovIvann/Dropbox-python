@@ -17,7 +17,8 @@
 # status links to this run (target_url). It never checks out code, passes the payload
 # through env only, accepts only the three review contexts (never `merge-policy` or a CI check
 # name), and only for the HEAD of an open PR into the default branch from this repository.
-# Runs main's copy of this file only (repository_dispatch always uses the default branch).
+# Runs main's copy of this file only (repository_dispatch always uses the default branch), and
+# the bot key is in the `agent-bot` environment, which only deployments from main may use.
 name: agent-status
 
 on:
@@ -38,6 +39,9 @@ jobs:
     # Only the identity agents act under (the repository owner until DRO-3), as in agent-pr.yml:
     # other tokens with Contents: write must not get bot-signed review statuses.
     if: vars.AGENTS_PAUSED != 'true' && github.actor == github.repository_owner
+    # Holds AGENT_APP_PRIVATE_KEY; deployments from main only (DRO-90). The ruleset accepts
+    # required statuses only from the bot app, so no other workflow may mint its token.
+    environment: agent-bot
     steps:
       - name: Validate the payload
         env:

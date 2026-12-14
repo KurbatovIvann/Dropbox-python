@@ -1,0 +1,24 @@
+# Wakes the bot workflows (DRO-90). Has no permissions, no secrets and no steps that read the
+# event: it only exists so that `workflow_run` starts merge-policy, auto-merge and agent-pr from
+# main's copy of their files, where the `agent-bot` environment (deployments from main only)
+# hands them the bot's private key. A branch may change this file; the worst it can do is wake
+# them more or less often, and they re-read everything they act on from the API.
+name: bot-relay-trigger
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, edited, labeled, unlabeled, ready_for_review]
+  push:
+    # claude/** = cloud sessions (assigned branch), dro-* = WSL agents (Agent conventions §3).
+    branches: ["claude/**", "dro-*"]
+
+permissions: {}
+
+jobs:
+  wake:
+    name: wake
+    runs-on: ubuntu-24.04
+    timeout-minutes: 1
+    steps:
+      - run: echo "bot workflows run from main via workflow_run"

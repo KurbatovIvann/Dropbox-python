@@ -4,35 +4,68 @@
 # fails while it is on. Only branches of this repository qualify (pushing one needs write
 # access); fork PRs are left alone. Paused when the repository variable AGENTS_PAUSED is true.
 #
-# Security: checks out and runs the default branch's script, never PR code. The workflow file
-# comes from the PR (`pull_request`); editing it makes the PR critical, so auto-merge is turned
-# off and a Code Owner must review. Not `pull_request_target`: GitHub blocks it by default in
-# public repositories (DRO-18).
+# Security (DRO-90): the merge is done as the agents' bot, whose private key lives in the
+# `agent-bot` environment (deployments from main only), so only main's copy of this file runs.
+# PR events arrive through bot-relay-trigger.yml (`workflow_run`); the PR's state is re-read from
+# the API, never taken from the triggering run. Checks out and runs the default branch's script,
+# never PR code. Not `pull_request_target`: GitHub blocks it by default in public repositories
+# (DRO-18).
 name: auto-merge
 
 on:
-  pull_request:
-    branches: [main]
-    types: [opened, reopened, ready_for_review, synchronize, edited, labeled, unlabeled]
+  workflow_run:
+    workflows: [bot-relay-trigger]
+    types: [completed]
 
 permissions: {}
 
 concurrency:
-  group: auto-merge-${{ github.event.pull_request.number }}
+  group: auto-merge-${{ github.event.workflow_run.head_sha }}
   cancel-in-progress: true
 
 env:
   UV_VERSION: "0.11.32"
 
 jobs:
-  auto-merge:
-    name: auto-merge
+  # The open PR whose HEAD is the commit that woke us, read now (not from the event).
+  find-pr:
+    name: find-pr
     if: >-
-      !github.event.pull_request.draft &&
-      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
       vars.AGENTS_PAUSED != 'true'
     runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions:
+      pull-requests: read
+    outputs:
+      number: ${{ steps.pr.outputs.number }}
+      draft: ${{ steps.pr.outputs.draft }}
+      auto_merge: ${{ steps.pr.outputs.auto_merge }}
+    steps:
+      - id: pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          BASE: ${{ github.event.repository.default_branch }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$REPO/commits/$SHA/pulls" --jq '[.[] | select(.state == "open"
+              and .base.ref == $ENV.BASE and .head.sha == $ENV.SHA
+              and .head.repo.full_name == $ENV.REPO)][0]
+            | if . == null then "number=" else
+                "number=\(.number)\ndraft=\(.draft)\nauto_merge=\(.auto_merge != null)" end' \
+            >> "$GITHUB_OUTPUT"
+
+  auto-merge:
+    name: auto-merge
+    needs: find-pr
+    if: needs.find-pr.outputs.number != '' && needs.find-pr.outputs.draft == 'false'
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
+    # Holds AGENT_APP_PRIVATE_KEY; deployments from main only (DRO-90).
+    environment: agent-bot
     permissions:
       contents: read
       pull-requests: read
@@ -50,7 +83,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
-          PR: ${{ github.event.pull_request.number }}
+          PR: ${{ needs.find-pr.outputs.number }}
           PYTHONPATH: scripts
         run: echo "tier=$(uv run --locked python -m merge_policy tier --pr "$PR")" >> "$GITHUB_OUTPUT"
       # The merge is done as the agents' bot (DRO-2), not as a person.
@@ -65,9 +98,9 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.bot.outputs.token }}
           GH_REPO: ${{ github.repository }}
-          PR: ${{ github.event.pull_request.number }}
+          PR: ${{ needs.find-pr.outputs.number }}
           TIER: ${{ steps.tier.outputs.tier }}
-          AUTO_MERGE_ON: ${{ github.event.pull_request.auto_merge != null }}
+          AUTO_MERGE_ON: ${{ needs.find-pr.outputs.auto_merge }}
         run: |
           case "$TIER" in
             low|medium|high)

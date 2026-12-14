@@ -2,18 +2,22 @@
 # HEAD: pending until the reviews its risk tier needs are in, success when they are, failure when
 # a review failed or the policy cannot be evaluated (it fails closed).
 #
-# Security: the job always checks out the default branch, so the script, policy/tiers.yml and the
-# lockfile it runs are main's, never the PR's. On `pull_request` the workflow file itself comes from
-# the PR; a PR that edits it touches `.github/` (tier critical, Code Owner review), so it cannot
-# merge without the human. `status` and `schedule` run main's file. No PR text reaches a shell.
+# Security (DRO-90): the status is posted as dropbox-python-agent[bot], and the main ruleset
+# accepts `merge-policy` only from that app. The bot's private key lives in the `agent-bot`
+# environment, which only deployments from main may use, so only main's copy of this file can
+# post it: every trigger here runs main's file (`workflow_run`, `status`, `schedule`; a manual
+# dispatch from another branch is refused by the environment). PR events arrive through
+# bot-relay-trigger.yml. The job checks out the default branch, so the script, policy/tiers.yml
+# and the lockfile are main's, never the PR's. No PR text reaches a shell.
 # Not `pull_request_target`: GitHub blocks it by default in public repositories (DRO-18).
-# Fork PRs get a read-only token and no secrets, so they are skipped and never get the status.
+# Fork PRs never get the status (workflow_run is skipped for them).
 name: merge-policy
 
 on:
-  pull_request:
-    branches: [main]
-    types: [opened, synchronize, reopened, edited, labeled, unlabeled, ready_for_review]
+  # A PR into main was opened, pushed, labelled or edited (bot-relay-trigger.yml).
+  workflow_run:
+    workflows: [bot-relay-trigger]
+    types: [completed]
   # A review status (ai-review, qa, security-review) landed on some commit.
   status:
   # Reviews (Code Owner approval) and Linear label changes send no event this workflow can
@@ -30,7 +34,7 @@ on:
 permissions: {}
 
 concurrency:
-  group: merge-policy-${{ github.event.pull_request.number || github.event.sha || inputs.pr || 'all' }}
+  group: merge-policy-${{ github.event.workflow_run.head_sha || github.event.sha || inputs.pr || 'all' }}
   cancel-in-progress: true
 
 env:
@@ -39,17 +43,18 @@ env:
 jobs:
   evaluate:
     name: evaluate
-    # Our own status must not trigger another round; fork PRs cannot post statuses.
+    # Our own status must not trigger another round; only PR events from this repository.
     if: >-
       (github.event_name != 'status' || github.event.context != 'merge-policy') &&
-      (github.event_name != 'pull_request' ||
-       github.event.pull_request.head.repo.full_name == github.repository)
+      (github.event_name != 'workflow_run' ||
+       (github.event.workflow_run.event == 'pull_request' &&
+        github.event.workflow_run.head_repository.full_name == github.repository))
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    # Holds AGENT_APP_PRIVATE_KEY; deployments from main only (DRO-90).
+    environment: agent-bot
     permissions:
       contents: read
-      pull-requests: read
-      statuses: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -59,19 +64,27 @@ jobs:
         with:
           version: ${{ env.UV_VERSION }}
       - run: make be-install
+      - name: Mint app token
+        id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ vars.AGENT_APP_ID }}
+          private-key: ${{ secrets.AGENT_APP_PRIVATE_KEY }}
+          permission-contents: read
+          permission-pull-requests: read
+          permission-statuses: write
       - name: Evaluate and post the merge-policy status
         env:
-          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ steps.app.outputs.token }}
           LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
           AGENTS_PAUSED: ${{ vars.AGENTS_PAUSED }}
           EVENT: ${{ github.event_name }}
-          PR: ${{ github.event.pull_request.number || inputs.pr }}
-          SHA: ${{ github.event.sha }}
+          PR: ${{ inputs.pr }}
+          SHA: ${{ github.event.sha || github.event.workflow_run.head_sha }}
           PYTHONPATH: scripts
         run: |
           case "$EVENT" in
-            pull_request) target=(--pr "$PR") ;;
-            status) target=(--sha "$SHA") ;;
+            status|workflow_run) target=(--sha "$SHA") ;;
             workflow_dispatch) if [[ -n "$PR" ]]; then target=(--pr "$PR"); else target=(--all-open); fi ;;
             *) target=(--all-open) ;;
           esac
