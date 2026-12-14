@@ -99,5 +99,6 @@ def use_fake_repositories(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(uploads, "UserRepository", FakeUserRepository)
     monkeypatch.setattr(uploads, "NodeRepository", FakeNodeRepository)
     monkeypatch.setattr(files, "NodeRepository", FakeNodeRepository)
+    monkeypatch.setattr(files, "UserRepository", FakeUserRepository)
     monkeypatch.setattr(upload_sweep, "UserRepository", FakeUserRepository)
     monkeypatch.setattr(upload_sweep, "NodeRepository", FakeNodeRepository)

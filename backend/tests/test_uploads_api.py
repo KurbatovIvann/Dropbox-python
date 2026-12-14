@@ -10,7 +10,7 @@ from pydantic import SecretStr
 
 from dbx.api import deps
 from dbx.core.config import Settings, get_settings
-from dbx.services.files import FileService, get_file_service
+from dbx.services.files import FileService, get_file_service, get_file_service_with_storage
 from dbx.services.uploads import MAX_FILE_BYTES, UploadService, get_upload_service
 from dbx.services.users import CurrentUser
 from tests.fake_repositories import NOW, FakeSession, use_fake_repositories
@@ -185,6 +185,7 @@ async def test_complete_with_a_malformed_id_is_422(client: AsyncClient) -> None:
         ("POST", "/api/v1/uploads"),
         ("POST", f"/api/v1/uploads/{uuid.uuid4()}/complete"),
         ("GET", "/api/v1/files"),
+        ("DELETE", f"/api/v1/files/{uuid.uuid4()}"),
     ],
 )
 async def test_new_routes_without_a_token_are_401(
@@ -237,3 +238,95 @@ def test_new_routes_are_in_the_openapi_schema(app: FastAPI) -> None:
     paths = app.openapi()["paths"]
 
     assert {"/api/v1/uploads", "/api/v1/uploads/{file_id}/complete", "/api/v1/files"} <= set(paths)
+
+
+# ---------------------------------------------------------------- delete (DRO-61)
+
+
+@pytest.fixture
+def deleting(
+    app: FastAPI, db: FakeSession, storage: FakeStorage, signed_in: dict[str, str]
+) -> dict[str, str]:
+    app.dependency_overrides[get_file_service_with_storage] = lambda: FileService(
+        db,  # type: ignore[arg-type]
+        storage,
+        clock=lambda: NOW,
+    )
+    return signed_in
+
+
+async def ready_file(client: AsyncClient, storage: FakeStorage, size: int = 3) -> str:
+    started = await client.post("/api/v1/uploads", json={"name": "a.txt", "size": size})
+    file_id: str = started.json()["file_id"]
+    storage.objects[f"users/alice/{file_id}"] = size
+    assert (await client.post(f"/api/v1/uploads/{file_id}/complete")).status_code == 200
+    return file_id
+
+
+@pytest.mark.usefixtures("deleting")
+async def test_delete_returns_204_and_the_file_leaves_the_list(
+    client: AsyncClient, db: FakeSession, storage: FakeStorage
+) -> None:
+    file_id = await ready_file(client, storage)
+
+    response = await client.delete(f"/api/v1/files/{file_id}")
+    listed = await client.get("/api/v1/files")
+    again = await client.delete(f"/api/v1/files/{file_id}")
+
+    assert (response.status_code, response.content) == (204, b"")
+    assert listed.json() == {"items": []}
+    assert db.users["alice"].used_bytes == 0
+    assert storage.objects == {}
+    assert again.status_code == 404
+    assert again.headers["content-type"] == "application/problem+json"
+    assert db.users["alice"].used_bytes == 0
+
+
+async def test_delete_of_another_users_file_is_404_like_an_unknown_id(
+    client: AsyncClient, db: FakeSession, storage: FakeStorage, deleting: dict[str, str]
+) -> None:
+    file_id = await ready_file(client, storage)
+
+    deleting["id"] = "bob"
+    theirs = await client.delete(f"/api/v1/files/{file_id}")
+    unknown = await client.delete(f"/api/v1/files/{uuid.uuid4()}")
+
+    assert theirs.status_code == unknown.status_code == 404
+    same = {"type", "title", "status", "detail"}
+    assert {k: theirs.json()[k] for k in same} == {k: unknown.json()[k] for k in same}
+    assert theirs.headers["content-type"] == "application/problem+json"
+    assert db.users["alice"].used_bytes == 3
+    assert storage.deleted == []
+
+
+@pytest.mark.usefixtures("deleting")
+async def test_delete_of_a_pending_upload_is_404(
+    client: AsyncClient, db: FakeSession, storage: FakeStorage
+) -> None:
+    started = await client.post("/api/v1/uploads", json={"name": "a.txt", "size": 3})
+
+    response = await client.delete(f"/api/v1/files/{started.json()['file_id']}")
+
+    assert response.status_code == 404
+    assert db.users["alice"].reserved_bytes == 3
+    assert storage.deleted == []
+
+
+@pytest.mark.usefixtures("deleting")
+async def test_delete_with_a_malformed_id_is_422(client: AsyncClient) -> None:
+    response = await client.delete("/api/v1/files/not-a-uuid")
+
+    assert response.status_code == 422
+
+
+async def test_delete_without_storage_configured_is_503(
+    app: FastAPI, client: AsyncClient, signed_in: dict[str, str]
+) -> None:
+    app.dependency_overrides[get_settings] = lambda: Settings(
+        _env_file=None, database_url=UNREACHABLE_DB
+    )
+
+    response = await client.delete(f"/api/v1/files/{uuid.uuid4()}")
+
+    assert response.status_code == 503
+    assert response.headers["content-type"] == "application/problem+json"
