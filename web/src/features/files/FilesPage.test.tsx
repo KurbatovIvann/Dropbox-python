@@ -1,0 +1,132 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { http, HttpResponse } from "msw/http";
+import { setupServer } from "msw/node";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+
+import type { FileItem } from "@/lib/api";
+import { setAuthAdapter } from "@/lib/auth";
+import { createMockAuthAdapter } from "@/lib/auth-mock";
+
+import { FilesPage } from "./FilesPage";
+import { addUploadedFile, filesQueryKey } from "./queries";
+
+const server = setupServer();
+beforeAll(() => {
+  server.listen({ onUnhandledFrame: "error" });
+});
+afterEach(() => {
+  server.resetHandlers();
+});
+afterAll(() => {
+  server.close();
+});
+
+const FILES: FileItem[] = [
+  {
+    id: "f2",
+    name: "report.pdf",
+    size: 2_457_600,
+    content_type: "application/pdf",
+    created_at: "2026-12-13T10:15:00Z",
+  },
+  {
+    id: "f1",
+    name: "notes.txt",
+    size: 1024,
+    content_type: "text/plain",
+    created_at: "2026-12-10T08:30:00Z",
+  },
+];
+
+function renderPage() {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <QueryClientProvider client={queryClient}>
+      <FilesPage actions={<button type="button">Upload</button>} />
+    </QueryClientProvider>,
+  );
+  return { queryClient, user: userEvent.setup() };
+}
+
+beforeEach(() => {
+  sessionStorage.setItem("dbx-auth-mock-session", "ann@example.com");
+  setAuthAdapter(createMockAuthAdapter(sessionStorage));
+});
+
+describe("FilesPage", () => {
+  it("shows a skeleton while loading, then the files in API order", async () => {
+    server.use(http.get("*/api/v1/files", () => HttpResponse.json({ items: FILES })));
+    renderPage();
+
+    expect(screen.getByTestId("files-skeleton")).toBeInTheDocument();
+    const rows = await screen.findAllByTestId("file-row");
+
+    expect(rows.map((row) => within(row).getAllByRole("cell")[0]?.textContent)).toEqual([
+      "report.pdf",
+      "notes.txt",
+    ]);
+    expect(rows[0]).toHaveTextContent("2.3 MB");
+    expect(rows[0]?.querySelector("time")).toHaveAttribute("datetime", "2026-12-13T10:15:00Z");
+    expect(screen.queryByTestId("files-skeleton")).not.toBeInTheDocument();
+  });
+
+  it("sends the bearer token", async () => {
+    let auth: string | null = null;
+    server.use(
+      http.get("*/api/v1/files", ({ request }) => {
+        auth = request.headers.get("Authorization");
+        return HttpResponse.json({ items: [] });
+      }),
+    );
+    renderPage();
+
+    await screen.findByText("No files yet");
+    expect(auth).toBe("Bearer mock.ann@example.com");
+  });
+
+  it("shows the empty state with the actions still there", async () => {
+    server.use(http.get("*/api/v1/files", () => HttpResponse.json({ items: [] })));
+    renderPage();
+
+    expect(await screen.findByText("No files yet")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Upload" })).toBeInTheDocument();
+  });
+
+  it("shows an error with Retry, and Retry loads the list", async () => {
+    let fail = true;
+    server.use(
+      http.get("*/api/v1/files", () =>
+        fail
+          ? HttpResponse.json(
+              { title: "Service Unavailable", status: 503, detail: "Database is down." },
+              { status: 503, headers: { "Content-Type": "application/problem+json" } },
+            )
+          : HttpResponse.json({ items: FILES }),
+      ),
+    );
+    const { user } = renderPage();
+
+    const alert = await screen.findByTestId("files-error");
+    expect(alert).toHaveTextContent("Could not load your files. Database is down.");
+
+    fail = false;
+    await user.click(within(alert).getByRole("button", { name: "Retry" }));
+
+    expect(await screen.findAllByTestId("file-row")).toHaveLength(2);
+    expect(screen.queryByTestId("files-error")).not.toBeInTheDocument();
+  });
+
+  it("puts an uploaded file on top at once", async () => {
+    server.use(http.get("*/api/v1/files", () => HttpResponse.json({ items: FILES })));
+    const { queryClient } = renderPage();
+    await screen.findAllByTestId("file-row");
+
+    const uploaded: FileItem = { ...FILES[1], id: "f3", name: "new.png" } as FileItem;
+    const pending = addUploadedFile(queryClient, uploaded);
+
+    expect(queryClient.getQueryData<FileItem[]>(filesQueryKey)?.[0]?.name).toBe("new.png");
+    await pending;
+  });
+});
