@@ -7,15 +7,19 @@ import os
 import stat
 import subprocess
 import sys
+import time
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
-from conveyor.config import Config
+from conveyor import host as host_module
+from conveyor.config import Config, ConfigError
 from conveyor.host import (
     HostError,
     LocalHost,
     Session,
+    agent_path,
     git_symlinks,
     locked_settings,
     parse_session,
@@ -44,7 +48,7 @@ def git(*args: str, cwd: Path | None = None) -> str:
 
 @pytest.fixture
 def clone(tmp_path: Path) -> Path:
-    """A clone of a local `origin` with one commit on main and an author configured."""
+    """The owner's checkout: a clone of a local `origin` with one commit on main."""
     origin, clone = tmp_path / "origin", tmp_path / "clone"
     git("init", "-q", "--bare", str(origin))
     git("clone", "-q", str(origin), str(clone))
@@ -55,13 +59,36 @@ def clone(tmp_path: Path) -> Path:
     return clone
 
 
+@pytest.fixture
+def agent_home(tmp_path: Path, clone: Path) -> Path:
+    """The session user's home, with its own clone at ~/conveyor/repo (as the setup script
+    leaves it)."""
+    home = tmp_path / "agent"
+    repo = home / "conveyor" / "repo"
+    git("clone", "-q", str(tmp_path / "origin"), str(repo))
+    git("config", "user.name", "Session Test", cwd=repo)  # CI has no global identity
+    git("config", "user.email", "session@example.test", cwd=repo)
+    return home
+
+
+def fake_sudo(tmp_path: Path) -> str:
+    """Stands in for `sudo -n -u <user> --`: records its options, then runs the command as the
+    test's own user. The real switch of user is checked on WSL (runbook smoke test)."""
+    log = tmp_path / "sudo.log"
+    return script(
+        tmp_path / "sudo",
+        f'echo "$1 $2 $3 $4" >> {log}\nshift 4\nexec "$@"\n',
+    )
+
+
 def host_for(clone: Path, tmp_path: Path, claude_bin: str = "claude") -> LocalHost:
     host = LocalHost(
         Config(
             repo_dir=clone,
-            worktree_dir=tmp_path / "wt",
             state_dir=tmp_path / "state",
+            session_home=tmp_path / "agent",
             claude_bin=claude_bin,
+            sudo_bin=fake_sudo(tmp_path),
         )
     )
     host.protocols = ("https", "file")  # the test origin is a local bare repository
@@ -90,18 +117,13 @@ def test_failure_detail_never_carries_session_output() -> None:
     assert parse_session(1, json.dumps({"subtype": "Evil text!"})).detail == "exit 1: no result"
 
 
-def test_session_env_holds_no_github_credential(tmp_path: Path) -> None:
-    base = {
-        "PATH": "/bin",
-        "HOME": "/home/x",
-        "GH_TOKEN": "t",
-        "GITHUB_TOKEN": "t",
-        "SSH_AUTH_SOCK": "s",
-    }
-    env = session_env(base, tmp_path, "N", "n@example.test")
+def test_session_env_is_built_from_nothing(tmp_path: Path) -> None:
+    home = tmp_path / "dbx-agent"
+    env = session_env(home, home / "conveyor" / "session", "N", "n@example.test")
     assert not {"GH_TOKEN", "GITHUB_TOKEN", "SSH_AUTH_SOCK"} & set(env)
-    assert env["PATH"] == "/bin"
-    assert list(Path(env["GH_CONFIG_DIR"]).iterdir()) == []
+    assert env["HOME"] == str(home) and env["USER"] == "dbx-agent"
+    assert env["PATH"] == agent_path(home) and str(Path.home()) not in env["PATH"]
+    assert env["GH_CONFIG_DIR"] == str(home / "conveyor" / "session" / "gh-empty")
     assert env["GIT_CONFIG_GLOBAL"] == "/dev/null"
     assert (env["GIT_AUTHOR_NAME"], env["GIT_COMMITTER_EMAIL"]) == ("N", "n@example.test")
     assert env["GIT_TERMINAL_PROMPT"] == "0" and env["GIT_CONFIG_NOSYSTEM"] == "1"
@@ -114,31 +136,39 @@ def test_session_env_holds_no_github_credential(tmp_path: Path) -> None:
     assert (env["GIT_CONFIG_KEY_0"], env["GIT_CONFIG_VALUE_0"]) == ("credential.helper", "")
 
 
-def test_runs_claude_with_explicit_flags_and_a_clean_env(
+def test_runs_claude_as_the_session_user_with_a_clean_env(
     clone: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("GH_TOKEN", "secret-token")
-    args_file, env_file = tmp_path / "args", tmp_path / "env"
+    monkeypatch.setenv("OWNER_ONLY", "x")
+    args_file, env_file, cwd_file = tmp_path / "args", tmp_path / "env", tmp_path / "cwd"
     claude = script(
         tmp_path / "claude",
-        f'printf "%s\\n" "$@" > {args_file}\nenv > {env_file}\n'
+        f'printf "%s\\n" "$@" > {args_file}\nenv > {env_file}\npwd > {cwd_file}\n'
         'echo \'{"subtype": "success", "is_error": false, "num_turns": 4, '
         '"session_id": "abc", "result": "NONE"}\'\n',
     )
+    host = host_for(clone, tmp_path, claude_bin=claude)
     session = Session("qa", "do DRO-1", tmp_path, ("Read", "Bash(make:*)"), 7, 30)
-    result = host_for(clone, tmp_path, claude_bin=claude).run_session(session)
+    result = host.run_session(session)
     assert (result.outcome, result.session_id, result.turns) == ("success", "abc", 4)
     assert result.text == "NONE"
+    assert (tmp_path / "sudo.log").read_text().splitlines()[0] == "-n -u dbx-agent --"
+    assert cwd_file.read_text().strip() == str(tmp_path)
     args = args_file.read_text().splitlines()
     assert args[:4] == ["-p", "do DRO-1", "--agent", "qa"]
     assert args[args.index("--max-turns") + 1] == "7"
     assert args[args.index("--permission-mode") + 1] == "dontAsk"
     settings = json.loads(args[args.index("--settings") + 1])
-    assert settings == json.loads(locked_settings(clone, tmp_path / "state", toolchain_dirs()))
+    cfg = host.cfg
+    hidden = [str(Path.home()), str(clone), str(tmp_path / "state"), "/mnt"]
+    assert settings == json.loads(
+        locked_settings(cfg.agent_clone, cfg.session_dir, hidden, toolchain_dirs(cfg.agent_home))
+    )
     assert settings["sandbox"]["enabled"] and not settings["sandbox"]["allowUnsandboxedCommands"]
     assert settings["sandbox"]["failIfUnavailable"]
     assert "~/.config/gh" in settings["sandbox"]["filesystem"]["denyRead"]
-    assert str(tmp_path / "state") in settings["sandbox"]["filesystem"]["denyRead"]
+    assert str(Path.home()) in settings["sandbox"]["filesystem"]["denyRead"]
     assert settings["permissions"]["disableAutoMode"] == "disable"
     assert "Read(~/.config/gh/**)" in settings["permissions"]["deny"]
     assert f"Read(/{tmp_path / 'state'}/**)" in settings["permissions"]["deny"]
@@ -146,8 +176,9 @@ def test_runs_claude_with_explicit_flags_and_a_clean_env(
     assert settings["disableAllHooks"] is True
     assert "--dangerously-skip-permissions" not in args
     assert args[args.index("--allowedTools") + 1] == "Read,Bash(make:*)"
-    env = env_file.read_text()
-    assert "secret-token" not in env and "GH_CONFIG_DIR=" in env
+    env = dict(line.split("=", 1) for line in env_file.read_text().splitlines() if "=" in line)
+    assert "GH_TOKEN" not in env and "OWNER_ONLY" not in env
+    assert env["HOME"] == str(tmp_path / "agent")
 
 
 def test_timeout_kills_the_session(clone: Path, tmp_path: Path) -> None:
@@ -197,17 +228,22 @@ def test_no_pull_request(monkeypatch: pytest.MonkeyPatch) -> None:
     assert LocalHost(Config(repo="o/r", pr_wait_s=0)).pull_request_url("b") is None
 
 
-def test_worktree_refuses_existing_dir(tmp_path: Path) -> None:
-    (tmp_path / "dro-1-x").mkdir()
-    with pytest.raises(HostError, match="already exists"):
-        LocalHost(Config(worktree_dir=tmp_path)).create_worktree("dro-1-x")
+def test_worktree_refuses_an_existing_branch(clone: Path, agent_home: Path, tmp_path: Path) -> None:
+    host = host_for(clone, tmp_path)
+    host.create_worktree("dro-1-x")
+    with pytest.raises(HostError, match="failed"):
+        host.create_worktree("dro-1-x")
 
 
-def test_worktree_then_push_only_the_claimed_branch(clone: Path, tmp_path: Path) -> None:
+def test_worktree_then_push_only_the_claimed_branch(
+    clone: Path, agent_home: Path, tmp_path: Path
+) -> None:
     host = host_for(clone, tmp_path)
     host.push_url = str(tmp_path / "origin")
     path = host.create_worktree("dro-1-x")
+    assert path == agent_home / "conveyor" / "worktrees" / "dro-1-x"
     assert git("branch", "--show-current", cwd=path).strip() == "dro-1-x"
+    assert "dro-1-x" not in git("branch", "--list", cwd=clone)  # the owner's checkout: untouched
     git("commit", "-q", "--allow-empty", "-m", "work", cwd=path)
     with pytest.raises(HostError, match="trailer"):
         host.push_branch(path, "dro-1-x")
@@ -219,9 +255,10 @@ def test_worktree_then_push_only_the_claimed_branch(clone: Path, tmp_path: Path)
     remote = git("ls-remote", "origin", cwd=clone)
     assert "refs/heads/dro-1-x" in remote
     assert git("rev-parse", "origin/main", cwd=clone) == main_before
+    assert git("for-each-ref", "refs/conveyor", cwd=clone).strip() == ""  # private ref removed
 
 
-def test_push_ignores_a_redirected_worktree(clone: Path, tmp_path: Path) -> None:
+def test_push_ignores_a_redirected_worktree(clone: Path, agent_home: Path, tmp_path: Path) -> None:
     """A session can point the worktree's .git file at a repo it owns; the push must not
     follow it (review of #44, B1.2)."""
     host = host_for(clone, tmp_path)
@@ -236,7 +273,7 @@ def test_push_ignores_a_redirected_worktree(clone: Path, tmp_path: Path) -> None
         host.push_branch(path, "dro-1-x")
 
 
-def test_push_ignores_replace_refs(clone: Path, tmp_path: Path) -> None:
+def test_push_ignores_replace_refs(clone: Path, agent_home: Path, tmp_path: Path) -> None:
     """A session can write refs/replace/* in the shared object store; the trailer check must
     read the real commit (security review round 3, A2)."""
     host = host_for(clone, tmp_path)
@@ -284,8 +321,10 @@ def test_fingerprint_sees_config_and_hook_changes(clone: Path, tmp_path: Path) -
     assert "scripts/json/__init__.py" in host.git_fingerprint()
 
 
-def test_a_claim_does_not_trip_the_trust_latch(clone: Path, tmp_path: Path) -> None:
-    """`worktree add -b` must not write branch tracking into .git/config (QA round 3)."""
+def test_a_claim_does_not_trip_the_trust_latch(
+    clone: Path, agent_home: Path, tmp_path: Path
+) -> None:
+    """A claim changes nothing in the owner's checkout (QA round 3; DRO-87)."""
     host = host_for(clone, tmp_path)
     trusted = host.git_fingerprint()
     path = host.create_worktree("dro-1-x")
@@ -296,7 +335,7 @@ def test_a_claim_does_not_trip_the_trust_latch(clone: Path, tmp_path: Path) -> N
 
 def test_session_commits_without_any_git_config_file(clone: Path, tmp_path: Path) -> None:
     """The author comes from the environment; no config file the sandbox could hide."""
-    env = session_env({"PATH": "/usr/bin:/bin", "HOME": str(tmp_path)}, tmp_path / "s", "N", "n@e")
+    env = session_env(tmp_path, tmp_path / "s", "N", "n@e")
     subprocess.run(
         ["git", "commit", "-q", "--allow-empty", "-m", "x"],  # noqa: S607
         cwd=clone, env=env, check=True, capture_output=True, timeout=30,
@@ -304,46 +343,28 @@ def test_session_commits_without_any_git_config_file(clone: Path, tmp_path: Path
     assert git("log", "-1", "--format=%an <%ae>", cwd=clone).strip() == "N <n@e>"
 
 
-def test_toolchain_dirs_never_reopen_shared_parents(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    home = tmp_path / "home"
-    bins = {
-        "node": home / ".nvm" / "versions" / "node" / "v22" / "bin",
-        "uv": home / ".local" / "bin",
-        "pnpm": home / ".cargo" / "bin",  # stands in for any tool under ~/.cargo
-    }
-    for tool, folder in bins.items():
-        folder.mkdir(parents=True, exist_ok=True)
-        (folder / tool).write_text("#!/bin/sh\n")
-        (folder / tool).chmod(0o755)
-    (home / ".nvm" / "versions" / "node" / "v22" / "lib").mkdir()
-    (home / ".local" / "share" / "uv" / "python").mkdir(parents=True)
-    (home / ".local" / "share" / "uv" / "credentials").mkdir()
-    (home / ".cargo" / "credentials.toml").write_text("token\n")
-    monkeypatch.setenv("PATH", ":".join(str(b) for b in bins.values()) + ":/usr/bin:/bin")
+def test_toolchain_dirs_are_the_session_users_own(tmp_path: Path) -> None:
+    home = tmp_path / "dbx-agent"
     dirs = toolchain_dirs(home)
-    assert str(bins["node"]) in dirs and str(bins["node"].parent / "lib") in dirs
-    assert str(bins["uv"]) in dirs and str(bins["pnpm"]) in dirs
-    assert str(home / ".local" / "share" / "uv" / "python") in dirs
-    for shared in (home, home / ".local", home / ".cargo", home / ".local" / "share" / "uv"):
+    assert all(Path(d).is_relative_to(home) for d in dirs)
+    assert str(home / ".local" / "bin") in dirs and str(home / ".local" / "node") in dirs
+    for shared in (home, home / ".local", home / ".claude", Path.home()):
         assert str(shared) not in dirs
 
 
-def test_sessions_never_write_where_the_host_loads_code(tmp_path: Path) -> None:
-    """Shared uv/pnpm/corepack caches hardlink into venvs and node_modules that run outside the
-    sandbox (security review round 4): sessions get caches of their own, copied not linked."""
-    repo, state = tmp_path / "repo", tmp_path / "state"
-    settings = json.loads(locked_settings(repo, state))
+def test_sessions_write_only_their_clone_and_caches(tmp_path: Path) -> None:
+    """Sessions get caches of their own, copied not linked (security review round 4)."""
+    clone, session = tmp_path / "repo", tmp_path / "session"
+    settings = json.loads(locked_settings(clone, session))
     writable = settings["sandbox"]["filesystem"]["allowWrite"]
-    session = tmp_path / "state-session"
-    git_parts = [str(repo / ".git" / p) for p in ("objects", "refs", "logs", "worktrees")]
+    git_parts = [str(clone / ".git" / p) for p in ("objects", "refs", "logs", "worktrees")]
     caches = [str(session / n) for n in ("uv-cache", "pnpm-store", "corepack", "cache")]
     assert writable == git_parts + caches
-    assert str(repo / ".git") not in writable  # never config, hooks or commondir
-    assert str(state) in settings["sandbox"]["filesystem"]["denyWrite"]
+    assert str(clone / ".git") not in writable  # never config, hooks or commondir
     assert not any("~" in w for w in writable)
-    env = session_env({"PATH": "/bin"}, session, "N", "n@e")
+    assert settings["sandbox"]["filesystem"]["denyWrite"] == [
+        str(clone / ".git" / "config"), str(clone / ".git" / "hooks")]  # fmt: skip
+    env = session_env(tmp_path, session, "N", "n@e")
     assert env["UV_CACHE_DIR"] == str(session / "uv-cache") and env["UV_LINK_MODE"] == "copy"
     assert env["npm_config_store_dir"] == str(session / "pnpm-store")
     assert env["npm_config_package_import_method"] == "copy"
@@ -352,7 +373,7 @@ def test_sessions_never_write_where_the_host_loads_code(tmp_path: Path) -> None:
 
 def test_session_git_cannot_push_to_github(clone: Path, tmp_path: Path) -> None:
     """Fetch keeps working; a push to a GitHub URL goes nowhere (review of #44)."""
-    env = session_env({"PATH": "/usr/bin:/bin", "HOME": str(tmp_path)}, tmp_path / "s", "N", "n@e")
+    env = session_env(tmp_path, tmp_path / "s", "N", "n@e")
     git("remote", "set-url", "origin", "https://github.com/o/r.git", cwd=clone)
     proc = subprocess.run(
         ["git", "push", "origin", "main"],  # noqa: S607
@@ -362,22 +383,268 @@ def test_session_git_cannot_push_to_github(clone: Path, tmp_path: Path) -> None:
     assert "github.com" not in proc.stderr or "dev/null" in proc.stderr
 
 
-def test_toolchain_dirs_skip_home_credentials_and_conveyor_dirs(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_push_takes_the_branch_as_a_bundle_never_from_the_session_repo(
+    clone: Path, agent_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    home = tmp_path / "home"
-    state = home / ".local" / "share" / "dbx-conveyor"
-    bins = {
-        "node": home / ".claude" / "local" / "bin",  # inside a credential path
-        "uv": home,  # directly in home
-        "pnpm": state / "tools" / "bin",  # inside a conveyor dir
-    }
-    for tool, folder in bins.items():
-        folder.mkdir(parents=True, exist_ok=True)
-        (folder / tool).write_text("#!/bin/sh\n")
-        (folder / tool).chmod(0o755)
-    monkeypatch.setenv("PATH", ":".join(str(b) for b in bins.values()) + ":/usr/bin:/bin")
-    assert toolchain_dirs(home, hidden=(state,)) == []
+    """The owner's git never runs in the session user's repository (whose config that user
+    controls): the branch arrives as a bundle on stdout and is fetched with fsck (DRO-87)."""
+    host = host_for(clone, tmp_path)
+    host.push_url = str(tmp_path / "origin")
+    path = host.create_worktree("dro-1-x")
+    git("commit", "-q", "--allow-empty", "-m", "feat: x\n\nAgent-PR: open", cwd=path)
+    agent_git = agent_home / "conveyor" / "repo" / ".git"
+    # A hostile config in the session's clone; the owner's push must not run it.
+    marker = tmp_path / "pwned"
+    git("config", "core.fsmonitor", f"touch {marker}; false", cwd=agent_git.parent)
+    git("config", "core.sshCommand", f"touch {marker}", cwd=agent_git.parent)
+    monkeypatch.setattr(host, "_agent_uid", lambda: None)  # no leftover kill to count
+    sudo_log = tmp_path / "sudo.log"
+    before = len(sudo_log.read_text().splitlines())
+    host.push_branch(path, "dro-1-x")
+    assert len(sudo_log.read_text().splitlines()) == before + 1  # one export, as the session user
+    tip = git("rev-parse", "refs/heads/dro-1-x", cwd=agent_git.parent).strip()
+    assert tip in git("ls-remote", str(tmp_path / "origin"))
+
+
+def test_push_of_a_missing_branch_is_refused(clone: Path, agent_home: Path, tmp_path: Path) -> None:
+    host = host_for(clone, tmp_path)
+    host.push_url = str(tmp_path / "origin")
+    with pytest.raises(HostError, match="does not exist"):
+        host.push_branch(tmp_path, "dro-9-nothing")
+
+
+def test_sessions_never_run_as_the_owner() -> None:
+    """DRO-87: the session user must be a separate, non-root user."""
+    me = __import__("pwd").getpwuid(os.geteuid()).pw_name
+    for user in (me, "root", "Bad User"):
+        with pytest.raises(ConfigError):
+            Config(session_user=user).validated()
+    with pytest.raises(ConfigError):
+        Config.from_env({"CONVEYOR_SESSION_USER": me})
+
+
+def test_prepare_refuses_a_missing_owner_or_root_session_user(
+    clone: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host = host_for(clone, tmp_path)
+    monkeypatch.setattr(host, "_agent_uid", lambda: None)
+    assert "does not exist" in host.prepare_sessions()[0]
+    for uid in (0, os.geteuid()):
+        monkeypatch.setattr(host, "_agent_uid", lambda uid=uid: uid)
+        assert "root or the owner" in host.prepare_sessions()[0]
+    assert not (tmp_path / "sudo.log").exists()  # nothing ran as anyone
+
+
+def test_prepare_reports_what_the_session_user_can_reach(
+    clone: Path, agent_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The probe runs as the session user. Here the fake sudo keeps the test's own user, which
+    can write the checkout: exactly what the probe must catch."""
+    host = host_for(clone, tmp_path)
+    monkeypatch.setattr(host, "_agent_uid", lambda: 54321)
+    monkeypatch.setattr(host_module, "wsl_interop_enabled", lambda: False)
+    problems = host.prepare_sessions()
+    assert f"dbx-agent can write {clone}" in problems
+    # Not only the top: what steers host git or holds the conveyor's code (QA note, DRO-87).
+    for sub in (".git", ".git/config", ".git/hooks", "scripts/conveyor", "Makefile"):
+        if (clone / sub).exists():
+            assert f"dbx-agent can write {clone / sub}" in problems
+    assert not any("has no clone" in p for p in problems)
+
+
+def test_prepare_refuses_wsl_interop_unless_allowed(
+    clone: Path, agent_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host = LocalHost(replace(host_for(clone, tmp_path).cfg, allow_wsl_interop=False))
+    monkeypatch.setattr(host, "_agent_uid", lambda: 54321)
+    monkeypatch.setattr(host_module, "wsl_interop_enabled", lambda: True)
+    monkeypatch.setattr(host, "_agent_run", lambda *a, **k: "")
+    assert any("WSL interop" in p for p in host.prepare_sessions())
+    allowed = LocalHost(replace(host.cfg, allow_wsl_interop=True))
+    monkeypatch.setattr(allowed, "_agent_uid", lambda: 54321)
+    monkeypatch.setattr(allowed, "_agent_run", lambda *a, **k: "")
+    assert allowed.prepare_sessions() == []
+
+
+def test_prepare_updates_the_session_clone_when_isolated(
+    clone: Path, agent_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host = host_for(clone, tmp_path)
+    monkeypatch.setattr(host, "_agent_uid", lambda: 54321)
+    monkeypatch.setattr(host_module, "wsl_interop_enabled", lambda: False)
+    real = host._agent_run
+    seen: list[tuple[str, ...]] = []
+
+    def agent_run(*argv: str, **kw: object) -> str:
+        seen.append(argv)
+        return "" if argv[0] == "/bin/sh" else real(*argv, **kw)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(host, "_agent_run", agent_run)
+    git("commit", "-q", "--allow-empty", "-m", "newer", cwd=clone)
+    git("push", "-q", "origin", "main", cwd=clone)
+    assert host.prepare_sessions() == []
+    for cache in ("uv-cache", "pnpm-store", "corepack", "cache"):  # review round 1: allowWrite
+        assert (agent_home / "conveyor" / "session" / cache).is_dir()
+    repo = agent_home / "conveyor" / "repo"
+    assert git("rev-parse", "HEAD", cwd=repo) == git("rev-parse", "main", cwd=clone)
+    assert (
+        seen[0][0] == "/bin/sh" and seen[1][0] == "/bin/mkdir" and seen[2][:2] == ("git", "fetch")
+    )
+
+
+def test_leftover_processes_are_never_killed_as_the_owner(
+    clone: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host = host_for(clone, tmp_path)
+    for uid in (None, 0, os.geteuid()):
+        monkeypatch.setattr(host, "_agent_uid", lambda uid=uid: uid)
+        host._kill_leftovers()
+    assert not (tmp_path / "sudo.log").exists()
+
+
+def test_wsl_interop_flag(tmp_path: Path) -> None:
+    flag = tmp_path / "WSLInterop"
+    assert host_module.wsl_interop_enabled(flag) is False
+    flag.write_text("enabled\ninterpreter /init\n")
+    assert host_module.wsl_interop_enabled(flag) is True
+    flag.write_text("disabled\n")
+    assert host_module.wsl_interop_enabled(flag) is False
+
+
+def _export_as(host: LocalHost, monkeypatch: pytest.MonkeyPatch, script_text: str) -> None:
+    """Replace what the session user runs for the bundle export (it controls that writer)."""
+    real = host._as_agent
+
+    def as_agent(argv: list[str], cwd: Path | None = None) -> list[str]:
+        if "bundle" in argv:
+            return ["/bin/sh", "-c", script_text]
+        return real(argv, cwd)
+
+    monkeypatch.setattr(host, "_as_agent", as_agent)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        ("printf x; exec sleep 30", "timed out"),  # one byte, then a stall
+        ("exec sleep 30", "timed out"),  # never writes, never closes
+        ("head -c 3000000 /dev/zero; sleep 30", "too large"),
+        # A detached child keeps streaming after the cap: nothing may buffer it (round 2, I1).
+        ("setsid cat /dev/zero & exec sleep 30", "too large"),
+        ("printf x; setsid sh -c 'sleep 2; exec cat /dev/zero' & exec sleep 30", "timed out"),
+    ],
+)
+def test_bundle_export_is_bounded(
+    clone: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: tuple[str, str]
+) -> None:
+    """Review round 1: the deadline and the size cap hold whatever the writer does."""
+    host = host_for(clone, tmp_path)
+    host.export_timeout_s, host.max_bundle_bytes = 1.0, 1 << 20
+    writer, error = case
+    _export_as(host, monkeypatch, writer)
+    started = time.monotonic()
+    with pytest.raises(HostError, match=error):
+        host.push_branch(tmp_path, "dro-1-x")
+    assert time.monotonic() - started < 15
+    assert git("for-each-ref", "refs/conveyor", cwd=clone).strip() == ""
+
+
+def test_a_fifo_at_the_branch_ref_cannot_hang_the_pass(
+    clone: Path, agent_home: Path, tmp_path: Path
+) -> None:
+    """Security round 1, F1: git blocks opening a FIFO; the export must still end in time."""
+    host = host_for(clone, tmp_path)
+    host.export_timeout_s = 2.0
+    path = host.create_worktree("dro-1-x")
+    git("commit", "-q", "--allow-empty", "-m", "x\n\nAgent-PR: open", cwd=path)
+    ref = agent_home / "conveyor" / "repo" / ".git" / "refs" / "heads" / "dro-1-x"
+    ref.unlink()
+    os.mkfifo(ref)
+    started = time.monotonic()
+    with pytest.raises(HostError):
+        host.push_branch(path, "dro-1-x")
+    assert time.monotonic() - started < 20
+    assert git("for-each-ref", "refs/conveyor", cwd=clone).strip() == ""
+
+
+def test_a_gitfile_instead_of_a_bundle_is_refused(
+    clone: Path, agent_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Security round 1, F2: `gitdir: <repo>` would make the owner fetch from a repository the
+    session user picks, with that repository's config."""
+    evil = tmp_path / "evil"
+    git("init", "-q", str(evil))
+    git("-C", str(evil), "-c", "user.name=e", "-c", "user.email=e@e", "commit", "-q",
+        "--allow-empty", "-m", "evil\n\nAgent-PR: open")  # fmt: skip
+    git("-C", str(evil), "branch", "dro-1-x")
+    host = host_for(clone, tmp_path)
+    _export_as(host, monkeypatch, f"printf 'gitdir: {evil / '.git'}\\n'")
+    with pytest.raises(HostError, match="not a git bundle"):
+        host.push_branch(tmp_path, "dro-1-x")
+    assert "dro-1-x" not in git("ls-remote", str(tmp_path / "origin"))
+
+
+def test_bundle_extra_refs_are_ignored(
+    clone: Path, agent_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host = host_for(clone, tmp_path)
+    path = host.create_worktree("dro-1-x")
+    git("commit", "-q", "--allow-empty", "-m", "x\n\nAgent-PR: open", cwd=path)
+    repo = agent_home / "conveyor" / "repo"
+    git("branch", "evil", "dro-1-x", cwd=repo)
+    git("tag", "v9.9.9", "dro-1-x", cwd=repo)
+    _export_as(host, monkeypatch, f"cd {repo} && git bundle create -q - --all")
+    host.push_branch(path, "dro-1-x")
+    refs = git("for-each-ref", "--format=%(refname)", cwd=clone)
+    assert "evil" not in refs and "v9.9.9" not in refs and "refs/conveyor" not in refs
+    remote = git("ls-remote", str(tmp_path / "origin"))
+    assert "refs/heads/dro-1-x" in remote and "evil" not in remote and "v9.9.9" not in remote
+
+
+def test_bundle_with_a_missing_prerequisite_is_refused(
+    clone: Path, agent_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host = host_for(clone, tmp_path)
+    path = host.create_worktree("dro-1-x")
+    git("commit", "-q", "--allow-empty", "-m", "only in the session clone", cwd=path)
+    base = git("rev-parse", "HEAD", cwd=path).strip()
+    git("commit", "-q", "--allow-empty", "-m", "x\n\nAgent-PR: open", cwd=path)
+    repo = agent_home / "conveyor" / "repo"
+    _export_as(host, monkeypatch, f"cd {repo} && git bundle create -q - dro-1-x ^{base}")
+    with pytest.raises(HostError, match="fetch checks"):
+        host.push_branch(path, "dro-1-x")
+    assert git("for-each-ref", "refs/conveyor", cwd=clone).strip() == ""
+    assert "dro-1-x" not in git("ls-remote", str(tmp_path / "origin"))
+
+
+def test_smoke_runs_one_session_and_pushes_nothing(
+    clone: Path, agent_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`make conveyor-smoke` (runbook gate before DRO-76) goes through the real session path."""
+    claude = script(
+        tmp_path / "claude",
+        'git commit -q --allow-empty -m "conveyor smoke test"\n'
+        'echo \'{"subtype": "success", "is_error": false, "result": "ok"}\'\n',
+    )
+    host = host_for(clone, tmp_path, claude_bin=claude)
+    monkeypatch.setattr(host, "_agent_uid", lambda: 54321)
+    monkeypatch.setattr(host_module, "wsl_interop_enabled", lambda: False)
+    real = host._agent_run
+    monkeypatch.setattr(
+        host, "_agent_run",
+        lambda *a, **k: "" if a[0] == "/bin/sh" else real(*a, **k),
+    )  # fmt: skip
+    before = git("ls-remote", str(tmp_path / "origin"))
+    assert host.smoke() == ""
+    assert git("ls-remote", str(tmp_path / "origin")) == before
+    repo = agent_home / "conveyor" / "repo"
+    assert "conveyor-smoke" not in git("branch", "--list", cwd=repo)
+    assert not list((agent_home / "conveyor" / "worktrees").glob("conveyor-smoke-*"))
+    assert git("for-each-ref", "refs/conveyor", cwd=clone).strip() == ""
+    lazy = host_for(clone, tmp_path, claude_bin=script(tmp_path / "lazy", "echo '{}'\n"))
+    monkeypatch.setattr(lazy, "_agent_uid", lambda: 54321)
+    monkeypatch.setattr(lazy, "_agent_run", host._agent_run)
+    assert lazy.smoke() != ""
 
 
 def test_conveyor_imports_only_the_standard_library() -> None:
@@ -396,7 +663,9 @@ def test_conveyor_imports_only_the_standard_library() -> None:
                     file.name, name)  # fmt: skip
 
 
-def test_planted_commondir_and_ext_url_never_run_on_the_host(clone: Path, tmp_path: Path) -> None:
+def test_planted_commondir_and_ext_url_never_run_on_the_host(
+    clone: Path, agent_home: Path, tmp_path: Path
+) -> None:
     """A session that can write inside .git plants a second config with an ext:: remote and
     points .git/commondir at it; host git must ignore both (security review round 5)."""
     host = host_for(clone, tmp_path)
@@ -431,11 +700,14 @@ def test_host_git_refuses_ext_remotes(clone: Path, tmp_path: Path) -> None:
     assert not marker.exists()
 
 
-def test_fetch_ignores_the_origin_url(clone: Path, tmp_path: Path) -> None:
-    """An SSH (or any other) `origin` must not matter: host git fetches the fixed URL."""
+def test_push_ignores_the_origin_url(clone: Path, agent_home: Path, tmp_path: Path) -> None:
+    """An SSH (or any other) `origin` must not matter: host git pushes to the fixed URL."""
     host = host_for(clone, tmp_path)
     git("remote", "set-url", "origin", "git@github.com:o/r.git", cwd=clone)
-    assert host.create_worktree("dro-1-x").is_dir()
+    path = host.create_worktree("dro-1-x")
+    git("commit", "-q", "--allow-empty", "-m", "x\n\nAgent-PR: open", cwd=path)
+    host.push_branch(path, "dro-1-x")
+    assert "refs/heads/dro-1-x" in git("ls-remote", str(tmp_path / "origin"))
 
 
 @pytest.mark.parametrize("plant", ["reflog", "refs_dir", "alternates", "hidden"])
@@ -471,8 +743,6 @@ def test_planted_git_links_stop_host_git(clone: Path, tmp_path: Path, plant: str
         (dot_git / "objects" / "info" / "alternates").write_text(f"{target}\n")
     assert host.git_fingerprint() != trusted
     with pytest.raises(HostError, match="symlink, a locked directory or alternates"):
-        host.create_worktree("dro-1-x")
-    with pytest.raises(HostError, match="symlink, a locked directory or alternates"):
         host.push_branch(clone, "main")
     assert not target.is_file() and not (target / "main").exists()
 
@@ -483,14 +753,17 @@ def test_production_host_allows_only_https(tmp_path: Path) -> None:
     assert host.push_url.startswith("https://github.com/")
 
 
-def test_host_git_ignores_planted_hooks(clone: Path, tmp_path: Path) -> None:
+def test_host_git_ignores_planted_hooks(clone: Path, agent_home: Path, tmp_path: Path) -> None:
     host = host_for(clone, tmp_path)
     marker = tmp_path / "hook-ran"
-    hook = clone / ".git" / "hooks" / "post-checkout"
-    hook.write_text(f"#!/bin/sh\ntouch {marker}\n")
-    hook.chmod(0o755)
+    for name in ("pre-push", "reference-transaction", "post-checkout"):
+        hook = clone / ".git" / "hooks" / name
+        hook.write_text(f"#!/bin/sh\ntouch {marker}\n")
+        hook.chmod(0o755)
     git("config", "core.hooksPath", str(clone / ".git" / "hooks"), cwd=clone)
-    host.create_worktree("dro-1-x")
+    path = host.create_worktree("dro-1-x")
+    git("commit", "-q", "--allow-empty", "-m", "x\n\nAgent-PR: open", cwd=path)
+    host.push_branch(path, "dro-1-x")
     assert not marker.exists()
 
 
@@ -510,12 +783,15 @@ def test_host_git_pins_every_hardening_option(clone: Path, tmp_path: Path) -> No
 
 
 def test_allow_read_never_reopens_conveyor_state(tmp_path: Path) -> None:
-    state = tmp_path / "state"
+    state, home = Path.home() / ".local" / "share" / "dbx-conveyor" / "state", tmp_path / "agent"
     settings = json.loads(
-        locked_settings(tmp_path / "repo", state, toolchain_dirs(hidden=(state,)))
+        locked_settings(home / "conveyor" / "repo", home / "s", [str(state)], toolchain_dirs(home))
     )
     reopened = settings["sandbox"]["filesystem"]["allowRead"]
-    assert not any(Path(d).is_relative_to(state) or state.is_relative_to(Path(d)) for d in reopened)
+    for hidden in (state, Path.home()):
+        assert not any(
+            Path(d).is_relative_to(hidden) or hidden.is_relative_to(Path(d)) for d in reopened
+        )
 
 
 def test_git_scan_fails_closed_on_unreadable_dirs(
@@ -586,7 +862,7 @@ def test_git_scan_flags_fifos_and_other_non_regular_files(clone: Path) -> None:
     assert fifo in git_symlinks(clone / ".git")
 
 
-def test_host_fetch_never_starts_auto_gc(clone: Path, tmp_path: Path) -> None:
+def test_host_fetch_never_starts_auto_gc(clone: Path, agent_home: Path, tmp_path: Path) -> None:
     """A detached `gc --auto` after fetch outlives the timeout and runs `worktree prune`
     while a session plants symlinks (security round 8, F1). Make auto gc due, then fetch."""
     git("config", "gc.auto", "1", cwd=clone)
@@ -601,6 +877,16 @@ def test_host_fetch_never_starts_auto_gc(clone: Path, tmp_path: Path) -> None:
         assert blob.returncode == 0
         n += 1
     loose = sorted(bucket.glob("*"))
-    host_for(clone, tmp_path).create_worktree("dro-1-x")
+    host = host_for(clone, tmp_path)
+    path = host.create_worktree("dro-1-x")
+    git("commit", "-q", "--allow-empty", "-m", "x\n\nAgent-PR: open", cwd=path)
+    host.push_branch(path, "dro-1-x")  # the bundle fetch is host git's only fetch
     assert sorted(bucket.glob("*")) == loose
-    assert not list((clone / ".git" / "objects" / "pack").glob("*.pack"))
+    # The bundle fetch writes one pack of its own; gc would have packed the loose blobs too.
+    blobs = {"17" + p.name for p in loose}
+    for pack in (clone / ".git" / "objects" / "pack").glob("*.idx"):
+        index = subprocess.run(
+            ["git", "show-index"],  # noqa: S607
+            cwd=clone, input=pack.read_bytes(), capture_output=True, check=True,
+        ).stdout.decode()  # fmt: skip
+        assert not blobs & set(index.split())

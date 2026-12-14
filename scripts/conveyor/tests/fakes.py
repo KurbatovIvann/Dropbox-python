@@ -29,12 +29,18 @@ class FakeHost:
     push_error: Exception | None = None
     git_dir_error: Exception | None = None
     fingerprints: list[str] = field(default_factory=lambda: ["same"])
+    isolation: list[str] = field(default_factory=list)  # problems prepare_sessions reports
+    prepared: int = 0
     sessions: list[Session] = field(default_factory=list)
     calls: list[str] = field(default_factory=list)
 
     def paused_variable(self) -> bool:
         # One answer per check; the last one repeats.
         return self.paused.pop(0) if len(self.paused) > 1 else self.paused[0]
+
+    def prepare_sessions(self) -> list[str]:
+        self.prepared += 1
+        return self.isolation
 
     def create_worktree(self, branch: str) -> Path:
         self.calls.append(f"worktree {branch}")
