@@ -136,11 +136,15 @@ def at_least(tier: str | None, floor: str) -> bool:
 
 
 def required_contexts(pr: AgentPull) -> tuple[str, ...]:
-    """The verdicts the conveyor collects on HEAD: QA and Reviewer always, Security from tier
-    high (or an unknown tier). merge-policy needs no more than these for any tier."""
-    if at_least(tier_of(pr), "high"):
-        return VERDICT_CONTEXTS
-    return VERDICT_CONTEXTS[:2]
+    """The verdicts the conveyor collects on HEAD: all three, on every tier.
+
+    Security runs on every tier (review of #48, round 2): a commit status belongs to a commit,
+    not to a PR, so any workflow run on the same sha (another PR's copy, an `on: push` branch
+    workflow) can post a github-actions[bot] `merge-policy` status with a lower tier, and the
+    conveyor cannot read the Linear risk label itself. An extra Security verdict costs one
+    session; merge-policy ignores it below tier high. tier_of() only informs the prompts."""
+    del pr  # one rule for every PR
+    return VERDICT_CONTEXTS
 
 
 def review_state(pr: AgentPull, creators: Iterable[str]) -> tuple[list[str], list[str]]:

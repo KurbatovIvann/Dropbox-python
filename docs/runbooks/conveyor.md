@@ -142,19 +142,20 @@ fork), oldest first, read with Ivan's `gh` (`pulls?state=open`, then
 `commits/<HEAD>/statuses`). A verdict counts only if `dropbox-python-agent[bot]` posted it,
 that is, if it came through the agent-status relay.
 
-**Tier.** The base is merge-policy's own status on HEAD (`Tier <x> (...)`, posted by
-`github-actions[bot]`), which already counts paths and the Linear risk label; `risk:<tier>` or
-bare tier labels only raise it. The base counts only if the PR changes nothing under `.github/`
-(a PR that edits workflows runs its own copy of them, which could post a lower tier) and its
-changed files could be listed. Otherwise the tier is unknown and counts as high, whatever the
-labels say, so Security runs when in doubt.
+**Security on every tier.** Done-when asks for Security from tier high; the conveyor runs it
+on every PR. A commit status belongs to a commit, not to a PR: any workflow run on the same sha
+(another PR's own workflow copy, an `on: push` branch workflow) can post a `merge-policy`
+status as `github-actions[bot]` with a lower tier, and the conveyor cannot read the Linear risk
+label itself (review of #48). One extra session per PR is cheaper than trusting that status;
+merge-policy ignores the extra verdict below tier high. The tier (merge-policy's status, raised
+by `risk:*` labels, unknown when the PR changes `.github/`) only goes into the prompts.
 
 **Per PR, each pass:**
 
 | HEAD has | The conveyor |
 | -- | -- |
 | a required verdict missing (`pending` and `error` count as missing) | runs the missing roles, in order QA → Reviewer → Security |
-| all required verdicts `success`, PR is a draft | a read-only Linear session confirms the issue is In Review without `needs-human` and the project has no `agents-paused` (else the PR backs off for `idle_backoff_s`; counts on the pick cap), then marks it ready for review (GraphQL `markPullRequestReadyForReview`); auto-merge and merge-policy take over |
+| all required verdicts `success`, PR is a draft | a Linear session with only `get_issue` and `get_project` (fields, never comments, which role sessions can write) confirms the issue is In Review without `needs-human` and the project has no `agents-paused` (else the PR backs off for `idle_backoff_s`; counts on the pick cap), then marks it ready for review (GraphQL `markPullRequestReadyForReview`); auto-merge and merge-policy take over |
 | nothing missing, some `failure` | logs `steward_needed` once per HEAD and leaves it to the Steward stage (DRO-77); the roles run again only on a new HEAD |
 | a verdict relayed by an earlier pass but not shown yet | waits; after `relay_wait_s` it relays the same verdict again, with no new session |
 
@@ -162,7 +163,8 @@ Every missing role runs even after another failed, so the Steward gets all findi
 round. A Steward push or an update-branch makes a new HEAD without statuses, so the roles run
 again (merge-policy reads HEAD only). A role that ends without a valid verdict line is retried
 on the next pass; after `review_attempts` such sessions on the same HEAD it is left for a human
-(`review_stuck`) while the other roles go on. A `SKIPPED` answer is not a failed try.
+(`review_stuck`) while the other roles go on. A `SKIPPED` answer is not a failed try; QA
+commits the program refused to push are.
 
 **Each role session** is `claude -p --agent qa|reviewer|security` with the same locked
 settings as every conveyor session (sandbox, no hooks, no GitHub credential), in a fresh

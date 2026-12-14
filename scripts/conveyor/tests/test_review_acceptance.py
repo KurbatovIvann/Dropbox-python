@@ -95,10 +95,13 @@ def test_c1_sessions_run_headless_with_the_role_agent(cfg: Config, tmp_path: Pat
 
 
 @pytest.mark.parametrize("tier", ["low", "medium"])
-def test_c1_below_high_security_does_not_run(cfg: Config, tmp_path: Path, tier: str) -> None:
+def test_c1_below_high_security_runs_too(cfg: Config, tmp_path: Path, tier: str) -> None:
+    """Changed in review round 2 of #48 (Security S1): a merge-policy status is per commit and
+    can be forged by another workflow run on the same sha, so Security runs on every tier.
+    Done-when's "Security (tier high and above)" still holds: high and above always get it."""
     host = FakeHost(tmp_path, pulls=[pull(tier=tier)])
     run(cfg, host)
-    assert roles(host) == ["role qa", "role reviewer"]
+    assert roles(host) == QA_REVIEWER_SECURITY
 
 
 @pytest.mark.parametrize("tier", ["high", "critical"])
@@ -264,11 +267,12 @@ def test_c3_all_success_on_a_draft_marks_it_ready_without_sessions(
     assert find(cfg, "marked_ready", pr=7, sha=SHA)
 
 
-def test_c3_medium_tier_is_ready_with_qa_and_reviewer_only(cfg: Config, tmp_path: Path) -> None:
+def test_c3_medium_tier_waits_for_security_too(cfg: Config, tmp_path: Path) -> None:
+    """Changed in review round 2 of #48 (Security S1): Security runs on every tier."""
     pr = pull(draft=True, tier="medium", qa="success", ai_review="success")
     host = FakeHost(tmp_path, pulls=[pr])
     run(cfg, host)
-    assert "ready #7" in host.calls and roles(host) == []
+    assert "ready #7" not in host.calls and roles(host) == ["role security"]
 
 
 def test_c3_high_tier_is_not_ready_without_security(cfg: Config, tmp_path: Path) -> None:

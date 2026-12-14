@@ -124,7 +124,12 @@ def test_unknown_tier_counts_as_high() -> None:
         at_least(None, "high") and not at_least("medium", "high") and at_least("critical", "high")
     )
     assert required_contexts(pr_with()) == ("qa", "ai-review", "security-review")
-    assert required_contexts(pr_with({"merge-policy": policy("low")})) == ("qa", "ai-review")
+    # Security runs on every tier (review of #48, round 2): a known low tier changes nothing.
+    assert required_contexts(pr_with({"merge-policy": policy("low")})) == (
+        "qa",
+        "ai-review",
+        "security-review",
+    )
 
 
 def test_review_state_trusts_only_the_bot() -> None:

@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from conveyor.config import PICK_TOOLS, QA_TOOLS, REVIEW_READ_TOOLS, Config
+from conveyor.config import PICK_TOOLS, QA_TOOLS, READY_CHECK_TOOLS, REVIEW_READ_TOOLS, Config
 from conveyor.conveyor import Conveyor
 from conveyor.host import HostError
 from conveyor.review import ReviewStage, VerdictError, is_test_path, parse_verdict
@@ -207,30 +207,19 @@ def test_ready_prs_do_not_stop_the_review_of_others(cfg: Config, tmp_path: Path)
 # ---------------------------------------------------------------- tier selection
 
 
-@pytest.mark.parametrize(
-    ("tier", "labels", "expected"),
-    [
-        ("low", frozenset(), ["role qa", "role reviewer"]),
-        ("medium", frozenset(), ["role qa", "role reviewer"]),
-        ("high", frozenset(), ALL),
-        ("critical", frozenset(), ALL),
-        (None, frozenset(), ALL),  # unknown tier: Security runs
-        ("medium", frozenset({"risk:high"}), ALL),  # labels only raise
-        ("critical", frozenset({"risk:low"}), ALL),
-    ],
-)
-def test_security_runs_from_tier_high(
-    cfg: Config, tmp_path: Path, tier: str | None, labels: frozenset[str], expected: list[str]
-) -> None:
-    host = FakeHost(tmp_path, pulls=[pull(tier=tier, labels=labels)])
+@pytest.mark.parametrize("tier", ["low", "medium", "high", "critical", None])
+def test_security_runs_on_every_tier(cfg: Config, tmp_path: Path, tier: str | None) -> None:
+    """A forged github-actions[bot] merge-policy status could claim any tier (review of #48,
+    round 2), so the tier never decides whether Security runs."""
+    host = FakeHost(tmp_path, pulls=[pull(tier=tier, labels=frozenset({"risk:low"}))])
     run(cfg, host)
-    assert roles(host) == expected
+    assert roles(host) == ALL
 
 
-def test_medium_pr_is_ready_without_security(cfg: Config, tmp_path: Path) -> None:
-    host = FakeHost(tmp_path, pulls=[pull(tier="medium", qa="success", ai_review="success")])
+def test_no_pr_is_ready_without_security(cfg: Config, tmp_path: Path) -> None:
+    host = FakeHost(tmp_path, pulls=[pull(tier="low", qa="success", ai_review="success")])
     run(cfg, host)
-    assert "ready #7" in host.calls
+    assert "ready #7" not in host.calls and roles(host) == ["role security"]
 
 
 # ---------------------------------------------------------------- preview and QA's push
@@ -276,6 +265,20 @@ def test_qa_tests_are_pushed_and_later_verdicts_go_on_the_new_head(
     allowed = host.allowed_paths[0]
     assert allowed("backend/tests/test_files.py") and allowed("web/e2e/download.spec.ts")
     assert not allowed("backend/dbx/api/files.py")
+
+
+def test_refused_qa_pushes_count_as_failed_tries(cfg: Config, tmp_path: Path) -> None:
+    """A QA that keeps committing a refused path must not rerun every pass and use up the day's
+    review cap (review of #48, round 2)."""
+    refused = HostError("changed a path")
+    for _ in range(cfg.review_attempts):
+        host = FakeHost(tmp_path, pulls=[pull(labels=LABELLED)], ff_error=refused)
+        run(cfg, host)
+        assert roles(host) == ["role qa"]
+    host = FakeHost(tmp_path, pulls=[pull(labels=LABELLED)], ff_error=refused)
+    run(cfg, host)
+    assert roles(host) == ["role reviewer", "role security"]  # QA is left for a human
+    assert [e["context"] for e in events(cfg, "review_stuck")] == ["qa"]
 
 
 def test_refused_qa_push_relays_nothing(cfg: Config, tmp_path: Path) -> None:
@@ -396,7 +399,8 @@ def test_linear_must_allow_marking_ready(cfg: Config, tmp_path: Path, answer: st
     run(cfg, host)
     assert "ready_check" in host.calls and "ready #7" not in host.calls
     check = next(s for s in host.sessions if "about to mark it ready" in s.prompt)
-    assert check.tools == PICK_TOOLS  # read-only
+    assert check.tools == READY_CHECK_TOOLS  # fields only: no comments, no writes
+    assert set(READY_CHECK_TOOLS) <= set(PICK_TOOLS)
     # A hold backs off: no new check session on the next pass.
     again = FakeHost(tmp_path, pulls=[done], pick=ok("NONE"))
     run(cfg, again)
@@ -428,10 +432,10 @@ def test_daily_review_cap(cfg: Config, tmp_path: Path) -> None:
     host = FakeHost(tmp_path, pulls=[pull()], pick=ok("NONE"))
     out = run(cfg, host)
     assert roles(host) == [] and any("review session cap" in line for line in out)
-    # Two fit: a medium PR needs only QA and the Reviewer.
-    host = FakeHost(tmp_path, pulls=[pull(tier="medium")])
+    # Two fit when only two roles are missing.
+    host = FakeHost(tmp_path, pulls=[pull(qa="success")])
     run(cfg, host)
-    assert roles(host) == ["role qa", "role reviewer"]
+    assert roles(host) == ["role reviewer", "role security"]
 
 
 def test_review_cap_is_separate_from_the_work_cap(cfg: Config, tmp_path: Path) -> None:

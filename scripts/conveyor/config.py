@@ -58,6 +58,9 @@ REVIEW_READ_TOOLS = (
     *LINEAR_READ,
     *_linear("save_comment"),
 )
+# The check before marking a PR ready reads fields only: no comments, which role sessions can
+# write (review of #48, round 2, A1).
+READY_CHECK_TOOLS = _linear("get_issue", "get_project")
 QA_TOOLS = (
     "Read",
     "Grep",
