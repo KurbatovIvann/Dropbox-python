@@ -104,6 +104,8 @@ class Config:
     # so idle polls answering NONE cannot use up the day (review of #44).
     daily_session_cap: int = 9
     daily_pick_cap: int = 40
+    # Steward sessions (fix, report, limit; DRO-77) have their own budget.
+    daily_steward_cap: int = 6
     idle_backoff_s: int = 3600
     pick_max_turns: int = 30
     max_turns: int = 200
@@ -132,6 +134,7 @@ class Config:
         ints = (
             "daily_session_cap",
             "daily_pick_cap",
+            "daily_steward_cap",
             "idle_backoff_s",
             "pick_max_turns",
             "max_turns",
@@ -190,7 +193,13 @@ class Config:
             )
         if self.permission_mode not in SAFE_PERMISSION_MODES:
             raise ConfigError(f"permission mode {self.permission_mode!r} is not allowed")
-        positive = ("daily_session_cap", "daily_pick_cap", "pick_max_turns", "max_turns")
+        positive = (
+            "daily_session_cap",
+            "daily_pick_cap",
+            "daily_steward_cap",
+            "pick_max_turns",
+            "max_turns",
+        )
         review = ("daily_review_cap", "review_max_turns", "review_timeout_s", "review_attempts")
         for name in (*positive, *review, "timeout_s", "pick_timeout_s"):
             if getattr(self, name) < 1:

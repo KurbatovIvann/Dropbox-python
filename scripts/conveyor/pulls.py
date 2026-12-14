@@ -45,6 +45,9 @@ class AgentPull:
     statuses: Mapping[str, Verdict] = field(default_factory=dict)
     # Changed paths as GitHub lists them; None while unknown (then the tier counts as high).
     files: tuple[str, ...] | None = None
+    # Tiers named by EVERY merge-policy status on HEAD, from any creator, oldest included: a
+    # later forged "Tier low" must not hide an earlier "Tier critical" (review of #47, round 4).
+    policy_tiers: tuple[str, ...] = ()
 
     def verdict(self, context: str, creators: Iterable[str]) -> str | None:
         """The latest state of `context` on HEAD if a trusted account posted it, else None."""
@@ -63,6 +66,17 @@ def latest_statuses(statuses: Iterable[Mapping[str, Any]]) -> dict[str, Verdict]
                 str(s.get("state", "")), creator, str(s.get("description") or "")
             )
     return latest
+
+
+def policy_tiers(statuses: Iterable[Mapping[str, Any]]) -> tuple[str, ...]:
+    """Every tier any `merge-policy` status on a commit names, in listing order."""
+    found = []
+    for s in statuses:
+        if s.get("context") == MERGE_POLICY and (
+            m := _POLICY_TIER.match(str(s.get("description") or ""))
+        ):
+            found.append(m.group(1))
+    return tuple(found)
 
 
 def parse_pull(data: Mapping[str, Any], repo: str, base: str = "main") -> AgentPull | None:

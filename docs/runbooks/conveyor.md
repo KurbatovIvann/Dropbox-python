@@ -215,6 +215,70 @@ write: the `preview` label, QA's push, each relay and marking ready. Sessions' g
 `gc.auto=0` and `maintenance.auto=false`, so no detached maintenance outlives a session and
 rewrites `.git` while the host scans it.
 
+## Steward stage (DRO-77)
+
+After the review stage (DRO-75) and before the pick, each pass fixes at most one red agent PR.
+It reads every open PR from a `dro-<n>-*` branch of this repository into `main` with Ivan's
+`gh` (head sha, commit statuses, labels; check runs only when needed) and, oldest first,
+applies this table:
+
+| On HEAD | Action |
+| -- | -- |
+| critical by ANY source: label `risk:critical`, a changed file (a rename under both names) on origin/main's critical paths (`.github/CODEOWNERS` anchored paths and `policy/tiers.yml` critical globs), or ANY `merge-policy` status on HEAD, older ones included, from anyone, saying `Tier critical`; or unknown: changed files not listed, no `merge-policy` status naming a tier, main's two files unreadable or holding a rule the reader cannot translate; `needs-human` label, fork or other branch | skip |
+| any of `qa`, `ai-review`, `security-review` from the relay's bot is missing (all three on every tier) | skip: the review stage collects it first |
+| a verdict is `failure` | fix round 1 or 2 |
+| a verdict is `failure` after round 2, or CI red after 2 CI-only fixes on this PR | a Linear-only session adds `needs-human` with one concrete question; the PR gets `needs-human` |
+| all verdicts `success`, a github-actions check run `failure`/`timed_out` | CI fix, not a fix round |
+| two attempts on this HEAD ended without a result (worktree failures, a crashed process) | report `needs-human` once |
+| anything else (CI pending or green) | skip |
+
+The round is one more than the highest of the PR's `fix-round-*` label and the rounds the run
+log shows as pushed for that PR, so a lost label cannot give a third round; Linear may be one
+round ahead (the session reads it; the higher wins).
+
+A fix runs `claude -p --agent steward` (Implementer tools, sandbox and limits, no GitHub) in a
+fresh worktree at the PR head (`<worktree_dir>/review/steward-<branch>`, local branch
+`conveyor/steward/<branch>`). The prompt carries the red statuses, failing check annotations
+and the PR reviews and comments of write-access authors (as data; a `findings` tag inside them
+is defused); the session reads the QA/Reviewer/Security handoffs in Linear, adds
+`fix-round-<n>` to the issue, makes exactly one commit, posts one `**Handoff · Steward**`, and
+ends with `FIXED fix-round-<n>` (CI: `FIXED`), `NEEDS_HUMAN`, `SKIPPED` or `PAUSED`.
+
+Before any push the program checks, from the main checkout with pinned diff options, that the
+new tip builds on the PR head with exactly one commit and no merge, and refuses (with a fixed
+reason and `needs-human`) if the commit:
+
+- changes anything outside the allowlist: application code (`backend/dbx/**/*.py`,
+  `web/src/**/*.{ts,tsx,css}` except `web/src/test/`, `routeTree.gen.ts` and `*.d.ts`) and
+  NEW test files (`backend/tests/**/test_*.py`, `web/src/**/*.test.{ts,tsx}`,
+  `web/e2e/**/*.spec.ts`). Config, build, migration, agent and CI files are never the
+  Steward's; the report names protected paths (`.github/`, `.claude/`, `Makefile`, main's
+  CODEOWNERS paths, ...) by name;
+- touches a path with a segment that starts with `.`, or an unusual name (anything but
+  letters, digits and `_.@+/-`);
+- changes, renames or deletes an existing test file;
+- adds a skip, xfail, only, todo or deselect mark anywhere (`mark.skip`, `pytest.skip`,
+  `it.skipIf`, `describe.only`, `xit`, `collect_ignore`, `pytestmark`) or a test-environment
+  probe (`_pytest`, `PYTEST_CURRENT_TEST`, `sys.modules`, `VITEST`, `import.meta.vitest`).
+
+Then, right before the push, it re-reads `AGENTS_PAUSED` and the PR (still open, same head,
+no new `needs-human` or `fix-round` label, not critical) and pushes exactly the checked sha as
+a fast-forward of the PR head (no force: GitHub rejects it if the branch moved). If the PR is
+closed or its head moved, the fix is dropped quietly (the new head gets its own turn); if the
+PR cannot be read, the try is retried on a later pass; if a label or the tier changed, the PR
+gets a report and goes to a human. It adds
+`fix-round-<n>` to the PR; if that label fails, the PR goes to a human (the run log still
+counts the round). A refused fix gets a report that voids the session's handoff. The new HEAD
+has no verdicts, so the review stage runs the roles again on a later pass.
+
+Each `(PR, head sha)` is handled once (`steward_done`). A pause does not use up the HEAD; after
+the `agents-paused` label stopped a session, that PR backs off for `idle_backoff_s`. Steward
+sessions (fix, report, limit) have their own daily cap and ignore the idle-pick back-off. A
+Steward run that did its work ends the pass; one that failed hands the PR to a human and the
+pass goes on to the pick. `make conveyor-dry-run` prints the PR it would fix. The Steward never
+merges, never rebases and never lowers a risk label. A PR that conflicts with `main` needs a
+human: the Steward may not merge `main` into it.
+
 ## Setup on WSL
 
 ### Session user (once)
@@ -279,6 +343,7 @@ WSL, and set `CONVEYOR_ALLOW_WSL_INTEROP=false` so a pass refuses while interop 
 | `CONVEYOR_STATE_DIR` | `~/.local/share/dbx-conveyor/state` | `runs.jsonl` and `conveyor.lock` |
 | `CONVEYOR_DAILY_SESSION_CAP` | `9` | Work sessions (claim, implement, report) per UTC day |
 | `CONVEYOR_DAILY_PICK_CAP` | `40` | Read-only sessions (pick, resume check) per UTC day |
+| `CONVEYOR_DAILY_STEWARD_CAP` | `6` | Steward sessions (fix, report, limit) per UTC day |
 | `CONVEYOR_IDLE_BACKOFF_S` | `3600` | Pause after a pick that found nothing |
 | `CONVEYOR_PICK_MAX_TURNS` | `30` | `--max-turns` for the pick and report sessions |
 | `CONVEYOR_PICK_TIMEOUT_S` | `600` | Wall-clock limit for the pick and report sessions |
@@ -306,7 +371,10 @@ seconds), `pick_answer` (`none|claim|invalid|skipped|paused`), `claimed`, `workt
 `tests_push_refused`, `verdict` (PR, HEAD, context, state, summary), `relay_failed`,
 `verdict_invalid`, `review_skipped`, `review_stuck`, `review_refused`,
 `review_worktree_failed`, `steward_needed`, `ready_held`, `marked_ready` and `ready_failed`.
-Linear only ever gets fixed wording, never git or session output.
+The Steward adds `steward_attempt`, `steward_retry`, `steward_worktree_failed`,
+`steward_pushed`, `steward_done` (result and, for a refused push, the reasons and file names)
+and `label_failed`; its sessions log stage `steward|steward-report|steward-limit` with the PR
+number. Linear only ever gets fixed wording, never git or session output.
 
 ## Known limits
 

@@ -337,7 +337,11 @@ def test_c4_failure_on_old_head_then_new_head_runs_all_roles_again(
     run(cfg, host)
     assert roles(host) == QA_REVIEWER_SECURITY
     assert all(d[0] == NEW_SHA for d in host.dispatched)
-    assert all(c.endswith(" b") for c in host.calls if c.startswith("pr_worktree"))
+    # Every role worktree is on the new HEAD. The Steward's own worktree (DRO-77) is opened on
+    # the old red HEAD in the first pass, which is the hand-off this criterion asks for.
+    role_trees = [c for c in host.calls if c.startswith("pr_worktree") and "steward" not in c]
+    assert role_trees and all(c.endswith(" b") for c in role_trees)
+    assert all(c.endswith(" a") for c in host.calls if c.startswith("pr_worktree steward"))
 
 
 def test_c4_a_red_pr_does_not_block_new_work(cfg: Config, tmp_path: Path) -> None:
