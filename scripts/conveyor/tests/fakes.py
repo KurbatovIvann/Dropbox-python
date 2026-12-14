@@ -24,18 +24,20 @@ def verdict(text: str = "success") -> SessionResult:
     return ok(f'Done.\n{{"verdict": "{text}", "summary": "{text} on all criteria"}}')
 
 
-def pull(
+def pull(  # noqa: PLR0913 - a test builder
     *,
     number: int = 7,
     sha: str = SHA,
     draft: bool = True,
     labels: frozenset[str] = frozenset(),
     tier: str | None = "high",
-    **states: str,
+    states: dict[str, str] | None = None,
+    **more: str,
 ) -> AgentPull:
     """An agent PR whose HEAD has bot statuses `states` (qa=..., ai_review=..., security_review=...)
     and merge-policy's tier."""
-    statuses = {k.replace("_", "-"): Verdict(v, BOT) for k, v in states.items()}
+    every = {**(states or {}), **more}
+    statuses = {k.replace("_", "-"): Verdict(v, BOT) for k, v in every.items()}
     if tier:
         statuses["merge-policy"] = Verdict(
             "pending", "github-actions[bot]", f"Tier {tier} (path x): waiting"

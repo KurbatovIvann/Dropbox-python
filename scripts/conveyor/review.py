@@ -343,7 +343,7 @@ class ReviewStage:
                 )
             except (HostError, OSError) as exc:
                 self.out(f"PR #{pr.number}: QA's commits not pushed: {exc}")
-                self.log.write("push_refused", pr=pr.number, sha=pr.sha, error=str(exc))
+                self.log.write("tests_push_refused", pr=pr.number, sha=pr.sha, error=str(exc))
                 return 1
             if new:
                 self.log.write("tests_pushed", pr=pr.number, sha=new, base=pr.sha)
