@@ -12,13 +12,15 @@ import pytest
 
 from conveyor.config import Config
 from conveyor.conveyor import Conveyor
-from conveyor.host import BranchDiff, Host
+from conveyor.host import BranchDiff, Host, LocalHost
 from conveyor.pulls import AgentPull, Verdict, parse_pull
 from conveyor.state import RunLog
 from conveyor.steward import Steward, diff_problems
 
 from .fakes import BOT, NEW_SHA, SHA, FakeHost, ok, verdict
-from .test_host import clone, git, host_for  # noqa: F401 - `clone` is a fixture
+from .test_host import git, host_for
+from .test_host_review import BRANCH as HOST_BRANCH
+from .test_host_review import pr_head, repo  # noqa: F401 - fixtures
 
 REPO = "KurbatovIvann/Dropbox-python"
 BRANCH = "dro-12-add-download"
@@ -54,7 +56,7 @@ def red_ci_runs() -> list[dict[str, Any]]:
 
 @pytest.fixture
 def cfg(tmp_path: Path) -> Config:
-    return Config(state_dir=tmp_path / "state", worktree_dir=tmp_path / "wt", repo_dir=tmp_path)
+    return Config(state_dir=tmp_path / "state", session_home=tmp_path / "agent", repo_dir=tmp_path)
 
 
 def make_host(tmp_path: Path, **fields: Any) -> FakeHost:
@@ -431,7 +433,14 @@ def test_ac5_the_host_never_pushes_a_protected_path(cfg: Config, tmp_path: Path)
     assert allowed("backend/dbx/services/files.py")
 
 
-def _session_commit(repo: Path, tmp_path: Path, edit: Callable[[Path], None]) -> tuple[str, str]:
+def _session_commit(
+    repo: Path,  # noqa: F811
+    tmp_path: Path,
+    edit: Callable[[Path], None],
+) -> tuple[LocalHost, str, str]:
+    """The PR head with a test file and CLAUDE.md on origin, then the Steward's commit made in
+    its worktree in the session user's clone (as the real stage makes it)."""
+    git("switch", "-q", HOST_BRANCH, cwd=repo)
     (repo / "backend" / "tests").mkdir(parents=True)
     (repo / "backend" / "tests" / "test_a.py").write_text(
         "def test_a():\n    assert 1 + 1 == 2\n    assert 2 + 2 == 4\n"
@@ -439,13 +448,16 @@ def _session_commit(repo: Path, tmp_path: Path, edit: Callable[[Path], None]) ->
     (repo / "CLAUDE.md").write_text("rules\n")
     git("add", "-A", cwd=repo)
     git("commit", "-q", "-m", "feat: a", cwd=repo)
-    head = git("rev-parse", "HEAD", cwd=repo).strip()
-    wt, local = tmp_path / "wt-s", "conveyor/steward/dro-1-x"
-    git("worktree", "add", "-q", "--no-track", "-b", local, str(wt), head, cwd=repo)
+    git("push", "-q", "origin", HOST_BRANCH, cwd=repo)
+    git("switch", "-q", "main", cwd=repo)
+    head = git("rev-parse", HOST_BRANCH, cwd=repo).strip()
+    host = host_for(repo, tmp_path)
+    wt = host.pr_worktree(HOST_BRANCH, head, "steward")
+    assert git("rev-parse", "HEAD", cwd=wt).strip() == head
     edit(wt)
     git("add", "-A", cwd=wt)
     git("commit", "-q", "-m", "fix: x", cwd=wt)
-    return head, local
+    return host, head, f"conveyor/steward/{HOST_BRANCH}"
 
 
 @pytest.mark.parametrize(
@@ -469,14 +481,15 @@ def _session_commit(repo: Path, tmp_path: Path, edit: Callable[[Path], None]) ->
     ids=["claude-md", "weakened", "deleted", "renamed-out-of-collection"],
 )
 def test_ac5_recorded_diff_from_host_git(
-    clone: Path,  # noqa: F811
+    repo: Path,  # noqa: F811
     tmp_path: Path,
+    pr_head: str,  # noqa: F811
     edit: Callable[[Path], None],
     problem: str,
 ) -> None:
-    host = host_for(clone, tmp_path)
-    head, local = _session_commit(clone, tmp_path, edit)
-    assert any(problem in p for p in diff_problems(host.branch_diff(head, local)))
+    host, head, local = _session_commit(repo, tmp_path, edit)
+    problems = diff_problems(host.branch_diff(head, local))
+    assert any(problem in p for p in problems), problems
 
 
 # Round 3 (allowlist): config, build and agent files the denylist never named, at the root or
