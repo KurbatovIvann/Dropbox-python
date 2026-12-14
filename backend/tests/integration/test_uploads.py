@@ -321,3 +321,39 @@ async def test_concurrent_reservations_never_exceed_the_quota(
     assert user is not None
     await session.refresh(user)
     assert user.reserved_bytes == 8
+
+
+async def test_delete_removes_the_object_the_listing_and_the_used_bytes(
+    client: AsyncClient,
+    neon: FakeNeonAuth,
+    storage_http: httpx.AsyncClient,
+    bucket: Bucket,
+    session: AsyncSession,
+) -> None:
+    """DRO-61: a ready file is deleted in the database and in storage; repeats are 404."""
+    alice, bob = auth(neon, "alice"), auth(neon, "bob")
+    ticket = await start(client, alice, len(BODY))
+    key = f"users/sub-alice/{ticket['file_id']}"
+    await storage_http.put(ticket["upload_url"], content=BODY, headers=ticket["headers"])
+    await client.post(f"/api/v1/uploads/{ticket['file_id']}/complete", headers=alice)
+    pending = await start(client, alice, 5)
+    assert bucket.has(key)
+
+    by_bob = await client.delete(f"/api/v1/files/{ticket['file_id']}", headers=bob)
+    still = bucket.has(key)
+    deleted = await client.delete(f"/api/v1/files/{ticket['file_id']}", headers=alice)
+    again = await client.delete(f"/api/v1/files/{ticket['file_id']}", headers=alice)
+    of_pending = await client.delete(f"/api/v1/files/{pending['file_id']}", headers=alice)
+    listed = await client.get("/api/v1/files", headers=alice)
+
+    assert by_bob.status_code == 404
+    assert still
+    assert deleted.status_code == 204, deleted.text
+    assert not bucket.has(key)
+    assert again.status_code == 404
+    assert of_pending.status_code == 404
+    assert listed.json() == {"items": []}
+    user = await UserRepository(session).get("sub-alice")
+    assert user is not None
+    await session.refresh(user)
+    assert (user.used_bytes, user.reserved_bytes) == (0, 5)
