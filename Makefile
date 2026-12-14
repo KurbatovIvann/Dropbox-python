@@ -16,7 +16,7 @@ FE := $(PNPM) --dir $(FE_DIR)
         be-install be-format be-format-check be-lint be-typecheck be-imports be-test be-check be-check-fast be-dev \
         be-migrate \
         fe-install fe-format fe-format-check fe-lint fe-typecheck fe-test fe-check fe-check-fast \
-        fe-build fe-dev fe-e2e fe-e2e-install \
+        fe-build fe-dev fe-e2e fe-e2e-install fe-smoke fe-smoke-user \
         lint typecheck test-backend test-frontend security sec-secrets be-audit fe-audit \
         hooks-install be-fix-files fe-fix-files sec-secrets-staged
 
@@ -138,6 +138,19 @@ fe-e2e-install: fe-install ## Download Playwright Chromium (once per machine)
 
 fe-e2e: fe-install ## Playwright smoke tests against a local production build
 	$(FE) e2e
+
+# The production smoke (DRO-29), called by .github/scripts/deploy.sh release with E2E_BASE_URL.
+# fe-smoke: the anonymous test of e2e/smoke.spec.ts (staged URL, before promote).
+# fe-smoke-user: the same plus the signed-in `@smoke-user` test (production domain, after
+# promote); the `smoke-user` project exists only with SMOKE_USER_EMAIL, so it fails loudly
+# without it. Tracing is off: the repository is public and a trace would hold the smoke user's
+# email and tokens. Failures go to the log and, through the `github` reporter, to annotations.
+SMOKE_RUN := $(FE) exec playwright test e2e/smoke.spec.ts --trace=off --reporter=list,github \
+	--output=test-results/smoke
+fe-smoke: fe-install ## Production smoke, anonymous part (needs E2E_BASE_URL)
+	$(SMOKE_RUN) --project=chromium
+fe-smoke-user: fe-install ## Production smoke incl. the smoke user (needs E2E_BASE_URL and SMOKE_USER_*)
+	$(SMOKE_RUN) --project=chromium --project=smoke-user
 
 # ---------------------------------------------------------------- CI gates
 # One target per required CI check (.github/workflows/ci.yml, DRO-8). The CI job names equal

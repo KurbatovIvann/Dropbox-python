@@ -47,10 +47,13 @@ case "$1" in
     [[ " $* " == *" --no-color "* ]] && exit 2
     case "$2" in
       /api/v1/healthz) ok='{"status":"ok"}'; echo "${FAKE_STAGED_HEALTH:-$ok}" ;;
-      /api/v1/readyz) exit 22 ;;
+      /api/v1/readyz)
+        echo readyz >> "$STATE/events"
+        [[ -n "${FAKE_STAGED_NOT_READY:-}" ]] && exit 22; echo '{"status":"ready"}' ;;
     esac ;;
   promote)
     echo "$2" >> "$STATE/promotes"
+    echo "promote $2" >> "$STATE/events"
     [[ " ${FAKE_PROMOTE_FAIL:-} " == *" $2 "* ]] && exit 1
     echo "$2" > "$STATE/serving" ;;
   *) exit 3 ;;
@@ -67,6 +70,10 @@ case "$url" in
     [[ "$serving" == dpl_new && -n "${FAKE_NEW_BROKEN:-}" ]] && exit 22
     echo '{"status":"ok"}' ;;
   https://dropbox-python.vercel.app/) echo '<div id="root"></div>' ;;
+  https://dbx-new.vercel.app/api/v1/healthz) echo '{"status":"ok"}' ;;
+  https://dbx-new.vercel.app/api/v1/readyz)
+    echo readyz >> "$STATE/events"
+    [[ -n "${FAKE_STAGED_NOT_READY:-}" ]] && exit 22; echo '{"status":"ready"}' ;;
   *"/v13/deployments/dpl_"*)
     id=${url#*/v13/deployments/}; id=${id%%\?*}
     echo "$id" >> "$STATE/lookups"
@@ -114,6 +121,16 @@ esac
 FAKE_MAKE = """#!/bin/sh
 printf '%s\\n' "$*" > "$STATE/make_args"
 env > "$STATE/make_env"
+case "$1" in
+  fe-smoke | fe-smoke-user)
+    # One line per browser smoke: target, URL, whether the bypass secret and the smoke user were
+    # passed (never their values), and what production served at that moment.
+    bypass=no; [ -n "${VERCEL_AUTOMATION_BYPASS_SECRET:-}" ] && bypass=yes
+    user=no; [ -n "${SMOKE_USER_EMAIL:-}${SMOKE_USER_PASSWORD:-}" ] && user=yes
+    echo "$1 $E2E_BASE_URL bypass=$bypass user=$user $(cat "$STATE/serving")" >> "$STATE/smokes"
+    echo "smoke $1" >> "$STATE/events"
+    case " ${FAKE_SMOKE_FAIL:-} " in *" $1 "*) exit 1 ;; esac ;;
+esac
 exit "${FAKE_MAKE_EXIT:-0}"
 """
 
@@ -188,7 +205,12 @@ def test_release_stages_smokes_promotes_and_records_success(tmp_path: Path) -> N
     assert created["ref"] == "abc123"
     assert created["required_contexts"] == []
     assert created["payload"]["vercel_deployment_id"] == "dpl_new"
-    assert "staged /readyz: not ready" in result.stdout
+    assert "staged /readyz: ready" in result.stdout
+    # No bypass secret and no smoke user outside GitHub Actions: both browser smokes are
+    # skipped with a note.
+    assert "anonymous browser smoke will be skipped on staged" in result.stdout
+    assert "signed-in browser smoke will be skipped on the domain" in result.stdout
+    assert not (tmp_path / "state" / "smokes").exists()
 
 
 def test_failed_staged_smoke_never_promotes(tmp_path: Path) -> None:
@@ -329,6 +351,99 @@ def test_release_never_prints_the_token(tmp_path: Path) -> None:
     assert TOKEN not in (tmp_path / "summary.md").read_text()
 
 
+# ---------------------------------------------------------------- browser smoke (DRO-29)
+
+SMOKE_EMAIL = "smoke-user@example.test"
+SMOKE_PASSWORD = "smoke-password-for-tests"  # noqa: S105 - fake value
+BYPASS = "bypass-secret-for-tests"
+SMOKE_USER = {
+    "SMOKE_USER_EMAIL": SMOKE_EMAIL,
+    "SMOKE_USER_PASSWORD": SMOKE_PASSWORD,
+    "VERCEL_AUTOMATION_BYPASS_SECRET": BYPASS,
+}
+
+
+def smokes(tmp_path: Path) -> list[list[str]]:
+    path = tmp_path / "state" / "smokes"
+    return [line.split() for line in path.read_text().splitlines()] if path.exists() else []
+
+
+def test_staged_runs_readyz_then_the_anonymous_smoke_then_promotes(tmp_path: Path) -> None:
+    result = run(tmp_path, "release", **SMOKE_USER)
+    assert result.returncode == 0, result.stdout + result.stderr
+    events = (tmp_path / "state" / "events").read_text().splitlines()
+    assert events == ["readyz", "smoke fe-smoke", "promote dpl_new", "smoke fe-smoke-user"]
+    assert smokes(tmp_path) == [
+        # Staged: anonymous only, with the bypass secret, without the smoke user.
+        ["fe-smoke", f"https://{STAGED}", "bypass=yes", "user=no", "dpl_old"],
+        # After promote: the signed-in smoke on the public domain, without the bypass secret.
+        ["fe-smoke-user", f"https://{DOMAIN}", "bypass=no", "user=yes", "dpl_new"],
+    ]
+    assert lines(tmp_path, "statuses") == ["in_progress", "success"]
+    assert "anonymous browser smoke passed on staged" in result.stdout
+    assert f"signed-in browser smoke passed on https://{DOMAIN}" in result.stdout
+
+
+def test_failed_staged_anonymous_smoke_never_promotes(tmp_path: Path) -> None:
+    result = run(tmp_path, "release", FAKE_SMOKE_FAIL="fe-smoke", **SMOKE_USER)
+    assert result.returncode == 1
+    assert lines(tmp_path, "promotes") == []
+    assert [s[0] for s in smokes(tmp_path)] == ["fe-smoke"]
+    assert serving(tmp_path) == "dpl_old"
+    assert lines(tmp_path, "statuses") == ["in_progress", "failure"]
+    summary = (tmp_path / "summary.md").read_text()
+    assert "anonymous browser smoke failed on staged" in summary
+    assert "Playwright annotations" in summary
+    assert "production unchanged" in summary
+
+
+def test_failed_signed_in_smoke_on_the_domain_rolls_back(tmp_path: Path) -> None:
+    result = run(tmp_path, "release", FAKE_SMOKE_FAIL="fe-smoke-user", **SMOKE_USER)
+    assert result.returncode == 1
+    assert lines(tmp_path, "promotes") == ["dpl_new", "dpl_good7"]
+    assert serving(tmp_path) == "dpl_good7"
+    assert lines(tmp_path, "statuses") == ["in_progress", "failure"]
+    summary = (tmp_path / "summary.md").read_text()
+    assert f"signed-in browser smoke failed on https://{DOMAIN}" in summary
+    assert "rolled back: production serves dpl_good7 again" in summary
+
+
+@pytest.mark.parametrize("missing", ["SMOKE_USER_EMAIL", "SMOKE_USER_PASSWORD"])
+def test_github_actions_without_the_smoke_user_never_promotes(tmp_path: Path, missing: str) -> None:
+    env = SMOKE_USER | {missing: "", "GITHUB_ACTIONS": "true"}
+    result = run(tmp_path, "release", **env)
+    assert result.returncode == 1
+    assert smokes(tmp_path) == []
+    assert lines(tmp_path, "promotes") == []
+    assert lines(tmp_path, "statuses") == ["in_progress", "failure"]
+    assert "is not set in the production environment" in result.stdout
+
+
+def test_github_actions_without_the_bypass_secret_never_promotes(tmp_path: Path) -> None:
+    env = SMOKE_USER | {"VERCEL_AUTOMATION_BYPASS_SECRET": "", "GITHUB_ACTIONS": "true"}
+    result = run(tmp_path, "release", **env)
+    assert result.returncode == 1
+    assert smokes(tmp_path) == []
+    assert lines(tmp_path, "promotes") == []
+    assert "VERCEL_AUTOMATION_BYPASS_SECRET is not set" in result.stdout
+
+
+def test_staged_readyz_not_ready_never_promotes(tmp_path: Path) -> None:
+    result = run(tmp_path, "release", FAKE_STAGED_NOT_READY="1", **SMOKE_USER)
+    assert result.returncode == 1
+    assert lines(tmp_path, "promotes") == []
+    assert smokes(tmp_path) == []
+    assert "/api/v1/readyz is not ready" in result.stdout
+
+
+@pytest.mark.parametrize("fail", ["", "fe-smoke", "fe-smoke-user"])
+def test_release_never_prints_the_smoke_credentials(tmp_path: Path, fail: str) -> None:
+    result = run(tmp_path, "release", FAKE_SMOKE_FAIL=fail, **SMOKE_USER)
+    printed = result.stdout + result.stderr + (tmp_path / "summary.md").read_text()
+    for secret in (SMOKE_EMAIL, SMOKE_PASSWORD, BYPASS):
+        assert secret not in printed
+
+
 # ---------------------------------------------------------------- build
 
 
@@ -432,6 +547,35 @@ def test_workflow_pins_actions_to_a_sha() -> None:
     for step in workflow()["jobs"]["deploy"]["steps"]:
         if "uses" in step:
             assert len(step["uses"].split("@")[1]) == 40, step["uses"]
+
+
+def test_only_the_release_step_gets_the_smoke_user() -> None:
+    steps = workflow()["jobs"]["deploy"]["steps"]
+    for step in steps:
+        env = step.get("env", {})
+        is_release = step.get("run", "").endswith("deploy.sh release")
+        for name in ("SMOKE_USER_EMAIL", "SMOKE_USER_PASSWORD"):
+            if is_release:
+                assert env[name] == f"${{{{ secrets.{name} }}}}"
+            else:
+                assert name not in env, step.get("name")
+
+
+def test_playwright_is_installed_before_the_release() -> None:
+    runs = [s.get("run", "") for s in workflow()["jobs"]["deploy"]["steps"]]
+    install = runs.index("make fe-e2e-install")
+    release = next(i for i, r in enumerate(runs) if r.endswith("deploy.sh release"))
+    assert install < release
+
+
+def test_no_smoke_trace_or_artifact_is_uploaded() -> None:
+    # The repository is public: a Playwright trace would hold the smoke user's email and tokens.
+    for step in workflow()["jobs"]["deploy"]["steps"]:
+        assert "upload-artifact" not in step.get("uses", ""), step.get("name")
+    makefile = (ROOT / "Makefile").read_text()
+    for target in ("fe-smoke:", "fe-smoke-user:"):
+        assert target in makefile
+    assert "--trace=off" in makefile
 
 
 def test_spike_files_are_gone() -> None:
