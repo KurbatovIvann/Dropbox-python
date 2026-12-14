@@ -269,6 +269,20 @@ def _included(configs: list[Path]) -> list[Path]:
     return found
 
 
+def git_symlinks(git_dir: Path) -> list[Path]:
+    """Symlinks in the parts of `.git` sessions may write. Git never creates them there; host
+    git would follow one and write a ref or reflog outside the sandbox (security round 6)."""
+    found = []
+    for part in GIT_WRITABLE:
+        top = git_dir / part
+        if top.is_symlink():
+            found.append(top)
+            continue
+        for root, dirs, files in os.walk(top):
+            found += [Path(root) / n for n in (*dirs, *files) if (Path(root) / n).is_symlink()]
+    return sorted(found)
+
+
 def _stop_group(proc: subprocess.Popen[str], grace_s: float = 10) -> None:
     """SIGTERM the session's process group, SIGKILL it after `grace_s`, and never wait forever
     on a pipe that an escaped descendant still holds."""
@@ -297,6 +311,7 @@ class LocalHost:
         return (
             "git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
             "-c", "protocol.allow=never", *allow,
+            "-c", "core.alternateRefsCommand=true",
         )  # fmt: skip
 
     def _run(self, *args: str, cwd: Path | None = None, timeout: int = 120) -> str:
@@ -342,6 +357,7 @@ class LocalHost:
         if path.exists():
             raise HostError(f"worktree {path} already exists")
         self.cfg.worktree_dir.mkdir(parents=True, exist_ok=True)
+        self._refuse_planted_git_files()
         git = self._git()
         self._run(
             *git, "fetch", "--quiet", self.push_url, "+refs/heads/main:refs/remotes/origin/main"
@@ -363,18 +379,31 @@ class LocalHost:
         files = [common / "config", home / ".gitconfig", xdg / "git" / "config"]
         # Must stay absent: it would redirect the repository (host git also pins GIT_DIR).
         files.append(common / "commondir")
+        # Must stay absent too: alternates make host fetch run git in a session-chosen repo.
+        files.append(common / "objects" / "info" / "alternates")
         for folder in (common / "hooks", self.cfg.repo_dir / "scripts" / "conveyor"):
             if folder.is_dir():
                 files += sorted(p for p in folder.rglob("*") if "__pycache__" not in p.parts)
         files += sorted(common.glob("worktrees/*/config.worktree"))
         files.append(self.cfg.repo_dir / "Makefile")
+        # Modules that `PYTHONPATH=scripts` puts ahead of the standard library (json.py,
+        # sitecustomize.py, ...) in the host process.
+        scripts = self.cfg.repo_dir / "scripts"
+        files += sorted(p for p in scripts.glob("*") if p.is_file()) if scripts.is_dir() else []
         files += _included(files[:3])
         # One line per file, so a tripped latch can name what changed.
         lines = []
         for f in files:
             body = f.read_bytes() if f.is_file() else b"<absent>"
             lines.append(f"{hashlib.sha256(body).hexdigest()}  {f}")
+        lines += [f"symlink  {link}" for link in git_symlinks(common)]
         return "\n".join(lines)
+
+    def _refuse_planted_git_files(self) -> None:
+        """Checked right before host git writes refs: symlinks or alternates in .git."""
+        common = self.cfg.repo_dir / ".git"
+        if git_symlinks(common) or (common / "objects" / "info" / "alternates").exists():
+            raise HostError("the repository's .git holds a symlink or alternates; not touching it")
 
     def _author(self) -> tuple[str, str]:
         """The checkout's git author, for the session's commits (the relay keys on the pusher)."""
@@ -424,6 +453,7 @@ class LocalHost:
         tip must carry the relay trailer. Fixed URL and refspec, never main; no hooks, no
         fsmonitor."""
         del worktree  # deliberately unused: see above
+        self._refuse_planted_git_files()
         git = self._git()
         ref = f"refs/heads/{branch}"
         try:

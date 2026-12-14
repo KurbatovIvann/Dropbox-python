@@ -37,8 +37,14 @@ also gets `--settings` (command-line settings outrank user and project files) th
 
 Host git pins `GIT_DIR`/`GIT_COMMON_DIR` to the checkout's `.git`, fetches and pushes the
 fixed URL `https://github.com/KurbatovIvann/Dropbox-python.git` (so `origin` may be SSH),
-allows only the `https` transport (`protocol.allow=never`), and runs without hooks or fsmonitor; the trust latch also
-requires `.git/commondir` to stay absent.
+allows only the `https` transport (`protocol.allow=never`), sets
+`core.alternateRefsCommand=true`, and runs without hooks or fsmonitor. Before any host git
+command that writes refs, it refuses if `.git/refs`, `logs`, `worktrees` or `objects` holds a
+symlink or `objects/info/alternates` exists (git never creates them; host git would follow a
+planted symlink and write outside the sandbox). The trust latch also records those symlinks
+and requires `.git/commondir` and `alternates` to stay absent, and it covers every top-level
+file in `scripts/`, which `PYTHONPATH=scripts` puts ahead of the standard library
+(`python -P` keeps the checkout root off `sys.path`).
 
 Sessions never write a directory the host loads code from. The host's own caches
 (`~/.cache/uv`, the pnpm store, corepack) hardlink into the checkout's `.venv` and

@@ -425,3 +425,63 @@ def test_fetch_ignores_the_origin_url(clone: Path, tmp_path: Path) -> None:
     host = host_for(clone, tmp_path)
     git("remote", "set-url", "origin", "git@github.com:o/r.git", cwd=clone)
     assert host.create_worktree("dro-1-x").is_dir()
+
+
+@pytest.mark.parametrize("plant", ["reflog", "refs_dir", "alternates"])
+def test_planted_git_links_stop_host_git(clone: Path, tmp_path: Path, plant: str) -> None:
+    """A session may write .git/refs, logs and objects; a symlink there would make host git
+    write outside the sandbox, and alternates would run git in a session repo (round 6)."""
+    other = tmp_path / "other"  # main moves on origin, so a host fetch would write the ref
+    git("clone", "-q", str(tmp_path / "origin"), str(other))
+    git("-c", "user.name=o", "-c", "user.email=o@o", "commit", "-q", "--allow-empty",
+        "-m", "moved", cwd=other)  # fmt: skip
+    git("push", "-q", "origin", "main", cwd=other)
+    host = host_for(clone, tmp_path)
+    trusted = host.git_fingerprint()
+    target = tmp_path / "outside"
+    dot_git = clone / ".git"
+    if plant == "reflog":
+        log = dot_git / "logs" / "refs" / "remotes" / "origin" / "main"
+        log.unlink()
+        log.symlink_to(target)
+    elif plant == "refs_dir":
+        target.mkdir()
+        refs = dot_git / "refs" / "remotes" / "origin"
+        for child in refs.iterdir():
+            child.unlink()
+        refs.rmdir()
+        refs.symlink_to(target, target_is_directory=True)
+    else:
+        (dot_git / "objects" / "info" / "alternates").write_text(f"{target}\n")
+    assert host.git_fingerprint() != trusted
+    with pytest.raises(HostError, match="symlink or alternates"):
+        host.create_worktree("dro-1-x")
+    with pytest.raises(HostError, match="symlink or alternates"):
+        host.push_branch(clone, "main")
+    assert not target.is_file() and not (target / "main").exists()
+
+
+def test_production_host_allows_only_https(tmp_path: Path) -> None:
+    host = LocalHost(Config(repo_dir=tmp_path, state_dir=tmp_path / "state"))
+    assert host.protocols == ("https",)
+    assert host.push_url.startswith("https://github.com/")
+
+
+def test_host_git_ignores_planted_hooks(clone: Path, tmp_path: Path) -> None:
+    host = host_for(clone, tmp_path)
+    marker = tmp_path / "hook-ran"
+    hook = clone / ".git" / "hooks" / "post-checkout"
+    hook.write_text(f"#!/bin/sh\ntouch {marker}\n")
+    hook.chmod(0o755)
+    git("config", "core.hooksPath", str(clone / ".git" / "hooks"), cwd=clone)
+    host.create_worktree("dro-1-x")
+    assert not marker.exists()
+
+
+def test_allow_read_never_reopens_conveyor_state(tmp_path: Path) -> None:
+    state = tmp_path / "state"
+    settings = json.loads(
+        locked_settings(tmp_path / "repo", state, toolchain_dirs(hidden=(state,)))
+    )
+    reopened = settings["sandbox"]["filesystem"]["allowRead"]
+    assert not any(Path(d).is_relative_to(state) or state.is_relative_to(Path(d)) for d in reopened)

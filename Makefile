@@ -157,7 +157,7 @@ fe-smoke-user: fe-install ## Production smoke incl. the smoke user (needs E2E_BA
 # No secret: needs a signed-in `gh` and `claude` (with its Linear MCP); docs/runbooks/conveyor.md.
 # Stdlib only: run outside the project venv, whose site-packages a session could reach
 # through shared package caches (security review of #44); -s drops the user site too.
-CONVEYOR := PYTHONPATH=scripts $(UV) run --no-project --isolated --python 3.13 python -s -m conveyor
+CONVEYOR := PYTHONPATH=scripts $(UV) run --no-project --isolated --python 3.13 python -s -P -m conveyor
 conveyor: ## Run one conveyor pass (claims at most one issue)
 	$(CONVEYOR)
 conveyor-dry-run: ## Print what the conveyor would claim; change nothing
