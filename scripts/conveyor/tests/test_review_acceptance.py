@@ -9,6 +9,7 @@ import pytest
 import conveyor.__main__ as cli
 from conveyor.config import Config
 from conveyor.conveyor import Conveyor
+from conveyor.host import HostError
 from conveyor.pulls import AgentPull, Verdict, parse_pull
 from conveyor.review import is_test_path
 from conveyor.state import RunLog, single_run
@@ -543,6 +544,38 @@ def test_c6_at_most_one_pr_reviewed_per_pass(cfg: Config, tmp_path: Path) -> Non
     host = FakeHost(tmp_path, pulls=[pull(), other])
     run(cfg, host)
     assert {s.prompt.split("#", 1)[1].split()[0] for s in host.sessions} == {"7"}
+
+
+def test_c6_refused_qa_pushes_use_up_qa_tries_not_the_daily_cap(
+    cfg: Config, tmp_path: Path
+) -> None:
+    """A QA that keeps committing a path it may not push counts as a failed try: after
+    `review_attempts` passes QA is left for a human and the other roles go on."""
+    refused = HostError("changed a path outside the tests")
+    labelled = frozenset({"preview"})
+    for _ in range(cfg.review_attempts):
+        host = FakeHost(tmp_path, pulls=[pull(labels=labelled)], ff_error=refused)
+        run(cfg, host)
+        assert roles(host) == ["role qa"]
+        assert host.dispatched == []  # nothing relayed for a refused push
+    host = FakeHost(tmp_path, pulls=[pull(labels=labelled)], ff_error=refused)
+    run(cfg, host)
+    assert "role qa" not in roles(host)
+    assert roles(host) == ["role reviewer", "role security"]
+    assert [e["context"] for e in find(cfg, "review_stuck", pr=7, sha=SHA)] == ["qa"]
+
+
+def test_c6_ready_check_reads_no_comments(cfg: Config, tmp_path: Path) -> None:
+    """Role sessions can write Linear comments, so the check before marking ready reads only
+    structured fields of the issue and the project."""
+    pr = pull(draft=True, qa="success", ai_review="success", security_review="success")
+    host = FakeHost(tmp_path, pulls=[pr])
+    run(cfg, host)
+    check = next(s for s in host.sessions if "about to mark it ready" in s.prompt)
+    assert check.tools, "the check must be able to read Linear"
+    assert not any("comment" in t.lower() for t in check.tools)
+    assert not any(t.split("(")[0] in {"Bash", "Edit", "Write", "WebFetch"} for t in check.tools)
+    assert "ready #7" in host.calls
 
 
 def test_bot_constant_matches_config(cfg: Config) -> None:
