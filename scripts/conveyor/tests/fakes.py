@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -28,6 +29,7 @@ class FakeHost:
     worktree_error: Exception | None = None
     push_error: Exception | None = None
     git_dir_error: Exception | None = None
+    clean_problems: list[str] = field(default_factory=list)
     fingerprints: list[str] = field(default_factory=lambda: ["same"])
     isolation: list[str] = field(default_factory=list)  # problems prepare_sessions reports
     prepared: int = 0
@@ -47,6 +49,10 @@ class FakeHost:
         if self.worktree_error:
             raise self.worktree_error
         return self.root / branch
+
+    def clean(self, branches: Sequence[str]) -> tuple[list[str], list[str]]:
+        self.calls.append(f"clean {','.join(branches)}")
+        return list(branches), self.clean_problems
 
     def git_fingerprint(self) -> str:
         return self.fingerprints.pop(0) if len(self.fingerprints) > 1 else self.fingerprints[0]

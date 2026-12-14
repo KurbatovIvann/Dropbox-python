@@ -20,16 +20,17 @@ from pathlib import Path
 
 from conveyor.claim import Claim, ClaimError, parse_claim
 from conveyor.config import CLAIM_TOOLS, PICK_TOOLS, REPORT_TOOLS, Config
-from conveyor.host import Host, HostError, Session, SessionResult
+from conveyor.host import FetchError, Host, HostError, Session, SessionResult
 from conveyor.state import RunLog
 
 Out = Callable[[str], None]
 WORK_STAGES = ("claim", "implement", "report")
 WORK_PER_PASS = len(WORK_STAGES)
 TRUST_FILE = "trusted.fingerprint"
-# Written when host git could not make a worktree. Something in the checkout is broken or
+# Written when git could not make a worktree. Something in the checkout is broken or
 # planted (security round 8, A4), so every later claim would end the same way: halt the
-# conveyor, not just the issue, until a human looks and runs `make conveyor-trust`.
+# conveyor, not just the issue, until a human looks and runs `make conveyor-trust`. A failed
+# fetch of main does not halt (DRO-76): the claim stays pending and the next pass resumes it.
 HALT_FILE = "halted"
 
 PICK_PROMPT = """You run headless, started by the conveyor (DRO-74). This session only READS
@@ -185,8 +186,15 @@ class Conveyor:
                 self.out(f"{exc}; remove it and see where it pointed, then retry; nothing done")
                 self.log.write("untrusted", reason=str(exc))
                 return False
-        if not dry_run and not self._trusted():
-            return False
+        if not dry_run:
+            try:
+                trusted = self._trusted()
+            except OSError as exc:  # an unreadable file is a change too (QA round 9)
+                self.out(f"cannot read what the trust latch covers ({exc}); nothing done")
+                self.log.write("untrusted", reason=f"unreadable: {exc}")
+                return False
+            if not trusted:
+                return False
         return self._budget_left(dry_run) and self._isolated(dry_run)
 
     def _isolated(self, dry_run: bool) -> bool:
@@ -206,6 +214,30 @@ class Conveyor:
         (self.cfg.state_dir / TRUST_FILE).write_text(self.host.git_fingerprint() + "\n")
         (self.cfg.state_dir / HALT_FILE).unlink(missing_ok=True)
         self.log.write("trusted")
+
+    def clean(self) -> int:
+        """Remove the worktrees and session branches whose work is on GitHub (`pushed`), then
+        prune the sessions' package caches. Keeps every other worktree: a pending push or
+        claim, and work parked with needs-human, which a human may still want to read."""
+        cleaned = {
+            str(b)
+            for r in self.log.records()
+            if r["event"] == "cleaned"
+            for b in r.get("branches", [])
+        }
+        keep = {b for b in (self.log.pending_push(), self.log.pending_claim()) if b}
+        pushed = [
+            str(r.get("branch", ""))
+            for r in self.log.records()
+            if r["event"] == "pushed" and r.get("branch")
+        ]
+        branches = sorted(set(pushed) - cleaned - {branch for _, branch in keep})
+        removed, problems = self.host.clean(branches)
+        self.log.write("cleaned", branches=removed, problems=problems)
+        for problem in problems:
+            self.out(problem)
+        self.out(f"removed {len(removed)} finished worktree(s) and pruned the session caches")
+        return 1 if problems else 0
 
     def _trusted(self) -> bool:
         """Refuse to run any git command if what the host trusts changed since it was recorded,
@@ -227,15 +259,25 @@ class Conveyor:
         return False
 
     def _budget_left(self, dry_run: bool) -> bool:
-        """Daily caps (UTC) and the back-off after an idle pick. The dry run, started by hand,
-        obeys the caps but not the back-off, and logs nothing."""
-        work, cap = self.log.sessions_today(WORK_STAGES), self.cfg.daily_session_cap
+        """Daily caps (a day ends at midnight in `cfg.timezone`) and the back-off after an
+        idle pick. The dry run, started by hand, obeys the caps but not the back-off, and logs
+        nothing."""
+        tz, zone = self.cfg.tz, self.cfg.timezone
+        work = self.log.sessions_today(WORK_STAGES, tz=tz)
+        cap = self.cfg.daily_session_cap
         if work + WORK_PER_PASS > cap:
-            self.out(f"daily work session cap reached ({work}/{cap}); nothing claimed")
+            self.out(
+                f"daily work session cap reached ({work}/{cap}); nothing claimed until "
+                f"midnight {zone}"
+            )
             return False
-        picks, pick_cap = self.log.sessions_today(("pick", "check")), self.cfg.daily_pick_cap
+        picks = self.log.sessions_today(("pick", "check"), tz=tz)
+        pick_cap = self.cfg.daily_pick_cap
         if picks >= pick_cap:
-            self.out(f"daily pick cap reached ({picks}/{pick_cap}); nothing claimed")
+            self.out(
+                f"daily pick cap reached ({picks}/{pick_cap}); nothing claimed until "
+                f"midnight {zone}"
+            )
             return False
         idle = self.log.last_idle_pick()
         if (
@@ -243,7 +285,7 @@ class Conveyor:
             and idle
             and (datetime.now(UTC) - idle).total_seconds() < self.cfg.idle_backoff_s
         ):
-            self.out(f"last pick found nothing at {idle:%H:%M} UTC; backing off")
+            self.out(f"last pick found nothing at {idle.astimezone(tz):%H:%M} {zone}; backing off")
             return False
         return True
 
@@ -318,6 +360,10 @@ class Conveyor:
         try:
             worktree = self.host.create_worktree(claim.branch)
             fingerprint = self.host.git_fingerprint()
+        except FetchError as exc:  # not the checkout's fault: retry, do not halt (DRO-76)
+            self.out(f"{claim.issue}: could not fetch main; the next pass retries the claim")
+            self.log.write("fetch_failed", issue=claim.issue, detail=_detail(exc))
+            return 1
         except (HostError, OSError) as exc:
             self.log.write("worktree_failed", issue=claim.issue, detail=_detail(exc))
             self.cfg.state_dir.mkdir(parents=True, exist_ok=True)

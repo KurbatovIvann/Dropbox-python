@@ -1,0 +1,12 @@
+# Weekly cleanup (DRO-76): worktrees whose branch was pushed, then the session caches.
+[Unit]
+Description=dbx conveyor: remove finished worktrees and prune session caches
+Documentation=file://@REPO_DIR@/docs/runbooks/conveyor.md
+
+[Service]
+Type=oneshot
+WorkingDirectory=@REPO_DIR@
+Environment=PATH=@PATH@
+ExecStart=/usr/bin/make --no-print-directory conveyor-clean
+TimeoutStartSec=1h
+Nice=15

@@ -1,4 +1,5 @@
-"""CLI: `uv run python -m conveyor [--dry-run]` with PYTHONPATH=scripts (see `make conveyor`).
+"""CLI: `python -m conveyor [--dry-run|--smoke|--clean|--trust]` with PYTHONPATH=scripts
+(see `make conveyor`).
 
 One pass: claim at most one ready issue and run the Implementer on it. Settings come from
 `CONVEYOR_*` variables (docs/runbooks/conveyor.md). No secret: Linear is reached through the
@@ -27,6 +28,9 @@ def _trust(conveyor: Conveyor) -> int:
     except HostError as exc:
         _out(f"not trusted: {exc}; remove it and see where it pointed first")
         return 1
+    except OSError as exc:  # e.g. a chmod 000 config.worktree (QA round 9 of #44)
+        _out(f"not trusted: cannot read {exc.filename or exc}; fix its permissions first")
+        return 1
     _out("current git config, hooks and conveyor code recorded as trusted")
     return 0
 
@@ -42,6 +46,16 @@ def _smoke(cfg: Config) -> int:
     return 1 if problem else 0
 
 
+def _clean(conveyor: Conveyor, cfg: Config) -> int:
+    """Remove finished worktrees and prune the session caches (weekly timer, DRO-76)."""
+    try:
+        with single_run(cfg.state_dir):
+            return conveyor.clean()
+    except AlreadyRunning as exc:
+        _out(f"a conveyor pass holds {exc}; cleaning next time")
+        return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="conveyor", description=__doc__)
     mode = parser.add_mutually_exclusive_group()
@@ -55,6 +69,11 @@ def main(argv: list[str] | None = None) -> int:
         "push nothing",
     )
     mode.add_argument(
+        "--clean",
+        action="store_true",
+        help="remove worktrees whose branch was pushed and prune the session package caches",
+    )
+    mode.add_argument(
         "--trust",
         action="store_true",
         help="record the current git config, hooks and conveyor code as trusted, then exit",
@@ -66,10 +85,10 @@ def main(argv: list[str] | None = None) -> int:
         _out(f"configuration error: {exc}")
         return 2
     conveyor = Conveyor(cfg, LocalHost(cfg), RunLog(cfg.state_dir), _out)
-    if args.trust:
-        return _trust(conveyor)
-    if args.smoke:
-        return _smoke(cfg)
+    if args.trust or args.smoke or args.clean:
+        return (
+            _trust(conveyor) if args.trust else _smoke(cfg) if args.smoke else _clean(conveyor, cfg)
+        )
     if args.dry_run:  # no lock: a dry run writes nothing, so it cannot collide
         return conveyor.run(dry_run=True)
     try:

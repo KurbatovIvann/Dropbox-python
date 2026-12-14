@@ -1,7 +1,33 @@
 # Runbook: the conveyor
 
 Owner: Ivan (the conveyor runs on his WSL with his `gh` sign-in; sessions use the `claude`
-sign-in of the user `dbx-agent`). Source: DRO-74 (one pass), DRO-87 (session user). The systemd timer, caps and the full runbook come with DRO-76.
+sign-in of the user `dbx-agent`). Source: DRO-74 (one pass), DRO-87 (session user), DRO-76
+(timer, caps by Kyiv day, cleanup, this runbook).
+
+## Quick start (once, on WSL)
+
+From the checkout (`/home/kurba/projects/dropbox-python`, on an up-to-date `main`):
+
+```sh
+make conveyor-setup
+```
+
+That is the whole manual part. It asks for your sudo password once, then:
+
+1. creates the session user `dbx-agent` (`make conveyor-session-user`, details in "Setup on WSL");
+2. if `dbx-agent`'s Linear MCP is not connected yet, opens `claude` as `dbx-agent`: type
+   `/login` (browser sign-in), then `/mcp` → `linear` → Authenticate, then `/exit`;
+3. checks git ≥ 2.29, `gh auth status`, the Linear MCP, and the repository variable
+   `AGENTS_PAUSED` (creates it as `false` if it is missing; leaves `true` alone);
+4. runs `make conveyor-smoke` (one real sandboxed session as `dbx-agent`, pushes nothing);
+5. only if all of that passed, installs and starts the systemd user timers.
+
+If step 1 printed "WSL settings changed", run `wsl --shutdown` in Windows PowerShell, reopen
+WSL and run `make conveyor-setup` again (every step is safe to repeat).
+
+Day to day you need only: **pause** (Linear label `agents-paused`, or `AGENTS_PAUSED=true`),
+**logs** (`journalctl --user -u dbx-conveyor -f`), and **stop the timers**
+(`make conveyor-uninstall`).
 
 The conveyor holds **no secret**. Every Linear read and write happens inside a `claude` session
 through the Linear MCP server of `dbx-agent`'s signed-in CLI; the program itself only handles the lock,
@@ -92,7 +118,9 @@ helper or askpass, and `pushInsteadOf` sends pushes to GitHub to `/dev/null`.
    `make conveyor-trust`. Worktrees are created with `--no-track`, so a claim itself never
    changes `.git/config`.
 3. **Budgets.** Work sessions (claim, implement, report) have a daily cap, and a pass needs
-   room for all three. Pick sessions have their own cap, and after a pick that found nothing
+   room for all three. A day is a calendar day in Europe/Kyiv (`CONVEYOR_TIMEZONE`): when a cap
+   is reached the pass prints `daily ... cap reached (n/cap); nothing claimed until midnight
+   Europe/Kyiv` to the journal and starts nothing. Pick sessions have their own cap, and after a pick that found nothing
    or a claim that answered `SKIPPED`, the next passes back off for `idle_backoff_s`, so idle
    polls cannot use up the day.
 4. **Resume.** If an earlier pass stopped on the kill switch after the Implementer finished
@@ -111,7 +139,11 @@ helper or askpass, and `pushInsteadOf` sends pushes to GitHub to `/dev/null`.
    `**Claim · Implementer** · branch dro-<n>-<slug>`; answers `CLAIMED` or `SKIPPED`. Any other
    ending goes to a human (step 10), because the program already knows the issue.
 7. **Worktree.** Re-checks `AGENTS_PAUSED`, then, as `dbx-agent` in its own clone,
+   `git fetch origin main` and
    `git worktree add --no-track -b <branch> ~/conveyor/worktrees/<branch> origin/main`.
+   A failed fetch (network down, GitHub 5xx, WSL woke without network) logs `fetch_failed`
+   and leaves the claim pending: the next pass resumes it. A failed `worktree add` halts the
+   conveyor (see "When something goes wrong").
 8. **Implementer** in the worktree (it first checks that its claim still stands) with `--max-turns`, `--permission-mode dontAsk`,
    an explicit `--allowedTools` list and a wall-clock timeout. It only commits; the last commit
    carries the trailer `Agent-PR: open`.
@@ -136,7 +168,62 @@ writes nothing, not even the run log, and ignores the idle back-off. Linear sess
 with `--permission-mode dontAsk`, so their allowlists hold; the Implementer uses the configured
 mode (`dontAsk` or `acceptEdits`).
 
+## The timers (DRO-76)
+
+`make conveyor-install` (part of `make conveyor-setup`) writes four systemd **user** units to
+`~/.config/systemd/user/` from `scripts/conveyor/systemd/`, filling in the checkout path and a
+`PATH` built from where `make`, `uv`, `gh` and `git` live (never the Windows part of WSL's
+`PATH`), and enables the two timers:
+
+| Unit | When | Runs |
+| -- | -- | -- |
+| `dbx-conveyor.timer` → `.service` | every 15 min (`*:0/15`, up to 1 min jitter) | `make conveyor`: one pass |
+| `dbx-conveyor-clean.timer` → `.service` | Sundays 03:30 local time | `make conveyor-clean` |
+
+Both timers are `Persistent=true`: after the PC or WSL was off, each runs **once** when systemd
+starts again, not once per missed slot. A timer fires only while WSL runs; the installer
+enables lingering (`loginctl enable-linger`) so it does not depend on an open terminal. The
+service is a `oneshot`, so a pass that is still running when the next slot comes simply makes
+systemd skip that slot (and the lock file would stop a second pass anyway). The outer
+`TimeoutStartSec=4h` is only a backstop: the program bounds every session itself.
+
+`make conveyor-install` never enables anything unless every check and `make conveyor-smoke`
+passed; it writes no unit before that. Run it again after a change under
+`scripts/conveyor/systemd/`. Settings (`CONVEYOR_*`) for the timer go in a drop-in:
+`systemctl --user edit dbx-conveyor.service`, then `[Service]` and `Environment=CONVEYOR_...=...`.
+
+- Status and next run: `systemctl --user list-timers 'dbx-conveyor*'`
+- Logs: `journalctl --user -u dbx-conveyor -f` (each pass prints what it did, or why it did
+  nothing: `paused`, `cap reached`, `backing off`, `untrusted`, `halted`, ...); the run log
+  `~/.local/share/dbx-conveyor/state/runs.jsonl` has the details.
+- One pass now: `systemctl --user start dbx-conveyor` (or `make conveyor` in a terminal).
+- Stop and remove the timers: `make conveyor-uninstall` (keeps worktrees, caches, run log).
+
+**After pulling a new `main`.** If the pull changed `scripts/conveyor/`, `scripts/*`, the
+`Makefile` or git config, every pass logs `untrusted` until you review the change and run
+`make conveyor-trust`. If it changed `scripts/conveyor/systemd/`, also run
+`make conveyor-install`.
+
+## Cleaning up
+
+Every worktree holds a full `.venv` and `node_modules` (copy mode, about 1 GB), and the
+sessions' uv cache and pnpm store under `~dbx-agent/conveyor/session/` only grow.
+`make conveyor-clean` (weekly by timer, or by hand) takes the pass lock, then as `dbx-agent`:
+
+1. removes the worktree and the local branch of every branch the run log shows as `pushed`
+   (its work is on GitHub), skipping a pending push or claim;
+2. `git worktree prune` in its clone;
+3. `uv cache prune` and `pnpm store prune` on the sessions' own cache and store (the session
+   environment points `UV_CACHE_DIR` and `npm_config_store_dir` there).
+
+It keeps worktrees of work parked with `needs-human`: remove those by hand once a human has
+looked (see "An issue got `needs-human`"). Each run logs `cleaned` with the branches removed.
+
 ## Setup on WSL
+
+`make conveyor-setup` runs all of this. The steps, for when one of them needs a repeat:
+
+- **git 2.29 or newer** (host git uses `fetch --no-auto-maintenance`); Ubuntu 24.04 ships 2.43.
 
 ### Session user (once)
 
@@ -178,7 +265,8 @@ WSL, and set `CONVEYOR_ALLOW_WSL_INTEROP=false` so a pass refuses while interop 
 - The Claude Code sandbox needs `bubblewrap` and `socat` (installed by step 1 above); without
   them every session refuses to start.
 - Sessions use `~dbx-agent/conveyor/session/gh-empty` as an empty `GH_CONFIG_DIR`.
-- **Smoke test before enabling the timer (DRO-76):** `make conveyor-smoke`, as Ivan. It runs
+- **Smoke test before enabling the timer:** `make conveyor-smoke`, as Ivan; `make
+  conveyor-install` runs it itself and enables nothing if it fails. It runs
   the isolation probe, makes a throwaway worktree in `dbx-agent`'s clone, starts one real
   sandboxed Implementer session as `dbx-agent` (exactly as the conveyor does: `sudo`, `env -i`,
   the locked `--settings`) that runs `make check-fast` and commits, then exports and fetches
@@ -198,8 +286,9 @@ WSL, and set `CONVEYOR_ALLOW_WSL_INTEROP=false` so a pass refuses while interop 
 | `CONVEYOR_SESSION_HOME` | `/home/<session user>` | Its home: clone at `conveyor/repo`, worktrees at `conveyor/worktrees`, caches at `conveyor/session` |
 | `CONVEYOR_ALLOW_WSL_INTEROP` | `true` | `false`: refuse to run while WSL interop is on |
 | `CONVEYOR_STATE_DIR` | `~/.local/share/dbx-conveyor/state` | `runs.jsonl` and `conveyor.lock` |
-| `CONVEYOR_DAILY_SESSION_CAP` | `9` | Work sessions (claim, implement, report) per UTC day |
-| `CONVEYOR_DAILY_PICK_CAP` | `40` | Read-only sessions (pick, resume check) per UTC day |
+| `CONVEYOR_DAILY_SESSION_CAP` | `9` | Work sessions (claim, implement, report) per day |
+| `CONVEYOR_DAILY_PICK_CAP` | `40` | Read-only sessions (pick, resume check) per day |
+| `CONVEYOR_TIMEZONE` | `Europe/Kyiv` | Where a "day" for the caps starts and ends (IANA name) |
 | `CONVEYOR_IDLE_BACKOFF_S` | `3600` | Pause after a pick that found nothing |
 | `CONVEYOR_PICK_MAX_TURNS` | `30` | `--max-turns` for the pick and report sessions |
 | `CONVEYOR_PICK_TIMEOUT_S` | `600` | Wall-clock limit for the pick and report sessions |
@@ -215,8 +304,8 @@ WSL, and set `CONVEYOR_ALLOW_WSL_INTEROP=false` so a pass refuses while interop 
 `runs.jsonl` holds one JSON object per line: `paused`, `trusted`, `untrusted`, `unsafe` (the
 isolation probe's findings), `session_start` and `session_end` (stage
 `pick|check|claim|implement|report`, outcome `success|failure|timeout|max_turns`, session id, turns,
-seconds), `pick_answer` (`none|claim|invalid|skipped|paused`), `claimed`, `worktree_failed`, `push_pending`,
-`halted`, `pushed`, `push_refused` (with the local git detail), `outcome` (PR URL or null), `needs_human`,
+seconds), `pick_answer` (`none|claim|invalid|skipped|paused`), `claimed`, `fetch_failed`, `worktree_failed`, `push_pending`,
+`halted`, `cleaned`, `pushed`, `push_refused` (with the local git detail), `outcome` (PR URL or null), `needs_human`,
 `needs_human_failed`. Linear only ever gets fixed wording, never git or session output.
 
 ## Known limits
@@ -246,17 +335,26 @@ session can read (its worktree and home files not on the deny lists) could be po
 ## When something goes wrong
 
 - **Stop everything:** add the project label `agents-paused` in Linear, or set `AGENTS_PAUSED`
-  to `true`. A running session is not interrupted; kill it with
-  `sudo -u dbx-agent pkill -KILL -U dbx-agent`.
+  to `true` (`gh variable set AGENTS_PAUSED --body true`). A running session is not
+  interrupted; kill it with `sudo -u dbx-agent pkill -KILL -U dbx-agent`. A label-only pause
+  costs at most one read-only session per back-off period (an idle answer). To stop the timer
+  itself: `make conveyor-uninstall`.
+- **`cap reached` in the journal:** normal; the conveyor starts again after midnight Kyiv time.
+  To see today's count: `grep session_start ~/.local/share/dbx-conveyor/state/runs.jsonl | tail`.
+- **`fetch_failed`:** `dbx-agent` could not fetch `main` (network). Nothing to do: the claim
+  stays pending and the next pass with network resumes it.
 - **An issue got `needs-human`:** read the handoff comment and the matching `session_end` line,
   fix the issue or the environment, undo the claim (assignee, claim comment, In Progress → Todo,
   `sudo -u dbx-agent git -C ~dbx-agent/conveyor/repo worktree remove --force <path>` and
   `... branch -D <branch>`), then remove `needs-human`.
+- **`untrusted` with "cannot read":** a file the trust latch covers is unreadable (for example
+  a `chmod 000` `config.worktree`). Fix its permissions, check why it changed, then run
+  `make conveyor-trust`.
 - **"the session user is not isolated":** the message lists what the probe found; fix it (most
   often re-run `make conveyor-session-user`) and run `make conveyor-dry-run`.
 - **Exit 2:** a setting is missing or unsafe; the message names it.
-- **`halted`:** `dbx-agent` could not create a worktree in its clone (`worktree_failed`), so every later claim
-  would fail the same way. The conveyor refuses every pass until `make conveyor-trust`. Read
+- **`halted`:** `dbx-agent` could not create a worktree in its clone (`worktree_failed`; a
+  failed fetch of `main` does not halt), so every later claim would fail the same way. The conveyor refuses every pass until `make conveyor-trust`. Read
   `<state_dir>/halted`, fix `dbx-agent`'s clone (or delete it and re-run `make conveyor-session-user`) (and handle the parked issue as for `needs-human`),
   then trust.
 - **`untrusted` with a symlink, alternates or unreadable directory in `.git`:** something

@@ -18,7 +18,8 @@ FE := $(PNPM) --dir $(FE_DIR)
         fe-install fe-format fe-format-check fe-lint fe-typecheck fe-test fe-check fe-check-fast \
         fe-build fe-dev fe-e2e fe-e2e-install fe-smoke fe-smoke-user \
         lint typecheck test-backend test-frontend security sec-secrets be-audit fe-audit \
-        hooks-install be-fix-files fe-fix-files sec-secrets-staged conveyor conveyor-dry-run conveyor-trust conveyor-smoke conveyor-session-user
+        hooks-install be-fix-files fe-fix-files sec-secrets-staged conveyor conveyor-dry-run conveyor-trust conveyor-smoke conveyor-session-user \
+        conveyor-clean conveyor-setup conveyor-install conveyor-uninstall
 
 help: ## Show available targets
 	@grep -hE '^[a-zA-Z_-]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "}; {printf "  %-18s %s\n", $$1, $$2}'
@@ -169,6 +170,15 @@ conveyor-smoke: ## One real sandboxed session as the session user (make check-fa
 	$(CONVEYOR) --smoke
 conveyor-session-user: ## One-time (asks for sudo): create the dbx-agent user that sessions run as
 	sudo bash scripts/conveyor/setup-session-user.sh
+conveyor-clean: ## Remove worktrees whose branch was pushed; prune the session package caches
+	$(CONVEYOR) --clean
+# DRO-76: the timers. Each install re-runs the checks and `conveyor-smoke` before enabling.
+conveyor-setup: conveyor-session-user ## All of the one-time WSL setup: session user, its login, timers
+	bash scripts/conveyor/systemd/install.sh --login
+conveyor-install: ## Check, run conveyor-smoke, then enable the 15-minute timer (systemd --user)
+	bash scripts/conveyor/systemd/install.sh
+conveyor-uninstall: ## Stop and remove the conveyor timers
+	bash scripts/conveyor/systemd/install.sh --uninstall
 
 # ---------------------------------------------------------------- CI gates
 # One target per required CI check (.github/workflows/ci.yml, DRO-8). The CI job names equal

@@ -8,7 +8,7 @@ import pytest
 
 from conveyor.config import CLAIM_TOOLS, PICK_TOOLS, REPORT_TOOLS, Config
 from conveyor.conveyor import Conveyor
-from conveyor.host import HostError, SessionResult
+from conveyor.host import FetchError, HostError, SessionResult
 from conveyor.state import RunLog
 
 from .fakes import FakeHost, ok
@@ -372,3 +372,66 @@ def test_sessions_work_in_the_session_users_clone(cfg: Config, tmp_path: Path) -
     linear = [s for s in host.sessions if s.agent == "implementer" and s.cwd != tmp_path / BRANCH]
     assert linear and all(s.cwd == cfg.agent_clone for s in linear)
     assert all(not s.cwd.is_relative_to(cfg.repo_dir / "scripts") for s in host.sessions)
+
+
+def test_failed_fetch_of_main_retries_without_halting(cfg: Config, tmp_path: Path) -> None:
+    """Network down or GitHub 5xx is not a planted checkout: no halt, no needs-human; the next
+    pass resumes the claim (DRO-76)."""
+    host = FakeHost(tmp_path, worktree_error=FetchError("could not fetch main"))
+    out = run(cfg, host)
+    assert out[-1] == "exit 1" and "report" not in host.calls
+    assert events(cfg)[-1] == "fetch_failed"
+    assert not (cfg.state_dir / "halted").exists()
+    host.calls.clear()
+    host.worktree_error = None
+    run(cfg, host)
+    assert host.calls[:2] == [f"worktree {BRANCH}", "implement"]
+
+
+def test_unreadable_trusted_file_refuses_the_pass_without_a_traceback(
+    cfg: Config, tmp_path: Path
+) -> None:
+    """chmod 000 on a file the latch hashes (QA round 9 of #44)."""
+    host = FakeHost(tmp_path)
+    run(cfg, FakeHost(tmp_path))  # records trust
+    host.git_fingerprint = lambda: (_ for _ in ()).throw(PermissionError(13, "denied"))  # type: ignore[method-assign]
+    assert run(cfg, host)[-1] == "exit 0"
+    assert host.calls == [] and events(cfg)[-1] == "untrusted"
+
+
+def test_caps_reset_at_midnight_in_kyiv(cfg: Config, tmp_path: Path) -> None:
+    """22:30 UTC on Dec 14 is 00:30 on Dec 15 in Kyiv: yesterday's sessions no longer count."""
+    log = RunLog(cfg.state_dir)
+    cfg.state_dir.mkdir(parents=True)
+    with log.path.open("a") as f:
+        for _ in range(cfg.daily_session_cap):
+            f.write(json.dumps({"at": "2026-12-14T21:30:00+00:00", "event": "session_start",
+                                "stage": "implement"}) + "\n")  # fmt: skip
+    kyiv_next_day = datetime(2026, 12, 14, 22, 30, tzinfo=UTC)
+    before = datetime(2026, 12, 14, 21, 45, tzinfo=UTC)
+    assert log.sessions_today(("implement",), now=before, tz=cfg.tz) == cfg.daily_session_cap
+    assert log.sessions_today(("implement",), now=kyiv_next_day, tz=cfg.tz) == 0
+    assert log.sessions_today(("implement",), now=kyiv_next_day) == cfg.daily_session_cap  # UTC
+
+
+def test_cap_reached_message_names_the_reset(cfg: Config, tmp_path: Path) -> None:
+    log = RunLog(cfg.state_dir)
+    for _ in range(cfg.daily_session_cap):
+        log.write("session_start", stage="claim")
+    host = FakeHost(tmp_path)
+    out = run(cfg, host)
+    assert "cap reached" in out[0] and "midnight Europe/Kyiv" in out[0] and host.calls == []
+
+
+def test_clean_removes_only_pushed_branches_once(cfg: Config, tmp_path: Path) -> None:
+    log = RunLog(cfg.state_dir)
+    log.write("pushed", issue="DRO-1", branch="dro-1-a")
+    log.write("claimed", issue="DRO-2", branch="dro-2-b")
+    log.write("needs_human", issue="DRO-3", branch="dro-3-c")
+    host = FakeHost(tmp_path)
+    conveyor = Conveyor(cfg, host, log, lambda _: None)
+    assert conveyor.clean() == 0
+    assert conveyor.clean() == 0
+    assert host.calls == ["clean dro-1-a", "clean "]
+    host.clean_problems = ["uv cache prune: failed"]
+    assert conveyor.clean() == 1

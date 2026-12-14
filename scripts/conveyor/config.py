@@ -9,6 +9,7 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 ROOT = Path(__file__).resolve().parents[2]
 _DATA = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share")) / "dbx-conveyor"
@@ -69,7 +70,9 @@ class Config:
     allow_wsl_interop: bool = True
     sudo_bin: str = "/usr/bin/sudo"  # not settable from the environment; tests use a fake
     # Work sessions (claim, implement, report) and pick sessions have separate daily budgets,
-    # so idle polls answering NONE cannot use up the day (review of #44).
+    # so idle polls answering NONE cannot use up the day (review of #44). A day is a calendar
+    # day in `timezone` (DRO-76: the caps reset at midnight in Kyiv).
+    timezone: str = "Europe/Kyiv"
     daily_session_cap: int = 9
     daily_pick_cap: int = 40
     idle_backoff_s: int = 3600
@@ -85,7 +88,7 @@ class Config:
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> Config:
         e = os.environ if env is None else env
-        strings = ("repo", "claude_bin", "permission_mode", "session_user")
+        strings = ("repo", "claude_bin", "permission_mode", "session_user", "timezone")
         paths = ("repo_dir", "state_dir", "session_home")
         ints = (
             "daily_session_cap",
@@ -116,6 +119,10 @@ class Config:
         return replace(cls(), **changes).validated()  # type: ignore[arg-type]
 
     @property
+    def tz(self) -> ZoneInfo:
+        return ZoneInfo(self.timezone)
+
+    @property
     def agent_home(self) -> Path:
         return self.session_home or Path("/home") / self.session_user
 
@@ -140,6 +147,10 @@ class Config:
             raise ConfigError(
                 f"sessions must not run as {self.session_user!r}: use a dedicated user (DRO-87)"
             )
+        try:
+            self.tz  # noqa: B018 - load it once, so a bad name fails before any pass
+        except (ZoneInfoNotFoundError, ValueError) as exc:
+            raise ConfigError(f"time zone {self.timezone!r} is unknown (install tzdata)") from exc
         if self.permission_mode not in SAFE_PERMISSION_MODES:
             raise ConfigError(f"permission mode {self.permission_mode!r} is not allowed")
         positive = ("daily_session_cap", "daily_pick_cap", "pick_max_turns", "max_turns")
