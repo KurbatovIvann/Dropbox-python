@@ -66,7 +66,8 @@ helper or askpass, and `pushInsteadOf` sends pushes to GitHub to `/dev/null`.
    `false`**: missing or unreadable counts as paused. The Linear label `agents-paused` is checked
    by each session before any Linear write.
 2. **Trust latch.** First the program walks `.git/{objects,refs,logs,worktrees}` without
-   following links: any symlink, any directory it cannot list or that is not `rwx` for its
+   following links: any symlink, FIFO, socket or other non-regular file, any directory it
+   cannot list or that is not `rwx` for its
    owner, and an `objects/info/alternates` file stop the pass (log `untrusted`)
    before git runs, and `make conveyor-trust` refuses to record them. Then it hashes the files
    that steer its own git commands or its code: the checkout's `.git/config`, `~/.gitconfig`,
@@ -97,7 +98,9 @@ helper or askpass, and `pushInsteadOf` sends pushes to GitHub to `/dev/null`.
    the `agents-paused` label, moves exactly that issue to In Progress, assigns itself and posts
    `**Claim · Implementer** · branch dro-<n>-<slug>`; answers `CLAIMED` or `SKIPPED`. Any other
    ending goes to a human (step 10), because the program already knows the issue.
-7. **Worktree.** Re-checks `AGENTS_PAUSED`, fetches `main` from the fixed https URL, then
+7. **Worktree.** Re-checks `AGENTS_PAUSED`, fetches `main` from the fixed https URL (host git
+   never runs auto gc or maintenance: `gc.auto=0`, `maintenance.auto=false`,
+   `--no-auto-maintenance`, because a detached gc would outlive the pass), then
    `git -c core.hooksPath=/dev/null -c core.fsmonitor=false worktree add --no-track -b <branch> <worktree_dir>/<branch> origin/main`.
 8. **Implementer** in the worktree (it first checks that its claim still stands) with `--max-turns`, `--permission-mode dontAsk`,
    an explicit `--allowedTools` list and a wall-clock timeout. It only commits; the last commit
@@ -168,7 +171,7 @@ mode (`dontAsk` or `acceptEdits`).
 `runs.jsonl` holds one JSON object per line: `paused`, `trusted`, `untrusted`, `session_start` and `session_end` (stage
 `pick|check|claim|implement|report`, outcome `success|failure|timeout|max_turns`, session id, turns,
 seconds), `pick_answer` (`none|claim|invalid|skipped|paused`), `claimed`, `worktree_failed`, `push_pending`,
-`pushed`, `push_refused` (with the local git detail), `outcome` (PR URL or null), `needs_human`,
+`halted`, `pushed`, `push_refused` (with the local git detail), `outcome` (PR URL or null), `needs_human`,
 `needs_human_failed`. Linear only ever gets fixed wording, never git or session output.
 
 ## Known limits
@@ -206,6 +209,10 @@ session can read (its worktree and home files not on the deny lists) could be po
   fix the issue or the environment, undo the claim (assignee, claim comment, In Progress → Todo,
   `git worktree remove` and delete the branch), then remove `needs-human`.
 - **Exit 2:** a setting is missing or unsafe; the message names it.
+- **`halted`:** host git could not create a worktree (`worktree_failed`), so every later claim
+  would fail the same way. The conveyor refuses every pass until `make conveyor-trust`. Read
+  `<state_dir>/halted`, fix the checkout (and handle the parked issue as for `needs-human`),
+  then trust.
 - **`untrusted` with a symlink, alternates or unreadable directory in `.git`:** a
   session planted it. Do not run `make conveyor-trust` (it refuses anyway). Look where the link
   points (`ls -l`) and whether anything was written there, delete it, then pause the agents and

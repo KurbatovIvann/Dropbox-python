@@ -266,6 +266,46 @@ def test_worktree_failure_means_needs_human(cfg: Config, tmp_path: Path) -> None
     assert host.calls == ["pick", "claim", f"worktree {BRANCH}", "report"]
 
 
+def test_worktree_failure_halts_the_conveyor_until_trust(cfg: Config, tmp_path: Path) -> None:
+    """A broken or planted checkout would fail every claim: stop, not park issue after issue
+    (security round 8, A4)."""
+    host = FakeHost(tmp_path, worktree_error=HostError("git worktree: fifo"))
+    run(cfg, host)
+    host.calls.clear()
+    host.worktree_error = None
+    out = run(cfg, host)
+    assert host.calls == [] and "halted" in out[0] and events(cfg)[-1] == "halted"
+    Conveyor(cfg, host, RunLog(cfg.state_dir), print).trust()
+    run(cfg, host)
+    assert "implement" in host.calls
+
+
+def test_unreadable_fingerprint_after_the_session_still_hands_off(
+    cfg: Config, tmp_path: Path
+) -> None:
+    """An OSError there must not crash the pass and orphan the claim (security round 8, A5)."""
+    host = FakeHost(tmp_path)
+    calls = 0
+    real = host.git_fingerprint
+
+    def fingerprint() -> str:
+        nonlocal calls
+        calls += 1
+        if calls > 2:  # trust on first run, then before the session; fails after it
+            raise PermissionError(13, "denied")
+        return real()
+
+    host.git_fingerprint = fingerprint  # type: ignore[method-assign]
+    assert run(cfg, host)[-1] == "exit 1"
+    assert "push" not in " ".join(host.calls) and host.calls[-1] == "report"
+
+
+def test_os_error_in_the_preflight_scan_refuses_the_pass(cfg: Config, tmp_path: Path) -> None:
+    host = FakeHost(tmp_path, git_dir_error=PermissionError(13, "denied"))
+    assert run(cfg, host)[-1] == "exit 0"
+    assert host.calls == [] and "untrusted" in events(cfg)
+
+
 @pytest.mark.parametrize(("used", "runs"), [(6, True), (7, False), (9, False)])
 def test_work_cap_needs_room_for_a_whole_pass(
     cfg: Config, tmp_path: Path, used: int, runs: bool

@@ -274,7 +274,8 @@ def _included(configs: list[Path]) -> list[Path]:
 def git_symlinks(git_dir: Path) -> list[Path]:
     """Paths in the parts of `.git` sessions may write that host git must not touch: symlinks
     (host git would follow one and write a ref or reflog outside the sandbox, security round
-    6), directories that are not rwx for the owner (they could hide a symlink from the scan,
+    6), FIFOs, sockets and other non-regular files (git blocks on a FIFO, round 8),
+    directories that are not rwx for the owner (they could hide a symlink from the scan,
     round 7) and anything the scan could not read. Git creates none of these. Fails closed."""
     found: list[Path] = []
 
@@ -296,7 +297,8 @@ def git_symlinks(git_dir: Path) -> list[Path]:
                 if stat.S_IMODE(here.lstat().st_mode) & stat.S_IRWXU != stat.S_IRWXU:
                     found.append(here)
                     continue
-                found += [here / n for n in (*dirs, *files) if (here / n).is_symlink()]
+                found += [here / n for n in dirs if (here / n).is_symlink()]
+                found += [here / n for n in files if not stat.S_ISREG((here / n).lstat().st_mode)]
             except OSError:
                 found.append(here)
     return sorted(set(found))
@@ -331,6 +333,10 @@ class LocalHost:
             "git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
             "-c", "protocol.allow=never", *allow,
             "-c", "core.alternateRefsCommand=true",
+            # No auto gc/maintenance: `fetch` would start a detached `gc --auto` that outlives
+            # the timeout and runs `worktree prune`/`prune` while a session plants symlinks
+            # (security round 8).
+            "-c", "gc.auto=0", "-c", "maintenance.auto=false",
         )  # fmt: skip
 
     def _run(self, *args: str, cwd: Path | None = None, timeout: int = 120) -> str:
@@ -379,7 +385,8 @@ class LocalHost:
         self.check_git_dir()
         git = self._git()
         self._run(
-            *git, "fetch", "--quiet", self.push_url, "+refs/heads/main:refs/remotes/origin/main"
+            *git, "fetch", "--quiet", "--no-auto-maintenance",
+            self.push_url, "+refs/heads/main:refs/remotes/origin/main",
         )  # fmt: skip
         # --no-track: tracking would add a [branch] section to .git/config, which the trust
         # latch covers, so every pass after a claim would refuse to run.

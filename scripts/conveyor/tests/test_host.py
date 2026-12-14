@@ -502,6 +502,8 @@ def test_host_git_pins_every_hardening_option(clone: Path, tmp_path: Path) -> No
         "core.fsmonitor=false",
         "protocol.allow=never",
         "core.alternateRefsCommand=true",
+        "gc.auto=0",
+        "maintenance.auto=false",
     ):
         assert f"-c {pin}" in argv
     assert "ext.allow" not in argv and "ssh.allow" not in argv
@@ -549,14 +551,14 @@ def test_dir_without_search_bit_is_reported_not_raised(
     """A listable dir without x lists names but cannot lstat them (QA round 8): the scan and
     check_git_dir must report it, never crash the pass with PermissionError."""
     locked = clone / ".git" / "refs" / "heads"
-    real_is_symlink = Path.is_symlink
+    real_lstat = Path.lstat
 
-    def is_symlink(self: Path) -> bool:
+    def lstat(self: Path) -> os.stat_result:
         if os.geteuid() == 0 and self.parent == locked:  # root ignores modes: simulate
             raise PermissionError(13, "denied", str(self))
-        return real_is_symlink(self)
+        return real_lstat(self)
 
-    monkeypatch.setattr(Path, "is_symlink", is_symlink)
+    monkeypatch.setattr(Path, "lstat", lstat)
     locked.chmod(mode)
     try:
         assert locked in git_symlinks(clone / ".git")
@@ -575,3 +577,30 @@ def test_check_git_dir_turns_any_scan_error_into_a_refusal(
     monkeypatch.setattr("conveyor.host.git_symlinks", boom)
     with pytest.raises(HostError):
         host_for(clone, tmp_path).check_git_dir()
+
+
+def test_git_scan_flags_fifos_and_other_non_regular_files(clone: Path) -> None:
+    """Host git blocks on a FIFO planted as a ref or reflog (security round 8, A4)."""
+    fifo = clone / ".git" / "logs" / "refs" / "heads" / "planted"
+    os.mkfifo(fifo)
+    assert fifo in git_symlinks(clone / ".git")
+
+
+def test_host_fetch_never_starts_auto_gc(clone: Path, tmp_path: Path) -> None:
+    """A detached `gc --auto` after fetch outlives the timeout and runs `worktree prune`
+    while a session plants symlinks (security round 8, F1). Make auto gc due, then fetch."""
+    git("config", "gc.auto", "1", cwd=clone)
+    git("config", "gc.autoDetach", "false", cwd=clone)
+    bucket = clone / ".git" / "objects" / "17"
+    n = 0
+    while len(list(bucket.glob("*"))) < 3:  # gc --auto samples objects/17
+        blob = subprocess.run(
+            ["git", "hash-object", "-w", "--stdin"],  # noqa: S607
+            cwd=clone, input=f"blob {n}\n", text=True, capture_output=True, check=True,
+        )  # fmt: skip
+        assert blob.returncode == 0
+        n += 1
+    loose = sorted(bucket.glob("*"))
+    host_for(clone, tmp_path).create_worktree("dro-1-x")
+    assert sorted(bucket.glob("*")) == loose
+    assert not list((clone / ".git" / "objects" / "pack").glob("*.pack"))

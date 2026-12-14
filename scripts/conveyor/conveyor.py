@@ -27,6 +27,10 @@ Out = Callable[[str], None]
 WORK_STAGES = ("claim", "implement", "report")
 WORK_PER_PASS = len(WORK_STAGES)
 TRUST_FILE = "trusted.fingerprint"
+# Written when host git could not make a worktree. Something in the checkout is broken or
+# planted (security round 8, A4), so every later claim would end the same way: halt the
+# conveyor, not just the issue, until a human looks and runs `make conveyor-trust`.
+HALT_FILE = "halted"
 
 PICK_PROMPT = """You run headless, started by the conveyor (DRO-74). This session only READS
 Linear: change nothing, write no code, run no commands.
@@ -168,10 +172,16 @@ class Conveyor:
             if not dry_run:
                 self.log.write("paused", reason=reason)
             return False
+        halt = self.cfg.state_dir / HALT_FILE
+        if not dry_run and halt.exists():
+            reason = halt.read_text().strip()
+            self.out(f"halted: {reason}; fix the checkout, then run `make conveyor-trust`")
+            self.log.write("halted", reason=reason)
+            return False
         if not dry_run:  # before any Linear write: a claim would only end in needs-human
             try:
                 self.host.check_git_dir()
-            except HostError as exc:
+            except (HostError, OSError) as exc:
                 self.out(f"{exc}; remove it and see where it pointed, then retry; nothing done")
                 self.log.write("untrusted", reason=str(exc))
                 return False
@@ -185,6 +195,7 @@ class Conveyor:
         self.host.check_git_dir()
         self.cfg.state_dir.mkdir(parents=True, exist_ok=True)
         (self.cfg.state_dir / TRUST_FILE).write_text(self.host.git_fingerprint() + "\n")
+        (self.cfg.state_dir / HALT_FILE).unlink(missing_ok=True)
         self.log.write("trusted")
 
     def _trusted(self) -> bool:
@@ -300,6 +311,10 @@ class Conveyor:
             fingerprint = self.host.git_fingerprint()
         except (HostError, OSError) as exc:
             self.log.write("worktree_failed", issue=claim.issue, detail=_detail(exc))
+            self.cfg.state_dir.mkdir(parents=True, exist_ok=True)
+            (self.cfg.state_dir / HALT_FILE).write_text(
+                f"host git could not create the worktree for {claim.branch}: {_detail(exc)}\n"
+            )
             return self._stop(claim, f"could not create the worktree ({exc})")
         session = Session(
             agent="implementer",
@@ -315,7 +330,11 @@ class Conveyor:
             self.out(f"paused while {claim.issue} ran; branch {claim.branch} not pushed yet")
             self.log.write("push_pending", issue=claim.issue, branch=claim.branch)
             return 0
-        if self.host.git_fingerprint() != fingerprint:
+        try:
+            changed = self.host.git_fingerprint() != fingerprint
+        except OSError:  # an unreadable file is a change too: refuse, with a handoff
+            changed = True
+        if changed:
             self.log.write("push_refused", issue=claim.issue, error="fingerprint changed")
             reason = "git config, hooks or conveyor code changed during the session; not pushed"
             return self._stop(claim, reason)
