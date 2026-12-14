@@ -61,7 +61,10 @@ def agent_home(tmp_path: Path, clone: Path) -> Path:
     """The session user's home, with its own clone at ~/conveyor/repo (as the setup script
     leaves it)."""
     home = tmp_path / "agent"
-    git("clone", "-q", str(tmp_path / "origin"), str(home / "conveyor" / "repo"))
+    repo = home / "conveyor" / "repo"
+    git("clone", "-q", str(tmp_path / "origin"), str(repo))
+    git("config", "user.name", "Session Test", cwd=repo)  # CI has no global identity
+    git("config", "user.email", "session@example.test", cwd=repo)
     return home
 
 
