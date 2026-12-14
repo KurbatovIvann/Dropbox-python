@@ -201,6 +201,11 @@ class HostError(RuntimeError):
         self.detail = detail
 
 
+class FetchError(HostError):
+    """Fetching main failed (network down, GitHub 5xx, WSL woke without network). Nothing in
+    the checkout is suspect, so the conveyor retries later instead of halting (DRO-76)."""
+
+
 @dataclass(frozen=True)
 class Session:
     """One headless `claude -p` run of a role. Generic, so later stages (QA, review, Steward,
@@ -240,6 +245,7 @@ class Host(Protocol):
     def paused_variable(self) -> bool: ...
     def prepare_sessions(self) -> list[str]: ...
     def create_worktree(self, branch: str) -> Path: ...
+    def clean(self, branches: Sequence[str]) -> tuple[list[str], list[str]]: ...
     def git_fingerprint(self) -> str: ...
     def check_git_dir(self) -> None: ...
     def run_session(self, session: Session) -> SessionResult: ...
@@ -581,7 +587,10 @@ class LocalHost:
         the branch or the directory already exists."""
         cfg = self.cfg
         path = cfg.worktree_dir / branch
-        self._agent_run("git", "fetch", "--quiet", "origin", "main", cwd=cfg.agent_clone)
+        try:
+            self._agent_run("git", "fetch", "--quiet", "origin", "main", cwd=cfg.agent_clone)
+        except HostError as exc:
+            raise FetchError("could not fetch main", exc.detail) from exc
         self._agent_run(
             "git", "worktree", "add", "--quiet", "--no-track", "-b", branch, str(path),
             "origin/main", cwd=cfg.agent_clone,
@@ -827,6 +836,43 @@ class LocalHost:
                 clone = self.cfg.agent_clone
                 self._agent_run("git", "worktree", "remove", "--force", path, cwd=clone)
                 self._agent_run("git", "branch", "-D", branch, cwd=clone)
+
+    def clean(self, branches: Sequence[str]) -> tuple[list[str], list[str]]:
+        """As the session user: remove the worktrees and local branches of `branches` (work
+        that is already on GitHub), prune stale worktree entries, then prune the sessions'
+        own uv cache and pnpm store (copy mode puts a full `.venv` and `node_modules` in every
+        worktree, and the caches grow forever otherwise). Returns the branches removed and one
+        line per step that failed; the rest still runs."""
+        cfg = self.cfg
+        clone = cfg.agent_clone
+        removed: list[str] = []
+        problems: list[str] = []
+        for branch in branches:
+            path = cfg.worktree_dir / branch
+            try:
+                if path.exists():
+                    self._agent_run("git", "worktree", "remove", "--force", str(path), cwd=clone)
+                with contextlib.suppress(HostError):  # already gone: nothing to delete
+                    self._agent_run(
+                        "git", "show-ref", "--verify", "--quiet", f"refs/heads/{branch}", cwd=clone
+                    )
+                    self._agent_run("git", "branch", "-D", "--quiet", branch, cwd=clone)
+                removed.append(branch)
+            except (HostError, OSError) as exc:
+                problems.append(f"could not remove {branch}: {exc}")
+        # The sessions' own caches only: session_env points UV_CACHE_DIR and the pnpm store
+        # there. pnpm comes from the clone's packageManager pin through corepack.
+        steps = (
+            ("git", "worktree", "prune"),
+            ("uv", "cache", "prune"),
+            ("pnpm", "store", "prune"),
+        )
+        for step in steps:
+            try:
+                self._agent_run(*step, cwd=clone, timeout=900)
+            except (HostError, OSError) as exc:
+                problems.append(f"{' '.join(step)}: {exc}")
+        return removed, problems
 
     def pull_request_url(self, branch: str) -> str | None:
         """The PR for `branch`. The agent-pr relay opens it about a minute after the push."""

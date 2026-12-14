@@ -16,6 +16,7 @@ import pytest
 from conveyor import host as host_module
 from conveyor.config import Config, ConfigError
 from conveyor.host import (
+    FetchError,
     HostError,
     LocalHost,
     Session,
@@ -894,3 +895,27 @@ def test_host_fetch_never_starts_auto_gc(clone: Path, agent_home: Path, tmp_path
             cwd=clone, input=pack.read_bytes(), capture_output=True, check=True,
         ).stdout.decode()  # fmt: skip
         assert not blobs & set(index.split())
+
+
+def test_failed_fetch_of_main_is_a_fetch_error(
+    clone: Path, agent_home: Path, tmp_path: Path
+) -> None:
+    """The conveyor retries a FetchError instead of halting (DRO-76)."""
+    host = host_for(clone, tmp_path)
+    repo = agent_home / "conveyor" / "repo"
+    git("remote", "set-url", "origin", str(tmp_path / "gone"), cwd=repo)
+    with pytest.raises(FetchError):
+        host.create_worktree("dro-1-x")
+
+
+def test_clean_removes_worktree_and_branch_as_the_session_user(
+    clone: Path, agent_home: Path, tmp_path: Path
+) -> None:
+    host = host_for(clone, tmp_path)
+    path = host.create_worktree("dro-1-x")
+    removed, problems = host.clean(["dro-1-x", "dro-9-never-existed"])
+    repo = agent_home / "conveyor" / "repo"
+    assert removed == ["dro-1-x", "dro-9-never-existed"]
+    assert not path.exists() and "dro-1-x" not in git("branch", "--list", cwd=repo)
+    # Only the cache prunes may fail here (no uv or pnpm in the test session user's PATH).
+    assert all(p.startswith(("uv cache prune", "pnpm store prune")) for p in problems)

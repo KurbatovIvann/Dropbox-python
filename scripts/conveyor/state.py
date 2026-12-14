@@ -7,7 +7,7 @@ import json
 import os
 from collections.abc import Collection, Iterator
 from contextlib import contextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, tzinfo
 from pathlib import Path
 from typing import Any
 
@@ -55,18 +55,31 @@ class RunLog:
         return out
 
     def sessions_today(
-        self, stages: Collection[str] | None = None, now: datetime | None = None
+        self,
+        stages: Collection[str] | None = None,
+        now: datetime | None = None,
+        tz: tzinfo = UTC,
     ) -> int:
-        """Sessions started today (UTC), optionally only of `stages`. Started, not finished: a
-        crashed run still counts. A torn line counts against every cap, never for it."""
-        today = (now or datetime.now(UTC)).date().isoformat()
+        """Sessions started today, optionally only of `stages`. "Today" is the calendar day in
+        `tz` (the conveyor uses Europe/Kyiv, Ivan's day). Started, not finished: a crashed run
+        still counts. A torn line or a start without a readable time counts against every cap,
+        never for it."""
+        today = (now or datetime.now(UTC)).astimezone(tz).date()
         count = 0
         for rec in self.records():
-            if rec["event"] == "torn" or (
-                rec["event"] == "session_start"
-                and str(rec.get("at", "")).startswith(today)
-                and (stages is None or rec.get("stage") in stages)
+            if rec["event"] == "torn":
+                count += 1
+                continue
+            if rec["event"] != "session_start" or (
+                stages is not None and rec.get("stage") not in stages
             ):
+                continue
+            try:
+                at = datetime.fromisoformat(str(rec["at"]))
+            except (KeyError, ValueError):
+                count += 1
+                continue
+            if (at if at.tzinfo else at.replace(tzinfo=UTC)).astimezone(tz).date() == today:
                 count += 1
         return count
 

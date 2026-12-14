@@ -1,0 +1,18 @@
+# One conveyor pass (DRO-76). Installed by `make conveyor-install`, which fills in the @...@
+# placeholders; see docs/runbooks/conveyor.md. Started by dbx-conveyor.timer.
+[Unit]
+Description=dbx conveyor: one pass of the agent pipeline
+Documentation=file://@REPO_DIR@/docs/runbooks/conveyor.md
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=@REPO_DIR@
+Environment=PATH=@PATH@
+ExecStartPre=@PREFLIGHT@ @REPO_DIR@
+ExecStart=/usr/bin/make --no-print-directory conveyor
+# The Implementer may take CONVEYOR_TIMEOUT_S (3 h) plus the claim, report and PR wait. The
+# program bounds every session itself; this is only the outer stop.
+TimeoutStartSec=4h
+Nice=10

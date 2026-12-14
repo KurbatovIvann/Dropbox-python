@@ -235,7 +235,7 @@ class ReviewStage:
         return False
 
     def _budget_left(self, needed: int) -> bool:
-        used, cap = self.log.sessions_today(STAGES), self.cfg.daily_review_cap
+        used, cap = self.log.sessions_today(STAGES, tz=self.cfg.tz), self.cfg.daily_review_cap
         if used + needed > cap:
             self.out(f"daily review session cap reached ({used}/{cap}); no review")
             return False
@@ -256,7 +256,7 @@ class ReviewStage:
         held = self.log.find("ready_held", pr=pr.number, sha=pr.sha)
         if held and not self._older(held[-1], self.cfg.idle_backoff_s):
             return False
-        picks = self.log.sessions_today(("pick", "check"))
+        picks = self.log.sessions_today(("pick", "check"), tz=self.cfg.tz)
         if picks >= self.cfg.daily_pick_cap:
             self.out(f"daily pick cap reached ({picks}); PR #{pr.number} not marked ready")
             return False

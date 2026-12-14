@@ -63,8 +63,15 @@ def test_implementer_has_no_github_and_narrow_linear() -> None:
         {"CONVEYOR_SESSION_USER": "root"},
         {"CONVEYOR_SESSION_USER": "../etc"},
         {"CONVEYOR_ALLOW_WSL_INTEROP": "yes"},
+        {"CONVEYOR_TIMEZONE": "Mars/Olympus_Mons"},
+        {"CONVEYOR_TIMEZONE": "../../etc/passwd"},
     ],
 )
 def test_bad_settings_are_refused(env: dict[str, str]) -> None:
     with pytest.raises(ConfigError):
         Config.from_env(env)
+
+
+def test_caps_follow_kyiv_by_default() -> None:
+    assert Config.from_env({}).timezone == "Europe/Kyiv"
+    assert Config.from_env({"CONVEYOR_TIMEZONE": "UTC"}).tz.key == "UTC"

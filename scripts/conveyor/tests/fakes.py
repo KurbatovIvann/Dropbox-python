@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import subprocess
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -66,6 +67,7 @@ class FakeHost:
     worktree_error: Exception | None = None
     push_error: Exception | None = None
     git_dir_error: Exception | None = None
+    clean_problems: list[str] = field(default_factory=list)
     fingerprints: list[str] = field(default_factory=lambda: ["same"])
     isolation: list[str] = field(default_factory=list)  # problems prepare_sessions reports
     prepared: int = 0
@@ -115,6 +117,10 @@ class FakeHost:
         if self.worktree_error:
             raise self.worktree_error
         return self.root / branch
+
+    def clean(self, branches: Sequence[str]) -> tuple[list[str], list[str]]:
+        self.calls.append(f"clean {','.join(branches)}")
+        return list(branches), self.clean_problems
 
     def git_fingerprint(self) -> str:
         return self.fingerprints.pop(0) if len(self.fingerprints) > 1 else self.fingerprints[0]
@@ -225,6 +231,30 @@ class FakeHost:
 
     def main_file(self, path: str) -> str | None:
         return self.main_files.get(path)
+
+
+def main_checkout(root: Path) -> Path:
+    """A checkout on a clean main equal to origin/main, as the timer preflight requires."""
+    origin, repo = root / "origin.git", root / "checkout"
+    ident = [
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@example.test",
+        "-c",
+        "init.defaultBranch=main",
+    ]
+
+    def git(*args: str, cwd: Path | None = None) -> None:
+        subprocess.run(["git", *ident, *args], check=True, capture_output=True, cwd=cwd)  # noqa: S603, S607
+
+    git("init", "-q", "--bare", str(origin))
+    git("clone", "-q", str(origin), str(repo))
+    (repo / "README").write_text("x\n")
+    git("add", "README", cwd=repo)
+    git("commit", "-q", "-m", "init", cwd=repo)
+    git("push", "-q", "origin", "main", cwd=repo)
+    return repo
 
 
 __all__ = ["HostError"]

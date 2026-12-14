@@ -1,0 +1,14 @@
+# Every 15 minutes, one conveyor pass (DRO-76). Persistent=true: after the PC or WSL was off,
+# one catch-up pass at start, not one per missed slot.
+[Unit]
+Description=dbx conveyor every 15 minutes
+
+[Timer]
+OnCalendar=*:0/15
+Persistent=true
+RandomizedDelaySec=60
+AccuracySec=1min
+Unit=dbx-conveyor.service
+
+[Install]
+WantedBy=timers.target

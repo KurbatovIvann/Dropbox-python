@@ -431,7 +431,7 @@ class Steward:
 
     def run(self, dry_run: bool) -> int | None:  # noqa: PLR0911 - one return per outcome
         """Fix at most one PR. None: nothing to do here, the pass goes on to its other stages."""
-        used, cap = self.log.sessions_today(STAGES), self.cfg.daily_steward_cap
+        used, cap = self.log.sessions_today(STAGES, tz=self.cfg.tz), self.cfg.daily_steward_cap
         if used + 2 > cap:  # a fix may need a report session after it
             self.out(f"daily Steward session cap reached ({used}/{cap})")
             return None
