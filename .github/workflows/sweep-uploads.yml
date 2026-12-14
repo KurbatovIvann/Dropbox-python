@@ -1,0 +1,71 @@
+# Hourly stale-upload sweep against production (DRO-41; the job itself is DRO-38).
+#
+# Runs `python -m dbx.jobs.sweep_uploads` once: uploads whose presigned URL expired more than
+# 24 hours ago are either counted (the object landed with the reserved size) or their object is
+# deleted, confirmed gone, and the reservation released. Logic and diagnostics live in
+# scripts/deploy/sweep.sh. Exit 1 (some uploads failed, retried next hour) and exit 2 (config
+# error) fail the run.
+#
+# Credentials (least privilege):
+#   DBX_DATABASE_URL           production environment secret: the pooled Neon URL of the DML
+#                              role dbx_app (the URL Vercel has as DATABASE_URL). The script
+#                              refuses the DDL role and the owner role.
+#   BACKUP_R2_ACCESS_KEY_ID /  the R2 token on bucket dbx-prod that backups already use; the
+#   BACKUP_R2_SECRET_ACCESS_KEY sweep needs HEAD and DELETE on that bucket only.
+#
+# Security: only `production` environment secrets, each in the one step that needs it; the
+# database URL is masked before use and never printed. The environment accepts runs from main
+# only; schedules always run on main.
+name: sweep-uploads
+
+on:
+  schedule:
+    # Hourly at :17 (off the hour: GitHub delays scheduled runs at :00).
+    - cron: "17 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One sweep at a time; a running sweep is never cancelled (it would only retry next run, but
+# there is no reason to interrupt a batch).
+concurrency:
+  group: sweep-uploads
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  UV_VERSION: "0.11.32"
+  DBX_ENVIRONMENT: production
+  DBX_STORAGE_ENDPOINT_URL: https://49276fd4d6b30c86d5f5d066739fb2e0.r2.cloudflarestorage.com
+  DBX_STORAGE_BUCKET: dbx-prod
+
+jobs:
+  sweep:
+    name: sweep
+    environment: production
+    # Gated by AGENTS_PAUSED: the sweep deletes objects and changes quota counters in production.
+    # Pausing it during an incident keeps the evidence as it is; the only cost is that abandoned
+    # reservations wait until the next run after the pause.
+    if: github.ref == 'refs/heads/main' && vars.AGENTS_PAUSED != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+      # Runtime dependencies only: no dev tools in a job that holds production secrets.
+      - name: Install the backend
+        run: uv sync --frozen --no-dev
+      - name: Sweep expired uploads
+        env:
+          DBX_DATABASE_URL: ${{ secrets.DBX_DATABASE_URL }}
+          DBX_STORAGE_ACCESS_KEY_ID: ${{ secrets.BACKUP_R2_ACCESS_KEY_ID }}
+          DBX_STORAGE_SECRET_ACCESS_KEY: ${{ secrets.BACKUP_R2_SECRET_ACCESS_KEY }}
+        run: scripts/deploy/sweep.sh
