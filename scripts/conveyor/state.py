@@ -105,3 +105,11 @@ class RunLog:
             ):
                 pending.pop(issue, None)
         return next(iter(pending.items()), None)
+
+    def find(self, event: str, **fields: object) -> list[dict[str, Any]]:
+        """Records of `event` whose fields equal `fields`, oldest first."""
+        return [
+            r
+            for r in self.records()
+            if r["event"] == event and all(r.get(k) == v for k, v in fields.items())
+        ]

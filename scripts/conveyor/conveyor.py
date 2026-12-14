@@ -21,6 +21,7 @@ from pathlib import Path
 from conveyor.claim import Claim, ClaimError, parse_claim
 from conveyor.config import CLAIM_TOOLS, PICK_TOOLS, REPORT_TOOLS, Config
 from conveyor.host import Host, HostError, Session, SessionResult
+from conveyor.review import ReviewStage
 from conveyor.state import RunLog
 
 Out = Callable[[str], None]
@@ -112,11 +113,21 @@ class Conveyor:
     out: Out
 
     def run(self, dry_run: bool) -> int:
-        """One pass. Exit code: 0 done or nothing to do, 1 a step failed."""
-        if not self._may_start(dry_run):
+        """One pass. Exit code: 0 done or nothing to do, 1 a step failed.
+
+        Order: gates (kill switch, halt, .git, trust), a resumed push or claim, the review
+        stage (at most one PR's roles), then the pick under its own budgets."""
+        if not self._gates(dry_run):
             return 0
-        if not dry_run and (resumed := self._resume()) is not None:
-            return resumed
+        if not dry_run and (self.log.pending_push() or self.log.pending_claim()):
+            # Resumed work obeys the work caps and the back-off, like a new claim.
+            return self._resume() if self._budget_left(dry_run) else 0
+        review = ReviewStage(self.cfg, self.host, self.log, self.out, self._session)
+        if (reviewed := review.run(dry_run)) is not None:
+            return reviewed
+        return self._pick_and_claim(dry_run) if self._budget_left(dry_run) else 0
+
+    def _pick_and_claim(self, dry_run: bool) -> int:
         try:
             claim = self._pick(dry_run)
         except ClaimError as exc:
@@ -130,15 +141,15 @@ class Conveyor:
             return 0
         return self._claim(claim)
 
-    def _resume(self) -> int | None:
-        """Finish work a kill switch interrupted: a push first, then a claim. None: nothing."""
+    def _resume(self) -> int:
+        """Finish work a kill switch interrupted: a push first, then a claim."""
         if waiting := self.log.pending_push():
             return self._resume_push(Claim(*waiting))
-        if pending := self.log.pending_claim():
-            claim = Claim(*pending)
-            self.out(f"resuming {claim.issue}: claimed earlier, never implemented")
-            return self._implement(claim)
-        return None
+        pending = self.log.pending_claim()
+        assert pending is not None  # noqa: S101 - run() checked
+        claim = Claim(*pending)
+        self.out(f"resuming {claim.issue}: claimed earlier, never implemented")
+        return self._implement(claim)
 
     def _resume_push(self, claim: Claim) -> int:
         """Push work whose push waited on the kill switch, if its claim still stands: the owner
@@ -164,8 +175,8 @@ class Conveyor:
             return 0
         return self._push(claim, self.cfg.worktree_dir / claim.branch, "resumed after pause")
 
-    def _may_start(self, dry_run: bool) -> bool:
-        """The kill switch, then the daily caps (UTC) and the back-off after an idle pick."""
+    def _gates(self, dry_run: bool) -> bool:
+        """The kill switch, a halt, a planted .git and the trust latch."""
         if self.host.paused_variable():
             reason = "the repository variable AGENTS_PAUSED is true, missing or unreadable"
             self.out(f"paused: {reason}; nothing done")
@@ -185,9 +196,7 @@ class Conveyor:
                 self.out(f"{exc}; remove it and see where it pointed, then retry; nothing done")
                 self.log.write("untrusted", reason=str(exc))
                 return False
-        if not dry_run and not self._trusted():
-            return False
-        return self._budget_left(dry_run)
+        return dry_run or self._trusted()
 
     def trust(self) -> None:
         """Record the current git config, hooks and conveyor code as trusted (by hand only).
