@@ -451,6 +451,12 @@ def test_ac4_workflow_cannot_reach_the_deploy_after_a_failed_migration() -> None
     for step in steps:
         assert not step.get("continue-on-error"), step.get("name")
     for step in steps[migrate:]:
+        if step.get("uses", "").startswith("actions/upload-artifact@"):
+            # DRO-29: the smoke trace upload may run after a failure; it runs nothing and
+            # gets no secrets, so it cannot deploy.
+            assert "run" not in step and "env" not in step, step.get("name")
+            assert step.get("if") == "failure()", step.get("name")
+            continue
         assert "if" not in step, f"{step.get('name')} could run after a failed migration"
     env = steps[migrate].get("env", {})
     assert env.get("DATABASE_URL_MIGRATIONS") == "${{ secrets.DATABASE_URL_MIGRATIONS }}"

@@ -16,7 +16,7 @@ FE := $(PNPM) --dir $(FE_DIR)
         be-install be-format be-format-check be-lint be-typecheck be-imports be-test be-check be-check-fast be-dev \
         be-migrate \
         fe-install fe-format fe-format-check fe-lint fe-typecheck fe-test fe-check fe-check-fast \
-        fe-build fe-dev fe-e2e fe-e2e-install \
+        fe-build fe-dev fe-e2e fe-e2e-install fe-smoke \
         lint typecheck test-backend test-frontend security sec-secrets be-audit fe-audit \
         hooks-install be-fix-files fe-fix-files sec-secrets-staged
 
@@ -138,6 +138,13 @@ fe-e2e-install: fe-install ## Download Playwright Chromium (once per machine)
 
 fe-e2e: fe-install ## Playwright smoke tests against a local production build
 	$(FE) e2e
+
+# The production smoke (DRO-29), called by .github/scripts/deploy.sh release with E2E_BASE_URL
+# and the smoke user (SMOKE_USER_EMAIL, SMOKE_USER_PASSWORD); the `smoke` project exists only
+# when they are set. SMOKE_OUTPUT (under web/) keeps traces of failed runs for the artifact.
+SMOKE_OUTPUT ?= test-results/smoke
+fe-smoke: fe-install ## Production smoke as the smoke user (needs E2E_BASE_URL and SMOKE_USER_*)
+	$(FE) exec playwright test --project=smoke --reporter=list,github --output=$(SMOKE_OUTPUT)
 
 # ---------------------------------------------------------------- CI gates
 # One target per required CI check (.github/workflows/ci.yml, DRO-8). The CI job names equal

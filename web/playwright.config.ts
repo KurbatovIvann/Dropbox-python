@@ -13,7 +13,21 @@ export default defineConfig({
     baseURL,
     trace: "retain-on-failure",
   },
-  projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"] } }],
+  projects: [
+    { name: "chromium", use: { ...devices["Desktop Chrome"] }, grepInvert: /@smoke-user/ },
+    // The production smoke (DRO-29, `make fe-smoke`): only with the smoke user's credentials, so
+    // `make e2e` never needs them and `--project=smoke` fails loudly without them. The spec
+    // records its own trace after the sign-in, so the password never reaches it.
+    ...(process.env.SMOKE_USER_EMAIL
+      ? [
+          {
+            name: "smoke",
+            testMatch: /smoke\.spec\.ts$/,
+            use: { ...devices["Desktop Chrome"], trace: "off" as const },
+          },
+        ]
+      : []),
+  ],
   // Without E2E_BASE_URL the tests run against a local production build.
   ...(process.env.E2E_BASE_URL
     ? {}

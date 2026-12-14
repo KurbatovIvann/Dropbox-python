@@ -6,7 +6,14 @@
 #   deploy.sh build    vercel pull + vercel build --prod (one artifact), with guards
 #   deploy.sh migrate  make be-migrate as the DDL role (DATABASE_URL_MIGRATIONS, direct URL)
 #   deploy.sh release  staged deploy (--skip-domain) -> smoke -> promote -> verify the domain
-#                      -> watch /healthz -> on failure promote the last known good deployment
+#                      -> smoke the domain -> watch /healthz -> on failure promote the last
+#                      known good deployment
+#
+# The smoke (ADR-007 step 5) is /healthz, /readyz and the browser scenario web/e2e/smoke.spec.ts
+# (`make fe-smoke`, DRO-29): sign in as the smoke user, upload a file through the UI, see it in
+# the list, delete it. It runs on the staged deployment before promote and once more on the
+# production domain right after it. A failed run leaves its Playwright trace in web/test-results/,
+# which deploy.yml uploads as an artifact.
 #
 # Rollback uses `vercel promote <last good dpl>`, never `vercel rollback`: Hobby refuses to roll
 # back more than one step, and after promote-based releases `vercel rollback` stays put (DRO-12).
@@ -14,7 +21,7 @@
 # payload.vercel_deployment_id), so it is never guessed. A rollback target is used only if
 # valid_target accepts it: a dpl_ id of a READY production deployment of this Vercel project.
 #
-# Never print VERCEL_TOKEN or the database URL. Results go to the job summary and to
+# Never print VERCEL_TOKEN, the database URL or the smoke user's credentials. Results go to the job summary and to
 # annotations (cloud agents cannot read Actions logs, only annotations).
 set -euo pipefail
 
@@ -124,6 +131,31 @@ public_ok() {
     && curl -fsS -H 'accept: text/html' "https://$PROD_DOMAIN/" | grep -q 'id="root"'
 }
 
+# The browser smoke as the smoke user against $1 (a base URL); $2 names the target. Fails
+# closed in GitHub Actions without the smoke user; elsewhere (local runs, tests without a fake
+# smoke user) it is skipped with a note.
+browser_smoke() {
+  if [[ -z "${SMOKE_USER_EMAIL:-}" || -z "${SMOKE_USER_PASSWORD:-}" ]]; then
+    if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
+      err "SMOKE_USER_EMAIL or SMOKE_USER_PASSWORD is not set in the production environment"
+      return 1
+    fi
+    note "browser smoke skipped on $2: no smoke user (not in GitHub Actions)"
+    return 0
+  fi
+  if [[ "$2" == staged && -z "${VERCEL_AUTOMATION_BYPASS_SECRET:-}" ]]; then
+    err "VERCEL_AUTOMATION_BYPASS_SECRET is not set: the browser cannot open the staged deployment"
+    return 1
+  fi
+  # Output streams to the log: the Playwright `github` reporter turns failures into annotations.
+  if E2E_BASE_URL="$1" SMOKE_OUTPUT="test-results/smoke-$2" make fe-smoke; then
+    note "browser smoke passed on $2: signed in, uploaded, listed and deleted a file"
+    return 0
+  fi
+  err "browser smoke failed on $2: Playwright trace in the run artifact smoke-traces"
+  return 1
+}
+
 gh_create() {
   jq -n --arg ref "$GITHUB_SHA" --arg task "$TASK" --arg dpl "$1" --arg url "$2" '{
       ref: $ref, task: $task, environment: "production", production_environment: true,
@@ -205,12 +237,10 @@ release() {
   note "staged $DPL with no traffic; production still serves $(serving)"
 
   retry staged_ok "$url" || fail "smoke: /api/v1/healthz failed on staged $DPL; production unchanged"
-  # /readyz is reported, not gating, until the golden-slice config and DRO-29 land.
-  if staged_get "$url" /api/v1/readyz >/dev/null 2>&1; then
-    note "staged /readyz: ready"
-  else
-    note "staged /readyz: not ready (reported only, not gating yet)"
-  fi
+  retry staged_get "$url" /api/v1/readyz >/dev/null 2>&1 \
+    || fail "smoke: /api/v1/readyz is not ready on staged $DPL; production unchanged"
+  note "staged /readyz: ready"
+  browser_smoke "$url" staged || fail "smoke: sign-in and upload failed on staged $DPL; production unchanged"
 
   GOOD=$(last_good) || GOOD=""
   if [[ -z "$GOOD" ]]; then
@@ -226,6 +256,8 @@ release() {
   vc promote "$DPL" --yes --timeout 3m >"$TMP/promote.log" 2>&1 || fail "vercel promote $DPL failed"
   wait_serving "$DPL" || fail "the production domain does not serve $DPL after promote"
   note "promoted $DPL (last known good: ${GOOD:-none})"
+  browser_smoke "https://$PROD_DOMAIN" production \
+    || fail "smoke: sign-in and upload failed on https://$PROD_DOMAIN after promote"
 
   local end=$((SECONDS + ${WATCH_SECONDS:-600}))
   while :; do
