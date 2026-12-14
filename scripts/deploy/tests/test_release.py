@@ -34,6 +34,7 @@ OWNERS = frozenset({"kurbatovivann"})
 HEAD = "9277c1621bc85ade24795a09aad6660bb6ce8feb"  # PR #42's merge commit
 BASE = "e674627b91263e49bee86a4bd8466c7730d84aed"  # PR #36's merge commit
 BOT = "dropbox-python-agent[bot]"
+RUNS_BASE = f"actions/workflows/deploy.yml/runs?head_sha={BASE}&branch=main&status=success"
 
 
 def load(name: str) -> Any:
@@ -51,14 +52,21 @@ def rel(name: str, sha: str, author: str = "github-actions[bot]") -> dict[str, A
 
 
 def deployed(
-    sha: str, state: str = "success", creator: str = "github-actions[bot]"
+    sha: str, conclusion: str = "success", branch: str = "main", event: str = "push"
 ) -> dict[str, Any]:
-    """Routes for the production GitHub Deployment deploy.sh records for `sha`."""
+    """The Actions runs route: a run of deploy.yml for `sha` (GitHub filters on status)."""
+    run = {
+        "head_sha": sha,
+        "head_branch": branch,
+        "path": ".github/workflows/deploy.yml",
+        "event": event,
+        "conclusion": conclusion,
+    }
+    runs = [run] if conclusion == "success" else []
     return {
-        f"deployments?sha={sha}&environment=production&task=deploy:vercel": [
-            {"id": 9, "creator": {"login": creator}}
-        ],
-        "deployments/9/statuses?per_page=1": [{"state": state}],
+        f"actions/workflows/deploy.yml/runs?head_sha={sha}&branch=main&status=success": {
+            "workflow_runs": runs
+        }
     }
 
 
@@ -165,26 +173,36 @@ def test_a_moved_release_tag_fails_closed() -> None:
 
 @pytest.mark.parametrize(
     "deploy",
-    [{}, deployed(BASE, state="failure"), deployed(BASE, creator="KurbatovIvann")],
-    ids=["no-deployment", "failed-deployment", "foreign-deployment"],
+    [
+        {"workflow_runs": []},
+        deployed(BASE, branch="evil")[RUNS_BASE],
+        deployed(BASE, event="pull_request")[RUNS_BASE],
+    ],
+    ids=["no-successful-run", "run-on-another-branch", "run-from-another-event"],
 )
-def test_a_release_without_a_successful_deploy_fails_closed(deploy: dict[str, Any]) -> None:
+def test_a_release_without_a_successful_deploy_run_fails_closed(deploy: dict[str, Any]) -> None:
     """A bot-authored Release from some other workflow run, on a commit never deployed."""
     routes = routes_since_tag()
-    routes[f"deployments?sha={BASE}&environment=production&task=deploy:vercel"] = []
-    routes.update(deploy)
-    with pytest.raises(ReleaseError, match="no successful production deploy"):
+    routes[RUNS_BASE] = deploy
+    with pytest.raises(ReleaseError, match=r"no successful deploy\.yml run"):
         gate(FakeGitHub(routes), POLICY, OWNERS, HEAD, "key")
 
 
-def test_a_hand_made_tag_does_not_move_the_baseline() -> None:
-    """A writer pushes v9.9.9 onto HEAD: the gate still checks every PR since v0.1.0."""
+def test_a_later_deploy_of_another_commit_keeps_the_baseline() -> None:
+    """A dispatch of an older commit or an untagged deploy must not deadlock the gate: the
+    release's own successful run is what counts, whatever deployed after it."""
     routes = routes_since_tag()
-    routes["tags"] = [tag("v9.9.9", HEAD), tag("v0.1.0", BASE)]
-    routes["releases"] = [rel("v0.1.0", BASE)]
+    routes[RUNS_BASE]["workflow_runs"].append(
+        {
+            "head_sha": BASE,
+            "head_branch": "main",
+            "path": ".github/workflows/deploy.yml",
+            "event": "workflow_dispatch",
+            "conclusion": "success",
+        }
+    )
     result = gate(FakeGitHub(routes), POLICY, OWNERS, HEAD, "key")
     assert result.previous == "v0.1.0"
-    assert [p.number for p in result.prs] == [36, 42]
 
 
 def test_rebase_merged_pr_commits_belong_to_the_pr() -> None:

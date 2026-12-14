@@ -6,7 +6,7 @@
 `check` lists the pull requests merged into main since the last release (all merged PRs before
 the first one) and fails if any of them is tier critical without a Code Owner approval on its
 merged HEAD. A release counts only if this workflow published its GitHub Release, its tag still
-points at the commit the Release recorded, and that commit has a successful production deploy, so
+points at the commit the Release recorded, and a deploy.yml run on main succeeded on it, so
 a hand-made or moved tag cannot skip PRs.
 
 Before DRO-3 agents open PRs under the code owner's own account and GitHub does not let an
@@ -59,7 +59,7 @@ SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 FIRST_VERSION = (0, 1, 0)
 # The identity behind `github.token` in deploy.yml's `tag release` job.
 RELEASE_AUTHOR = "github-actions[bot]"
-DEPLOY_TASK = "deploy:vercel"  # .github/scripts/deploy.sh records each release under this task
+DEPLOY_WORKFLOW = "deploy.yml"
 COMPARE_PAGE = 100
 MAX_COMPARE_PAGES = 30
 
@@ -139,18 +139,25 @@ def latest_release(
 
 
 def deployed_by_workflow(gh: GitHub, sha: str) -> bool:
-    """Whether deploy.sh recorded a successful production GitHub Deployment of `sha`.
+    """Whether a run of deploy.yml on main deployed `sha` and succeeded.
 
-    Ties a release baseline to a real deploy of this workflow, so a Release created by some
-    other workflow run as RELEASE_AUTHOR on an undeployed commit does not move the baseline.
+    Ties a release baseline to a real deploy, so a Release that some other workflow run created
+    as RELEASE_AUTHOR does not move the baseline. A workflow on another branch can forge a
+    Release or a GitHub Deployment through the REST API, but not a successful run of this
+    workflow file on main. A later deploy of another commit does not change the run's result
+    (unlike a GitHub Deployment, which turns `inactive`).
     """
-    for dep in gh.get_all(f"deployments?sha={sha}&environment=production&task={DEPLOY_TASK}"):
-        if (dep.get("creator") or {}).get("login") != RELEASE_AUTHOR:
-            continue
-        statuses = gh.get(f"deployments/{dep['id']}/statuses?per_page=1")
-        if statuses and statuses[0].get("state") == "success":
-            return True
-    return False
+    runs = gh.get(
+        f"actions/workflows/{DEPLOY_WORKFLOW}/runs?head_sha={sha}&branch=main&status=success"
+    )
+    return any(
+        r.get("head_sha") == sha
+        and r.get("head_branch") == "main"
+        and r.get("path") == f".github/workflows/{DEPLOY_WORKFLOW}"
+        and r.get("event") in {"push", "workflow_dispatch"}
+        and r.get("conclusion") == "success"
+        for r in runs.get("workflow_runs", [])
+    )
 
 
 def is_minor(title: str) -> bool:
@@ -267,7 +274,7 @@ def gate(
     last = latest_release(gh.get_all("tags"), release_tags(gh.get_all("releases")))
     if last and not deployed_by_workflow(gh, last[1]):
         raise ReleaseError(
-            f"release {last[0]} has no successful production deploy of its commit; "
+            f"release {last[0]} has no successful deploy.yml run on main for its commit; "
             "a human must check it"
         )
     raw = merged_since(gh, last[1] if last else None, head)

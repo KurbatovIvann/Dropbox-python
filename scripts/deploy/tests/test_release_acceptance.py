@@ -85,11 +85,18 @@ def repo(
             }
             for t in tags
         ],
-        # ...and deploy.sh recorded a successful production deploy of the released commit.
-        f"deployments?sha={TAG_SHA}&environment=production&task=deploy:vercel": [
-            {"id": 1, "creator": {"login": "github-actions[bot]"}}
-        ],
-        "deployments/1/statuses?per_page=1": [{"state": "success"}],
+        # ...and a deploy.yml run on main succeeded on the released commit.
+        f"actions/workflows/deploy.yml/runs?head_sha={TAG_SHA}&branch=main&status=success": {
+            "workflow_runs": [
+                {
+                    "head_sha": TAG_SHA,
+                    "head_branch": "main",
+                    "path": ".github/workflows/deploy.yml",
+                    "event": "push",
+                    "conclusion": "success",
+                }
+            ]
+        },
         f"compare/{TAG_SHA}...{HEAD}?per_page=100&page=1": {
             "status": "ahead",
             "total_commits": len(commits),

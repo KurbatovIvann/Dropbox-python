@@ -27,12 +27,13 @@ owner approved its merged HEAD, or, until DRO-3, if a code owner merged it.
 | `LINEAR_API_KEY is not set …` / an HTTP error | A fact could not be read; the gate fails closed. | Fix the secret or wait for the API, then re-run. |
 
 | `tag vX.Y.Z was moved off the commit its Release recorded` | Someone force-pushed a release tag. The gate refuses to guess the baseline. | A human finds out who moved it and puts it back on the Release's `target_commitish`, then re-runs. |
-| `release vX.Y.Z has no successful production deploy of its commit` | A Release by `github-actions[bot]` exists for a commit this workflow never deployed (another workflow made it). | A human deletes that Release and its tag after checking where it came from, then re-runs. |
+| `release vX.Y.Z has no successful deploy.yml run on main for its commit` | A Release by `github-actions[bot]` exists for a commit this workflow never deployed successfully on main (another workflow made it). | A human checks where that Release came from, deletes it and its tag, then re-runs. |
 
 A release counts only if this workflow published its GitHub Release (`github-actions[bot]`, not a
-draft or prerelease), its tag still points at the commit the Release recorded, and that commit has
-a successful production GitHub Deployment from `deploy.sh`. A `vX.Y.Z` tag pushed by hand is
-ignored, so it cannot skip PRs; never tag by hand to get past the gate.
+draft or prerelease), its tag still points at the commit the Release recorded, and a run of
+`deploy.yml` on main succeeded on that commit (Actions runs API). Later deploys of other commits do
+not affect this. A `vX.Y.Z` tag pushed by hand is ignored, so it cannot skip PRs; never tag by hand
+to get past the gate.
 
 **To do for a human (settings):** there is no tag ruleset yet (only `main-protection`). Add one on
 `refs/tags/v*` that blocks creating, updating and deleting release tags except by the workflow, so
