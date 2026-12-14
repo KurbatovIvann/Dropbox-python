@@ -517,7 +517,14 @@ def test_restore_goes_to_the_branch_host_and_compares_counts(tmp_path: Path) -> 
     assert result.returncode == 0, result.stdout + result.stderr
     (restore_call,) = calls(tmp_path, "pg_restore")
     args = restore_call["args"]
-    for flag in ("--clean", "--if-exists", "--no-acl", "--single-transaction", "--exit-on-error"):
+    for flag in (
+        "--verbose",
+        "--clean",
+        "--if-exists",
+        "--no-acl",
+        "--single-transaction",
+        "--exit-on-error",
+    ):
         assert flag in args
     target = f"postgresql://dbx_migrator:{PASSWORD}@{BRANCH_HOST}/neondb?sslmode=require"
     assert f"--dbname={target}" in args

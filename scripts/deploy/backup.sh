@@ -351,8 +351,9 @@ restore() {
   # own roles (neondb_owner, cloud_admin), which dbx_migrator may not set; grants are not what
   # the rehearsal checks (the runbook re-grants after a real restore). Its log is never
   # printed: server messages (ERROR, DETAIL, CONTEXT) can quote row data, and the Actions log
-  # is public. "from TOC entry" lines name only the object, so they are shown.
-  if ! pg_restore --clean --if-exists --no-acl --single-transaction --exit-on-error \
+  # is public. "from TOC entry" lines (printed only with --verbose) name only the object, so
+  # they are shown; the other --verbose lines stay in the unprinted log.
+  if ! pg_restore --verbose --clean --if-exists --no-acl --single-transaction --exit-on-error \
     --dbname="$target" "$DUMP" >"$TMP/restore.log" 2>&1; then
     errors=$(grep -c '^pg_restore: error:' "$TMP/restore.log" || true)
     { grep -E '^pg_restore: (error:|from TOC entry [0-9]+;)' "$TMP/restore.log" \

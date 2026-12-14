@@ -145,7 +145,7 @@ an issue, PR or log.
    ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO dbx_app;
    ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO dbx_app;
    SQL
-   psql -XAt "$PROD" -c "SELECT has_table_privilege('dbx_app', 'nodes', 'INSERT')"
+   psql -XAt "$PROD" -c "SELECT has_table_privilege('dbx_app', 'nodes', 'INSERT') AND has_table_privilege('dbx_app', 'users', 'UPDATE')"
    ```
 
    The last line must print `t`.
