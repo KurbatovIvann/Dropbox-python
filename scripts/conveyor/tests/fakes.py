@@ -23,6 +23,7 @@ class FakeHost:
     claim: SessionResult = field(default_factory=lambda: ok("Claimed.\nCLAIMED"))
     implement: SessionResult = field(default_factory=lambda: ok("Committed"))
     report: SessionResult = field(default_factory=lambda: ok("DONE"))
+    check: SessionResult = field(default_factory=lambda: ok("STANDS"))
     pr: str | None = "https://github.com/o/r/pull/9"
     worktree_error: Exception | None = None
     push_error: Exception | None = None
@@ -56,6 +57,9 @@ class FakeHost:
         if session.prompt.startswith("You run headless, started by the conveyor (DRO-74). Claim"):
             self.calls.append("claim")
             return self.claim
+        if "still stands before its work is pushed" in session.prompt:
+            self.calls.append("check")
+            return self.check
         if "stopped without a pull request" in session.prompt:
             self.calls.append("report")
             return self.report

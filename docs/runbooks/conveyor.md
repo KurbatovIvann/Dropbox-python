@@ -8,7 +8,8 @@ through the Linear MCP server of Ivan's signed-in CLI; the program itself only h
 the session cap, `AGENTS_PAUSED`, worktrees, the push, timeouts and the run log.
 
 **Trust split.** Sessions run without GitHub credentials: no `GH_TOKEN`/`GITHUB_TOKEN`, no SSH
-agent, an empty `GH_CONFIG_DIR`, a git config with only the author, and no credential helper.
+agent, an empty `GH_CONFIG_DIR`, no global git config (`GIT_CONFIG_GLOBAL=/dev/null`; the
+author comes from `GIT_AUTHOR_*`/`GIT_COMMITTER_*`), and no credential helper.
 They get no `gh` tool. Only the program, outside any session, uses Ivan's `gh` and git
 credentials: to read `AGENTS_PAUSED`, push the claimed branch and look up its PR. Every session
 also gets `--settings` (command-line settings outrank user and project files) that:
@@ -21,7 +22,9 @@ also gets `--settings` (command-line settings outrank user and project files) th
   `~/.git-credentials`, `~/.claude`, `~/.claude.json`, `~/.aws`, the conveyor state and the checkout's
   `scripts/` and `Makefile`;
 - run Bash in the Claude Code sandbox with `failIfUnavailable` and no unsandboxed fallback:
-  the same paths are unreadable, writes are allowed only in the worktree, the shared `.git`
+  the same paths are unreadable, the read block hides the rest of the home dir except the
+  toolchain install roots (`~/.local/share/uv` and the home-dir roots of `uv`, `node`, `pnpm`,
+  `corepack` found on `PATH`, re-opened with `allowRead`), writes are allowed only in the worktree, the shared `.git`
   (never its `config` or `hooks`), `~/.cache` and pnpm's store, and the network reaches only
   `pypi.org`, `files.pythonhosted.org` and `registry.npmjs.org`.
 
@@ -42,13 +45,17 @@ helper or askpass, and `pushInsteadOf` sends pushes to GitHub to `/dev/null`.
    `include`, `.git/hooks/*`, worktree `config.worktree` files, `scripts/conveyor/**` and the
    `Makefile`. It reads them as files and runs no git before the check. The first pass records
    the hash in `<state_dir>/trusted.fingerprint`; a later pass with a different hash exits
-   without any write until Ivan reviews the change and runs `make conveyor-trust`.
+   without any write, naming the changed files, until Ivan reviews the change and runs
+   `make conveyor-trust`. Worktrees are created with `--no-track`, so a claim itself never
+   changes `.git/config`.
 3. **Budgets.** Work sessions (claim, implement, report) have a daily cap, and a pass needs
    room for all three. Pick sessions have their own cap, and after a pick that found nothing
    or a claim that answered `SKIPPED`, the next passes back off for `idle_backoff_s`, so idle
    polls cannot use up the day.
 4. **Resume.** If an earlier pass stopped on the kill switch after the Implementer finished
-   (`push_pending`), this pass goes straight to the push (step 9). If it stopped after the
+   (`push_pending`), this pass first runs a read-only check session (does the claim still
+   stand: In Progress, claim comment, no `needs-human`, no `agents-paused`) and then goes to
+   the push (step 9); if the claim is gone it pushes nothing. If it stopped after the
    claim, it continues at the worktree (step 7). A claim is never left without its work.
 5. **Pick** (read-only session, `claude -p --agent implementer`, Linear read tools only). It
    names the next eligible issue per Agent conventions §3 (Todo, `agent-ready`, no
@@ -60,7 +67,7 @@ helper or askpass, and `pushInsteadOf` sends pushes to GitHub to `/dev/null`.
    `**Claim · Implementer** · branch dro-<n>-<slug>`; answers `CLAIMED` or `SKIPPED`. Any other
    ending goes to a human (step 10), because the program already knows the issue.
 7. **Worktree.** Re-checks `AGENTS_PAUSED`, then
-   `git -c core.hooksPath=/dev/null -c core.fsmonitor=false worktree add -b <branch> <worktree_dir>/<branch> origin/main`.
+   `git -c core.hooksPath=/dev/null -c core.fsmonitor=false worktree add --no-track -b <branch> <worktree_dir>/<branch> origin/main`.
 8. **Implementer** in the worktree (it first checks that its claim still stands) with `--max-turns`, `--permission-mode dontAsk`,
    an explicit `--allowedTools` list and a wall-clock timeout. It only commits; the last commit
    carries the trailer `Agent-PR: open`.
@@ -88,10 +95,17 @@ mode (`dontAsk` or `acceptEdits`).
 - `claude` signed in as Ivan, and `claude mcp list` shows the Linear server connected.
 - `gh` and git signed in as Ivan (read the variable, push, look up the PR); `uv` on PATH.
 - `git config user.name` / `user.email` set in the checkout: sessions commit with them
-  (the session git config carries only these).
+  (passed as environment variables).
 - The Claude Code sandbox needs `bubblewrap` and `socat` on WSL2
   (`sudo apt install bubblewrap socat`); without them every session refuses to start.
-- Sessions use `<state_dir>-session` as an empty `GH_CONFIG_DIR` and git config home.
+- Sessions use `<state_dir>-session/gh-empty` as an empty `GH_CONFIG_DIR`.
+- **Smoke test before enabling the timer (DRO-76).** On WSL, with a throwaway branch, run one
+  sandboxed session by hand from a worktree: `claude -p "run make check-fast, then commit an
+  empty commit" --agent implementer --permission-mode dontAsk --settings "$(PYTHONPATH=scripts
+  uv run python -c 'from pathlib import Path; from conveyor.config import Config; from
+  conveyor.host import locked_settings, toolchain_dirs; c = Config.from_env(); print(locked_settings(c.repo_dir, c.state_dir, toolchain_dirs()))')"
+  --allowedTools "Bash(make:*),Bash(git:*)"`. It must finish `make check-fast` and the commit.
+  If a tool is not found, add its install root to the sandbox (`toolchain_dirs`).
 - `~/.claude/settings.json` must not hold broad allow rules (for example `Bash(*)`): under
   `dontAsk` they add to each session's `--allowedTools`.
 - Run from a clean checkout of `main` (`repo_dir`); worktrees live outside it.
@@ -104,7 +118,7 @@ mode (`dontAsk` or `acceptEdits`).
 | `CONVEYOR_WORKTREE_DIR` | `~/.local/share/dbx-conveyor/worktrees` | One worktree per issue |
 | `CONVEYOR_STATE_DIR` | `~/.local/share/dbx-conveyor/state` | `runs.jsonl` and `conveyor.lock` |
 | `CONVEYOR_DAILY_SESSION_CAP` | `9` | Work sessions (claim, implement, report) per UTC day |
-| `CONVEYOR_DAILY_PICK_CAP` | `40` | Pick sessions per UTC day |
+| `CONVEYOR_DAILY_PICK_CAP` | `40` | Read-only sessions (pick, resume check) per UTC day |
 | `CONVEYOR_IDLE_BACKOFF_S` | `3600` | Pause after a pick that found nothing |
 | `CONVEYOR_PICK_MAX_TURNS` | `30` | `--max-turns` for the pick and report sessions |
 | `CONVEYOR_PICK_TIMEOUT_S` | `600` | Wall-clock limit for the pick and report sessions |
@@ -118,7 +132,7 @@ mode (`dontAsk` or `acceptEdits`).
 ## Run log
 
 `runs.jsonl` holds one JSON object per line: `paused`, `trusted`, `untrusted`, `session_start` and `session_end` (stage
-`pick|claim|implement|report`, outcome `success|failure|timeout|max_turns`, session id, turns,
+`pick|check|claim|implement|report`, outcome `success|failure|timeout|max_turns`, session id, turns,
 seconds), `pick_answer` (`none|claim|invalid|skipped`), `claimed`, `worktree_failed`, `push_pending`,
 `pushed`, `push_refused` (with the local git detail), `outcome` (PR URL or null), `needs_human`,
 `needs_human_failed`. Linear only ever gets fixed wording, never git or session output.

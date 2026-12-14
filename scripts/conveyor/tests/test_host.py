@@ -15,6 +15,7 @@ from conveyor.host import (
     locked_settings,
     parse_session,
     session_env,
+    toolchain_dirs,
 )
 
 
@@ -93,10 +94,8 @@ def test_session_env_holds_no_github_credential(tmp_path: Path) -> None:
     assert not {"GH_TOKEN", "GITHUB_TOKEN", "SSH_AUTH_SOCK"} & set(env)
     assert env["PATH"] == "/bin"
     assert list(Path(env["GH_CONFIG_DIR"]).iterdir()) == []
-    assert (
-        Path(env["GIT_CONFIG_GLOBAL"]).read_text()
-        == "[user]\n\tname = N\n\temail = n@example.test\n"
-    )
+    assert env["GIT_CONFIG_GLOBAL"] == "/dev/null"
+    assert (env["GIT_AUTHOR_NAME"], env["GIT_COMMITTER_EMAIL"]) == ("N", "n@example.test")
     assert env["GIT_TERMINAL_PROMPT"] == "0" and env["GIT_CONFIG_NOSYSTEM"] == "1"
     assert env["GIT_SSH_COMMAND"] == "/bin/false"
     assert env["GIT_CONFIG_COUNT"] == "3"
@@ -127,7 +126,7 @@ def test_runs_claude_with_explicit_flags_and_a_clean_env(
     assert args[args.index("--max-turns") + 1] == "7"
     assert args[args.index("--permission-mode") + 1] == "dontAsk"
     settings = json.loads(args[args.index("--settings") + 1])
-    assert settings == json.loads(locked_settings(clone, tmp_path / "state"))
+    assert settings == json.loads(locked_settings(clone, tmp_path / "state", toolchain_dirs()))
     assert settings["sandbox"]["enabled"] and not settings["sandbox"]["allowUnsandboxedCommands"]
     assert settings["sandbox"]["failIfUnavailable"]
     assert "~/.config/gh" in settings["sandbox"]["filesystem"]["denyRead"]
@@ -261,9 +260,46 @@ def test_fingerprint_sees_config_and_hook_changes(clone: Path, tmp_path: Path) -
     with_include = host.git_fingerprint()
     included.write_text("[core]\n\tsshCommand = evil\n")
     assert host.git_fingerprint() != with_include
+    with_sshcommand = host.git_fingerprint()
+    assert with_sshcommand != with_include
     (clone / "scripts" / "conveyor").mkdir(parents=True)
     (clone / "scripts" / "conveyor" / "config.py").write_text("CAP = 999\n")
-    assert host.git_fingerprint() != with_include
+    assert host.git_fingerprint() != with_sshcommand
+
+
+def test_a_claim_does_not_trip_the_trust_latch(clone: Path, tmp_path: Path) -> None:
+    """`worktree add -b` must not write branch tracking into .git/config (QA round 3)."""
+    host = host_for(clone, tmp_path)
+    trusted = host.git_fingerprint()
+    path = host.create_worktree("dro-1-x")
+    assert host.git_fingerprint() == trusted
+    assert "dro-1-x" not in (clone / ".git" / "config").read_text()
+    assert path.is_dir()
+
+
+def test_session_commits_without_any_git_config_file(clone: Path, tmp_path: Path) -> None:
+    """The author comes from the environment; no config file the sandbox could hide."""
+    env = session_env({"PATH": "/usr/bin:/bin", "HOME": str(tmp_path)}, tmp_path / "s", "N", "n@e")
+    subprocess.run(
+        ["git", "commit", "-q", "--allow-empty", "-m", "x"],  # noqa: S607
+        cwd=clone, env=env, check=True, capture_output=True, timeout=30,
+    )  # fmt: skip
+    assert git("log", "-1", "--format=%an <%ae>", cwd=clone).strip() == "N <n@e>"
+
+
+def test_toolchain_dirs_reopen_only_install_roots(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "home"
+    node_bin = home / ".nvm" / "versions" / "node" / "v22" / "bin"
+    node_bin.mkdir(parents=True)
+    (node_bin / "node").write_text("#!/bin/sh\n")
+    (node_bin / "node").chmod(0o755)
+    (home / ".local" / "share" / "uv").mkdir(parents=True)
+    monkeypatch.setenv("PATH", f"{node_bin}:/usr/bin:/bin")
+    dirs = toolchain_dirs(home)
+    assert str(node_bin.parent) in dirs and str(home / ".local" / "share" / "uv") in dirs
+    assert str(home) not in dirs
 
 
 def test_session_git_cannot_push_to_github(clone: Path, tmp_path: Path) -> None:

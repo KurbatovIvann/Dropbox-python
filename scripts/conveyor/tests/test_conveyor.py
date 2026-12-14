@@ -143,9 +143,24 @@ def test_kill_switch_before_push_then_resume_the_push(cfg: Config, tmp_path: Pat
     later = FakeHost(tmp_path)
     out = run(cfg, later)
     assert out[0].startswith("resuming DRO-12: implemented earlier")
-    assert later.calls == [f"push {BRANCH}", f"pr {BRANCH}"]
+    assert later.calls == ["check", f"push {BRANCH}", f"pr {BRANCH}"]
     assert RunLog(cfg.state_dir).pending_push() is None
     assert RunLog(cfg.state_dir).pending_claim() is None
+
+
+def test_resumed_push_skipped_when_the_claim_is_gone(cfg: Config, tmp_path: Path) -> None:
+    run(cfg, FakeHost(tmp_path, paused=[False, False, False, True]))
+    later = FakeHost(tmp_path, check=ok("GONE"))
+    out = run(cfg, later)
+    assert later.calls == ["check"] and "no longer stands" in out[-2]
+    assert RunLog(cfg.state_dir).pending_push() is None
+
+
+def test_resumed_push_waits_when_the_check_fails(cfg: Config, tmp_path: Path) -> None:
+    run(cfg, FakeHost(tmp_path, paused=[False, False, False, True]))
+    later = FakeHost(tmp_path, check=ok("hmm"))
+    assert run(cfg, later)[-1] == "exit 1" and later.calls == ["check"]
+    assert RunLog(cfg.state_dir).pending_push() == ("DRO-12", BRANCH)
 
 
 def test_skipped_claim_backs_off(cfg: Config, tmp_path: Path) -> None:
@@ -169,10 +184,11 @@ def test_refused_push_means_needs_human(cfg: Config, tmp_path: Path) -> None:
 
 
 def test_untrusted_change_stops_the_next_pass(cfg: Config, tmp_path: Path) -> None:
-    run(cfg, FakeHost(tmp_path, fingerprints=["trusted", "before", "after"]))
-    host = FakeHost(tmp_path, fingerprints=["after"])
+    run(cfg, FakeHost(tmp_path, fingerprints=["aa  /r/.git/config\nbb  /r/Makefile"]))
+    host = FakeHost(tmp_path, fingerprints=["aa  /r/.git/config\ncc  /r/Makefile"])
     out = run(cfg, host)
     assert "make conveyor-trust" in out[0] and out[-1] == "exit 0"
+    assert "/r/Makefile" in out[0] and "/r/.git/config" not in out[0]
     assert host.calls == [] and events(cfg)[-1] == "untrusted"
     Conveyor(cfg, host, RunLog(cfg.state_dir), print).trust()
     run(cfg, host)

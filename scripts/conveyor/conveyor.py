@@ -63,6 +63,12 @@ Hooks are off in this session, so nothing formats or checks your edits for you: 
 `make format` and then `make check` yourself, and commit only when `make check` passes.
 If you cannot finish, add `needs-human` to {issue} with one concrete question and stop."""
 
+CHECK_PROMPT = """You run headless for the conveyor (DRO-74). Check, reading Linear only, whether
+the claim on issue {issue} (branch {branch}) still stands before its work is pushed. Change
+nothing. Answer GONE if the Linear project Dropbox-python has the label agents-paused, or {issue}
+has the label needs-human, is not In Progress, or has no "**Claim ·" comment naming branch
+{branch}. Otherwise answer STANDS. Your final line must be STANDS or GONE."""
+
 REPORT_PROMPT = """You run headless for the conveyor (DRO-74). Work on Linear issue {issue}
 (branch {branch}) stopped without a pull request: {reason}.
 If the Linear project Dropbox-python has the label agents-paused, change nothing; answer PAUSED.
@@ -124,6 +130,19 @@ class Conveyor:
         if waiting := self.log.pending_push():
             claim = Claim(*waiting)
             self.out(f"resuming {claim.issue}: implemented earlier, push waited on the kill switch")
+            # The owner may have undone the claim or added needs-human while paused.
+            prompt = CHECK_PROMPT.format(issue=claim.issue, branch=claim.branch)
+            result = self._session(
+                "check", self._linear_session(prompt, PICK_TOOLS), issue=claim.issue
+            )
+            answer = _last_line(result.text)
+            if answer == "GONE":
+                self.out(f"{claim.issue}: the claim no longer stands; not pushed")
+                self.log.write("push_refused", issue=claim.issue, error="claim no longer stands")
+                return 0
+            if answer != "STANDS":
+                self.out(f"{claim.issue}: could not check the claim ({result.detail}); retry later")
+                return 1
             return self._push(claim, self.cfg.worktree_dir / claim.branch, "resumed after pause")
         if pending := self.log.pending_claim():
             claim = Claim(*pending)
@@ -156,13 +175,16 @@ class Conveyor:
         if not path.exists():
             self.trust()
             return True
-        if path.read_text().strip() == self.host.git_fingerprint():
+        trusted, now = path.read_text().strip(), self.host.git_fingerprint()
+        if trusted == now:
             return True
+        old, new = set(trusted.splitlines()), set(now.splitlines())
+        changed = sorted({line.split("  ", 1)[-1] for line in old ^ new})
         self.out(
-            "git config, hooks or conveyor code changed since they were trusted; review the"
-            " change, then run `make conveyor-trust`; nothing done"
+            "git config, hooks or conveyor code changed since they were trusted: "
+            f"{', '.join(changed)}; review the change, then run `make conveyor-trust`; nothing done"
         )
-        self.log.write("untrusted")
+        self.log.write("untrusted", changed=changed)
         return False
 
     def _budget_left(self, dry_run: bool) -> bool:
@@ -172,7 +194,7 @@ class Conveyor:
         if work + WORK_PER_PASS > cap:
             self.out(f"daily work session cap reached ({work}/{cap}); nothing claimed")
             return False
-        picks, pick_cap = self.log.sessions_today(("pick",)), self.cfg.daily_pick_cap
+        picks, pick_cap = self.log.sessions_today(("pick", "check")), self.cfg.daily_pick_cap
         if picks >= pick_cap:
             self.out(f"daily pick cap reached ({picks}/{pick_cap}); nothing claimed")
             return False

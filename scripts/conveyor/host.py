@@ -12,10 +12,11 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import time
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
@@ -44,7 +45,25 @@ CREDENTIAL_PATHS = (
 )
 
 
-def locked_settings(repo_dir: Path, state_dir: Path) -> str:
+TOOLS = ("uv", "node", "pnpm", "corepack")
+
+
+def toolchain_dirs(home: Path | None = None) -> list[str]:
+    """Home-dir install roots of the tools that `make` runs (uv and its Pythons, node, pnpm),
+    which the read block would hide from sandboxed commands. Resolved when settings are built."""
+    home = home or Path.home()
+    found = {home / ".local" / "share" / "uv"}
+    for tool in TOOLS:
+        if not (where := shutil.which(tool)):
+            continue
+        real = Path(where).resolve()
+        if real.is_relative_to(home):
+            # .../<install root>/bin/<tool>: re-open the install root, not the whole home.
+            found.add(real.parent.parent if real.parent.name == "bin" else real.parent)
+    return sorted(str(d) for d in found if d.exists() and d != home)
+
+
+def locked_settings(repo_dir: Path, state_dir: Path, read_dirs: Sequence[str] = ()) -> str:
     """`--settings` for every session; command-line settings outrank user and project files.
 
     - no bypass or auto mode;
@@ -80,6 +99,8 @@ def locked_settings(repo_dir: Path, state_dir: Path) -> str:
                 "allowUnsandboxedCommands": False,
                 "filesystem": {
                     "denyRead": hidden,
+                    # The read block hides the home dir; the toolchain must stay readable.
+                    "allowRead": list(read_dirs),
                     # Commits write objects and refs to the shared repository, never its config
                     # or hooks (which the host's own git commands would read).
                     "allowWrite": [str(git_dir), "~/.cache", "~/.local/share/pnpm"],
@@ -154,16 +175,19 @@ def parse_session(returncode: int, stdout: str) -> SessionResult:
 
 def session_env(base: Mapping[str, str], state_dir: Path, name: str, email: str) -> dict[str, str]:
     """The environment of a `claude` session: no GitHub token, no SSH agent, an empty `gh`
-    config (which also drops the `gh auth git-credential` helper) and a git config that only
-    names the author. Git may commit but has no credential to push with."""
+    config (which also drops the `gh auth git-credential` helper), no global git config, and
+    the author in environment variables (no file the sandbox might hide). Git may commit but
+    has no credential to push with."""
     env = {k: v for k, v in base.items() if k not in SECRET_ENV}
     gh_dir = state_dir / "gh-empty"
     gh_dir.mkdir(parents=True, exist_ok=True)
-    gitconfig = state_dir / "session.gitconfig"
-    gitconfig.write_text(f"[user]\n\tname = {name}\n\temail = {email}\n", encoding="utf-8")
     env.update(
         GH_CONFIG_DIR=str(gh_dir),
-        GIT_CONFIG_GLOBAL=str(gitconfig),
+        GIT_CONFIG_GLOBAL="/dev/null",
+        GIT_AUTHOR_NAME=name,
+        GIT_AUTHOR_EMAIL=email,
+        GIT_COMMITTER_NAME=name,
+        GIT_COMMITTER_EMAIL=email,
         GIT_CONFIG_NOSYSTEM="1",
         GIT_TERMINAL_PROMPT="0",
         GIT_SSH_COMMAND="/bin/false",
@@ -253,7 +277,11 @@ class LocalHost:
         self.cfg.worktree_dir.mkdir(parents=True, exist_ok=True)
         git = ("git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false")
         self._run(*git, "fetch", "--quiet", "origin", "main")
-        self._run(*git, "worktree", "add", "--quiet", "-b", branch, str(path), "origin/main")
+        # --no-track: tracking would add a [branch] section to .git/config, which the trust
+        # latch covers, so every pass after a claim would refuse to run.
+        self._run(
+            *git, "worktree", "add", "--quiet", "--no-track", "-b", branch, str(path), "origin/main"
+        )  # fmt: skip
         return path
 
     def git_fingerprint(self) -> str:
@@ -270,11 +298,12 @@ class LocalHost:
         files += sorted(common.glob("worktrees/*/config.worktree"))
         files.append(self.cfg.repo_dir / "Makefile")
         files += _included(files[:3])
-        digest = hashlib.sha256()
+        # One line per file, so a tripped latch can name what changed.
+        lines = []
         for f in files:
-            digest.update(str(f).encode() + b"\0")
-            digest.update(f.read_bytes() if f.is_file() else b"<absent>")
-        return digest.hexdigest()
+            body = f.read_bytes() if f.is_file() else b"<absent>"
+            lines.append(f"{hashlib.sha256(body).hexdigest()}  {f}")
+        return "\n".join(lines)
 
     def _author(self) -> tuple[str, str]:
         """The checkout's git author, for the session's commits (the relay keys on the pusher)."""
@@ -293,7 +322,7 @@ class LocalHost:
             "--max-turns", str(session.max_turns),
             "--output-format", "json",
             "--permission-mode", session.permission_mode,
-            "--settings", locked_settings(cfg.repo_dir, cfg.state_dir),
+            "--settings", locked_settings(cfg.repo_dir, cfg.state_dir, toolchain_dirs()),
             "--allowedTools", ",".join(session.tools),
         ]  # fmt: skip
         try:
