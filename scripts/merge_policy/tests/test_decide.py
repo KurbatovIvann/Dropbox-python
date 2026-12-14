@@ -16,7 +16,7 @@ CRITICAL = [ChangedFile(".github/workflows/deploy.yml")]
 
 
 def ok(*names: str) -> dict[str, Status]:
-    return {n: Status("success", "reviewer") for n in names}
+    return {n: Status("success", BOT) for n in names}
 
 
 def run(files: list[ChangedFile], **kw: object) -> Decision:
@@ -48,7 +48,7 @@ def test_high_needs_security_review() -> None:
 
 
 def test_pending_review_status_is_not_success() -> None:
-    statuses = ok("ai-review") | {"qa": Status("pending", "qa")}
+    statuses = ok("ai-review") | {"qa": Status("pending", BOT)}
     assert run(MEDIUM, statuses=statuses).state == "pending"
 
 
@@ -101,7 +101,7 @@ def test_label_tier() -> None:
 
 
 def test_failed_review_asks_for_a_fix_round() -> None:
-    d = run(MEDIUM, statuses=ok("qa") | {"ai-review": Status("failure", "reviewer")})
+    d = run(MEDIUM, statuses=ok("qa") | {"ai-review": Status("failure", BOT)})
     assert d.state == "failure"
     assert "fix round" in d.description
 
@@ -110,14 +110,14 @@ def test_failure_after_fix_round_2_asks_for_needs_human() -> None:
     d = run(
         MEDIUM,
         labels=frozenset({"fix-round-2"}),
-        statuses=ok("ai-review") | {"qa": Status("error", "qa")},
+        statuses=ok("ai-review") | {"qa": Status("error", BOT)},
     )
     assert d.state == "failure"
     assert "needs-human" in d.description
 
 
 def test_failed_review_blocks_even_when_not_required() -> None:
-    d = run(LOW, statuses=ok("ai-review") | {"security-review": Status("failure", "sec")})
+    d = run(LOW, statuses=ok("ai-review") | {"security-review": Status("failure", BOT)})
     assert d.state == "failure"
 
 
@@ -143,3 +143,10 @@ def test_untrusted_status_creator_is_ignored() -> None:
 def test_description_fits_github_limit() -> None:
     d = Decision("pending", "x" * 500, Tier.LOW)
     assert len(d.description) == 140
+
+
+def test_repository_policy_counts_only_the_bots_statuses() -> None:
+    """DRO-90: any workflow can post a status with its own token; only the bot's count."""
+    assert POLICY.trusted_status_creators == frozenset({BOT})
+    forged = {"ai-review": Status("success", "github-actions[bot]")}
+    assert run(LOW, statuses=forged).state == "pending"

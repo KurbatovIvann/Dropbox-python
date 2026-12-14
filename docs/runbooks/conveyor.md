@@ -120,7 +120,10 @@ helper or askpass, and `pushInsteadOf` sends pushes to GitHub to `/dev/null`.
    trusts nothing in the worktree: `dbx-agent` writes `git bundle create - refs/heads/<branch>`
    to stdout (at most 512 MiB, 5 min), the program fetches it into `refs/conveyor/<branch>` of
    the main checkout with `fetch.fsckObjects`, resolves that ref to a sha, checks the trailer on
-   that commit, and pushes `git push --no-verify <sha>:refs/heads/<branch>`
+   that commit, refuses the branch if any of its commits not yet on main (fetched into
+   `refs/conveyor/main` from the fixed URL) adds, changes, renames or deletes anything under
+   `.github/` (DRO-90: a pushed workflow runs with the repository's Actions token; log
+   `push_refused`), and pushes `git push --no-verify <sha>:refs/heads/<branch>`
    to the fixed URL `https://github.com/KurbatovIvann/Dropbox-python.git` with hooks and
    fsmonitor off (never `main`). A push timeout is a refused push. The agent-pr relay opens
    the draft PR.

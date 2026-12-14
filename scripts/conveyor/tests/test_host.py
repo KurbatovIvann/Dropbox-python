@@ -23,6 +23,7 @@ from conveyor.host import (
     git_symlinks,
     locked_settings,
     parse_session,
+    protected_paths,
     session_env,
     toolchain_dirs,
 )
@@ -256,6 +257,61 @@ def test_worktree_then_push_only_the_claimed_branch(
     assert "refs/heads/dro-1-x" in remote
     assert git("rev-parse", "origin/main", cwd=clone) == main_before
     assert git("for-each-ref", "refs/conveyor", cwd=clone).strip() == ""  # private ref removed
+
+
+@pytest.mark.parametrize(
+    ("paths", "hit"),
+    [
+        ([".github/workflows/x.yml", "a.py"], [".github/workflows/x.yml"]),
+        ([".github"], [".github"]),  # a file or symlink named .github
+        ([".githubx/a", "docs/.github/a", "github/a"], []),
+    ],
+)
+def test_protected_paths(paths: list[str], hit: list[str]) -> None:
+    assert protected_paths(paths) == hit
+
+
+def _commit_file(path: Path, name: str, message: str = "change") -> None:
+    target = path / name
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(message)
+    git("add", "-A", cwd=path)
+    git("commit", "-q", "-m", message, cwd=path)
+
+
+@pytest.mark.parametrize("hidden", [False, True])
+def test_push_refuses_workflow_changes(
+    clone: Path, agent_home: Path, tmp_path: Path, hidden: bool
+) -> None:
+    """DRO-90: a pushed workflow could post required checks; any commit of the branch that
+    touches .github/ stops the push, also when a later commit takes it back out."""
+    host = host_for(clone, tmp_path)
+    path = host.create_worktree("dro-1-x")
+    _commit_file(path, ".github/workflows/evil.yml", "on: push")
+    if hidden:
+        git("rm", "-q", "-r", ".github", cwd=path)
+    _commit_file(path, "app.py", "feat: x\n\nAgent-PR: open")
+    with pytest.raises(HostError, match="may not push") as exc:
+        host.push_branch(path, "dro-1-x")
+    assert ".github/workflows/evil.yml" in exc.value.detail
+    assert "dro-1-x" not in git("ls-remote", str(tmp_path / "origin"))
+    assert git("for-each-ref", "refs/conveyor", cwd=clone).strip() == ""
+
+
+def test_push_ignores_workflow_changes_already_on_main(
+    clone: Path, agent_home: Path, tmp_path: Path
+) -> None:
+    """Commits on main (the session's base) are not the session's: they do not block."""
+    _commit_file(clone, ".github/workflows/ci.yml", "on: pull_request")
+    git("push", "-q", "origin", "main", cwd=clone)
+    git("reset", "-q", "--hard", "HEAD~1", cwd=clone)  # the owner's checkout is stale
+    git("update-ref", "refs/remotes/origin/main", "HEAD", cwd=clone)
+    host = host_for(clone, tmp_path)
+    path = host.create_worktree("dro-1-x")
+    assert (path / ".github" / "workflows" / "ci.yml").exists()
+    _commit_file(path, "app.py", "feat: x\n\nAgent-PR: open")
+    host.push_branch(path, "dro-1-x")
+    assert "refs/heads/dro-1-x" in git("ls-remote", str(tmp_path / "origin"))
 
 
 def test_push_ignores_a_redirected_worktree(clone: Path, agent_home: Path, tmp_path: Path) -> None:

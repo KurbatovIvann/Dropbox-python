@@ -31,6 +31,22 @@ from typing import Protocol
 from conveyor.config import Config
 
 TRAILER = "Agent-PR: open"
+# Paths a conveyor push may never touch (DRO-90): a workflow on a pushed branch runs with the
+# repository's Actions token and secrets and could post required checks for other PRs.
+PROTECTED_PUSH_PATHS = (".github",)
+
+
+def protected_paths(paths: Sequence[str]) -> list[str]:
+    """The paths in `paths` at or below a PROTECTED_PUSH_PATHS entry."""
+    return sorted(
+        {
+            p
+            for p in paths
+            if any(p == root or p.startswith(root + "/") for root in PROTECTED_PUSH_PATHS)
+        }
+    )
+
+
 # Hosts sandboxed Bash may reach: package registries only (Linear and Anthropic are reached by
 # the claude process itself, which the Bash sandbox does not wrap).
 SANDBOX_DOMAINS = (
@@ -729,12 +745,37 @@ class LocalHost:
             message = self._run(*git, "log", "-1", "--format=%B", sha)
             if TRAILER not in (line.strip() for line in message.splitlines()):
                 raise HostError(f"the last commit has no '{TRAILER}' trailer")
+            if touched := protected_paths(self._new_paths(sha)):
+                raise HostError(
+                    "the branch touches paths the conveyor may not push", ", ".join(touched)[:300]
+                )
             self._run(
                 *git, "push", "--no-verify", "--quiet", self.push_url,
                 f"{sha}:refs/heads/{branch}", timeout=300,
             )  # fmt: skip
         finally:
             self.drop_private_ref(branch)
+
+    def _new_paths(self, sha: str) -> list[str]:
+        """Every path that any commit of `sha` not yet on the remote main adds, changes,
+        deletes or renames (both names), merges compared with each parent. main is fetched
+        from the fixed URL into a private ref, so a stale checkout does not count."""
+        git = self._git()
+        private = "refs/conveyor/main"
+        try:
+            self._run(
+                *git, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head",
+                "--no-auto-maintenance", self.push_url, f"+refs/heads/main:{private}",
+                timeout=300,
+            )  # fmt: skip
+            out = self._run(
+                *git, "log", "--format=", "--name-only", "--no-renames", "-m", "--root",
+                "-z", sha, "--not", private,
+            )  # fmt: skip
+        finally:
+            with contextlib.suppress(HostError, OSError, subprocess.TimeoutExpired):
+                self._run(*git, "update-ref", "-d", private)
+        return [p for p in out.split("\0") if p.strip()]
 
     def smoke(self) -> str:
         """One real session as the session user, by hand (runbook, before DRO-76): the probe,

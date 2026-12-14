@@ -50,6 +50,29 @@ main from this repository, and only when the repository owner's identity dispatc
 `merge-policy` must be a **required** status check in the `main-protection` ruleset. Without
 it, `--auto` merges as soon as CI is green and the reviews are skipped (PR #20, 2026-12-13).
 
+## Who may post the statuses (DRO-90)
+
+Any workflow run can post any commit status with its own `GITHUB_TOKEN`, including one pushed
+on a feature branch. So:
+
+- `merge-policy` and the three review statuses are posted only as `dropbox-python-agent[bot]`.
+  The ruleset requires `merge-policy` from that app (integration id 6194357), not from GitHub
+  Actions in general, and `trusted_status_creators` in `policy/tiers.yml` counts only the bot's
+  review statuses.
+- The bot's private key, `AGENT_APP_PRIVATE_KEY`, is a secret of the **`agent-bot`
+  environment**, whose deployment branch policy allows only `main`. A job on any other ref that
+  names the environment is refused, and one that does not name it gets no key. So only main's
+  copies of `merge-policy.yml`, `auto-merge.yml`, `agent-pr.yml` and `agent-status.yml` can mint
+  the bot's token, and changing those files needs Code Owner review (`.github/` is critical).
+- PR and push events reach these workflows through `bot-relay-trigger.yml` and `workflow_run`,
+  which always runs the default branch's file; `status`, `schedule` and `repository_dispatch` do
+  too. They re-read the PR from the API instead of trusting the triggering run.
+- The conveyor refuses to push any branch that touches `.github/`.
+
+CI checks (`lint`, `typecheck`, `test-backend`, `test-frontend`, `security`) stay bound to GitHub
+Actions: they must run the PR's code. A forged CI check alone cannot merge anything, because
+`merge-policy` still needs the bot's review statuses.
+
 ## Where the risk label comes from
 
 From **both** the Linear issue and the PR, and the highest wins:
@@ -68,7 +91,7 @@ until DRO-3), which is why the paths, not the labels, carry the critical guarant
 ## Auto-merge
 
 `.github/workflows/auto-merge.yml` runs on every PR event for branches of this repository (not
-forks). It computes the tier with the same script, then, as the `dropbox-python-agent` bot:
+forks), through `bot-relay-trigger.yml`. It computes the tier with the same script, then, as the `dropbox-python-agent` bot:
 `gh pr merge --auto --squash` for low/medium/high, `--disable-auto` for critical.
 
 ## Reused by the release gate

@@ -101,8 +101,8 @@ required_statuses:
   high: [ai-review, qa, security-review]
   critical: [ai-review, qa, security-review]
 
-# Logins whose statuses count. Empty = any account with write access. Review statuses from cloud
-# agents are posted by dropbox-python-agent[bot] through agent-status.yml (DRO-34), which only
-# relays dispatches from the repository owner's identity; listing the bot here would also
-# require local (WSL) agents to use the relay.
-trusted_status_creators: []
+# Logins whose review statuses count. Empty = any account with write access. Every agent, cloud
+# or WSL conveyor, posts its verdict through agent-status.yml (DRO-34), which runs only from main
+# with the bot key of the `agent-bot` environment; any other workflow could post a status with
+# its own token, so only the bot's count (DRO-90).
+trusted_status_creators: ["dropbox-python-agent[bot]"]
