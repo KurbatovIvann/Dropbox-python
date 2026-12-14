@@ -17,6 +17,7 @@ import json
 import os
 import pwd
 import re
+import select
 import signal
 import stat
 import subprocess
@@ -54,6 +55,12 @@ MAX_BUNDLE_BYTES = 512 * 1024 * 1024
 WSL_INTEROP = Path("/proc/sys/fs/binfmt_misc/WSLInterop")
 # Exit code of coreutils `timeout` when the limit is hit (137 after its follow-up SIGKILL).
 TIMEOUT_EXIT = frozenset({124, 137})
+BUNDLE_HEADERS = frozenset({b"# v2 git bundle\n", b"# v3 git bundle\n"})
+SMOKE_MARK = "conveyor smoke test"
+SMOKE_PROMPT = f"""Smoke test of the conveyor sandbox (DRO-87); no Linear, no issue. Run
+`make check-fast`. If it passes, run `git commit --allow-empty -m "{SMOKE_MARK}"`. Answer with
+the last lines of the make output."""
+SMOKE_TOOLS = ("Bash(make:*)", "Bash(git:*)")
 
 # Run as the session user: prints one line per problem with its isolation. Fixed script and
 # fixed binaries; paths come as arguments. `test` exits 0 when the condition holds.
@@ -354,6 +361,9 @@ class LocalHost:
         self.push_url = f"https://github.com/{cfg.repo}.git"
         # Transports host git may use: no ext::, ssh or file remotes a session could plant.
         self.protocols: tuple[str, ...] = ("https",)
+        # Bounds on the session user's bundle export (tests lower them).
+        self.export_timeout_s = 300.0
+        self.max_bundle_bytes = MAX_BUNDLE_BYTES
 
     def _git(self) -> tuple[str, ...]:
         """Host git: no hooks, no fsmonitor, only the allowed transports."""
@@ -466,6 +476,9 @@ class LocalHost:
         if problems:
             return problems
         try:
+            # allowWrite paths must exist for the sandbox to let a session write them.
+            dirs = [str(d) for d in session_caches(cfg.session_dir).values()]
+            self._agent_run("/bin/mkdir", "-p", *dirs, str(cfg.session_dir / "gh-empty"))
             self._agent_run("git", "fetch", "--quiet", "origin", "main", cwd=cfg.agent_clone)
             self._agent_run(
                 "git", "checkout", "--quiet", "--force", "--detach", "origin/main",
@@ -606,63 +619,134 @@ class LocalHost:
 
     def _export_bundle(self, branch: str, dest: Path) -> None:
         """`git bundle create` run by the session user, streamed into a file the owner holds.
-        The owner never reads the session user's repository or runs git in it."""
+        The owner never reads the session user's repository or runs git in it. The session
+        user controls that writer (its git, its clone, FIFOs in it), so the export is bounded
+        three ways: `timeout` as the session user, a deadline checked around every read
+        (`select`), and a size cap. A stalled or endless stream is stopped, never waited on."""
+        limit = int(self.export_timeout_s)
         argv = self._as_agent(
-            ["git", "bundle", "create", "--quiet", "-", f"refs/heads/{branch}"],
+            ["/usr/bin/timeout", "-k", "5", str(max(1, limit)),
+             "git", "bundle", "create", "--quiet", "-", f"refs/heads/{branch}"],
             cwd=self.cfg.agent_clone,
-        )
+        )  # fmt: skip
+        deadline = time.monotonic() + self.export_timeout_s
         written = 0
-        with dest.open("wb") as out:
-            proc = subprocess.Popen(  # noqa: S603 - fixed argv, no shell
-                argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL, start_new_session=True,
-            )  # fmt: skip
-            assert proc.stdout is not None  # noqa: S101 - stdout=PIPE
-            deadline = time.monotonic() + 300
-            while chunk := proc.stdout.read(1 << 20):
-                written += len(chunk)
-                if written > MAX_BUNDLE_BYTES or time.monotonic() > deadline:
-                    _stop_group(proc, grace_s=1)
-                    raise HostError("the session's branch is too large or too slow to export")
-                out.write(chunk)
-            if proc.wait(timeout=60) != 0:
-                raise HostError("the claimed branch does not exist")
+        proc = subprocess.Popen(  # noqa: S603 - fixed argv, no shell
+            argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL, start_new_session=True,
+        )  # fmt: skip
+        assert proc.stdout is not None  # noqa: S101 - stdout=PIPE
+        fd = proc.stdout.fileno()
+        try:
+            with dest.open("wb") as out:
+                while True:
+                    left = deadline - time.monotonic()
+                    if left <= 0 or not select.select([fd], [], [], left)[0]:
+                        raise HostError("exporting the session's branch timed out")
+                    chunk = os.read(fd, 1 << 20)
+                    if not chunk:
+                        break
+                    written += len(chunk)
+                    if written > self.max_bundle_bytes:
+                        raise HostError("the session's branch is too large to export")
+                    out.write(chunk)
+            try:
+                code = proc.wait(timeout=max(1.0, deadline - time.monotonic()))
+            except subprocess.TimeoutExpired as exc:
+                raise HostError("exporting the session's branch timed out") from exc
+            if code in TIMEOUT_EXIT:
+                raise HostError("exporting the session's branch timed out")
+            if code != 0:
+                raise HostError(
+                    "could not export the claimed branch: it does not exist or is unreadable"
+                )
+        except BaseException:
+            _stop_group(proc, grace_s=1)
+            raise
+        finally:
+            proc.stdout.close()
+            self._kill_leftovers()
+        # Fetch reads a path as a bundle only if it is one; a `gitdir:` file would point git at
+        # a repository the session user picks (security review round 1, F2).
+        with dest.open("rb") as f:
+            header = f.readline(64)
+        if header not in BUNDLE_HEADERS:
+            raise HostError("the session's export is not a git bundle")
 
-    def push_branch(self, worktree: Path, branch: str) -> None:
-        """Take `branch` from the session user's clone as a bundle, fetch it into a private ref
-        of the checkout with object checks, verify the relay trailer on its tip and push that
-        sha to the fixed URL and refspec, never main; no hooks, no fsmonitor."""
-        del worktree  # deliberately unused: only the branch ref counts
+    def fetch_branch(self, branch: str) -> str:
+        """Bring `branch` of the session user's clone into `refs/conveyor/<branch>` of the
+        checkout, objects checked (fsck), and return its sha. Only that one ref is fetched, so
+        extra refs in the bundle are ignored; missing prerequisites fail the fetch. The caller
+        removes the private ref (`drop_private_ref`)."""
         self.check_git_dir()
         git = self._git()
-        ref, private = f"refs/heads/{branch}", f"refs/conveyor/{branch}"
+        private = f"refs/conveyor/{branch}"
         self.cfg.state_dir.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=self.cfg.state_dir) as tmp:
             bundle = Path(tmp) / "session.bundle"
             self._export_bundle(branch, bundle)
             try:
                 self._run(
-                    # The bundle is the program's own file: the one local source it reads.
+                    # The bundle is the program's own file, checked above to be a bundle.
                     *git, "-c", "protocol.file.allow=always",
                     "-c", "fetch.fsckObjects=true", "-c", "transfer.fsckObjects=true",
                     "fetch", "--quiet", "--no-tags", "--no-write-fetch-head",
                     "--no-auto-maintenance", str(bundle),
-                    f"+{ref}:{private}", timeout=300,
+                    f"+refs/heads/{branch}:{private}", timeout=300,
                 )  # fmt: skip
             except HostError as exc:
                 raise HostError("the session's branch failed the fetch checks", exc.detail) from exc
+        return self._run(*git, "rev-parse", "--verify", f"{private}^{{commit}}").strip()
+
+    def drop_private_ref(self, branch: str) -> None:
+        with contextlib.suppress(HostError, OSError, subprocess.TimeoutExpired):
+            self._run(*self._git(), "update-ref", "-d", f"refs/conveyor/{branch}")
+
+    def push_branch(self, worktree: Path, branch: str) -> None:
+        """Take `branch` from the session user's clone (`fetch_branch`), verify the relay
+        trailer on its tip and push that sha to the fixed URL and refspec, never main; no
+        hooks, no fsmonitor."""
+        del worktree  # deliberately unused: only the branch ref counts
+        git = self._git()
         try:
-            sha = self._run(*git, "rev-parse", "--verify", f"{private}^{{commit}}").strip()
+            sha = self.fetch_branch(branch)
             message = self._run(*git, "log", "-1", "--format=%B", sha)
             if TRAILER not in (line.strip() for line in message.splitlines()):
                 raise HostError(f"the last commit has no '{TRAILER}' trailer")
             self._run(
-                *git, "push", "--no-verify", "--quiet", self.push_url, f"{sha}:{ref}",
-                timeout=300,
+                *git, "push", "--no-verify", "--quiet", self.push_url,
+                f"{sha}:refs/heads/{branch}", timeout=300,
             )  # fmt: skip
         finally:
-            with contextlib.suppress(HostError, OSError, subprocess.TimeoutExpired):
-                self._run(*git, "update-ref", "-d", private)
+            self.drop_private_ref(branch)
+
+    def smoke(self) -> str:
+        """One real session as the session user, by hand (runbook, before DRO-76): the probe,
+        a throwaway worktree, a sandboxed Implementer session that runs `make check-fast` and
+        commits, then the export and fetch checks. Pushes nothing; removes the worktree, its
+        branch and the private ref. Returns what went wrong, or "" when everything worked."""
+        if problems := self.prepare_sessions():
+            return "the session user is not isolated: " + "; ".join(problems)
+        branch = f"conveyor-smoke-{int(time.time())}"
+        try:
+            worktree = self.create_worktree(branch)
+            result = self.run_session(
+                Session("implementer", SMOKE_PROMPT, worktree, SMOKE_TOOLS, 40, 1800)
+            )
+            if result.outcome != "success":
+                return f"the session ended: {result.outcome} ({result.detail})"
+            sha = self.fetch_branch(branch)
+            message = self._run(*self._git(), "log", "-1", "--format=%B", sha)
+            return "" if SMOKE_MARK in message else "the session did not commit"
+        except (HostError, OSError) as exc:
+            return f"{exc} {getattr(exc, 'detail', '')}".strip()
+        finally:
+            self.drop_private_ref(branch)
+            with contextlib.suppress(HostError, OSError):
+                path = str(self.cfg.worktree_dir / branch)
+                clone = self.cfg.agent_clone
+                self._agent_run("git", "worktree", "remove", "--force", path, cwd=clone)
+                self._agent_run("git", "branch", "-D", branch, cwd=clone)
 
     def pull_request_url(self, branch: str) -> str | None:
         """The PR for `branch`. The agent-pr relay opens it about a minute after the push."""

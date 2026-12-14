@@ -123,7 +123,7 @@ as_agent() { sudo -u "$AGENT" -H env -i HOME="$AGENT_HOME" USER="$AGENT" \
   PATH="$AGENT_HOME/.local/bin:$AGENT_HOME/.local/node/bin:/usr/local/bin:/usr/bin:/bin" \
   LANG=C.UTF-8 bash -euo pipefail -c "$1"; }
 
-as_agent 'mkdir -p ~/.local/bin ~/conveyor/worktrees ~/conveyor/session'
+as_agent 'mkdir -p ~/.local/bin ~/conveyor/worktrees ~/conveyor/session/{uv-cache,pnpm-store,corepack,cache}'
 as_agent 'command -v uv >/dev/null || curl -LsSf https://astral.sh/uv/install.sh | env UV_NO_MODIFY_PATH=1 sh'
 as_agent 'uv python install 3.13'
 as_agent "

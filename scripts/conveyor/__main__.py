@@ -21,11 +21,38 @@ def _out(message: str) -> None:
     print(f"conveyor: {message}", flush=True)
 
 
+def _trust(conveyor: Conveyor) -> int:
+    try:
+        conveyor.trust()
+    except HostError as exc:
+        _out(f"not trusted: {exc}; remove it and see where it pointed first")
+        return 1
+    _out("current git config, hooks and conveyor code recorded as trusted")
+    return 0
+
+
+def _smoke(cfg: Config) -> int:
+    """One real sandboxed session as the session user; pushes nothing (runbook, DRO-87)."""
+    try:
+        with single_run(cfg.state_dir):
+            problem = LocalHost(cfg).smoke()
+    except AlreadyRunning as exc:
+        problem = f"a conveyor pass holds {exc}"
+    _out(f"smoke test failed: {problem}" if problem else "smoke test passed")
+    return 1 if problem else 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="conveyor", description=__doc__)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument(
         "--dry-run", action="store_true", help="print what would be claimed; change nothing"
+    )
+    mode.add_argument(
+        "--smoke",
+        action="store_true",
+        help="run one sandboxed session as the session user (make check-fast + a commit); "
+        "push nothing",
     )
     mode.add_argument(
         "--trust",
@@ -40,13 +67,9 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     conveyor = Conveyor(cfg, LocalHost(cfg), RunLog(cfg.state_dir), _out)
     if args.trust:
-        try:
-            conveyor.trust()
-        except HostError as exc:
-            _out(f"not trusted: {exc}; remove it and see where it pointed first")
-            return 1
-        _out("current git config, hooks and conveyor code recorded as trusted")
-        return 0
+        return _trust(conveyor)
+    if args.smoke:
+        return _smoke(cfg)
     if args.dry_run:  # no lock: a dry run writes nothing, so it cannot collide
         return conveyor.run(dry_run=True)
     try:

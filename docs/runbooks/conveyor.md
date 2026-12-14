@@ -178,16 +178,15 @@ WSL, and set `CONVEYOR_ALLOW_WSL_INTEROP=false` so a pass refuses while interop 
 - The Claude Code sandbox needs `bubblewrap` and `socat` (installed by step 1 above); without
   them every session refuses to start.
 - Sessions use `~dbx-agent/conveyor/session/gh-empty` as an empty `GH_CONFIG_DIR`.
-- **Smoke test before enabling the timer (DRO-76).** On WSL, as `dbx-agent`
-  (`sudo -iu dbx-agent`), with a throwaway branch, run one sandboxed session by hand from a
-  worktree of `~/conveyor/repo`: `claude -p "run make check-fast, then commit an
-  empty commit" --agent implementer --permission-mode dontAsk --settings "$(PYTHONPATH=scripts
-  uv run python -c 'from pathlib import Path; from conveyor.config import Config; from
-  conveyor.host import locked_settings, toolchain_dirs; c = Config.from_env(); print(locked_settings(c.repo_dir, c.state_dir, toolchain_dirs()))')"
-  --allowedTools "Bash(make:*),Bash(git:*)"`. It must finish `make check-fast` and the commit.
-  If a tool is not found, add its install root to the sandbox (`toolchain_dirs`).
-- `~/.claude/settings.json` must not hold broad allow rules (for example `Bash(*)`): under
-  `dontAsk` they add to each session's `--allowedTools`.
+- **Smoke test before enabling the timer (DRO-76):** `make conveyor-smoke`, as Ivan. It runs
+  the isolation probe, makes a throwaway worktree in `dbx-agent`'s clone, starts one real
+  sandboxed Implementer session as `dbx-agent` (exactly as the conveyor does: `sudo`, `env -i`,
+  the locked `--settings`) that runs `make check-fast` and commits, then exports and fetches
+  that commit through the bundle checks. It pushes nothing and removes the worktree, branch and
+  private ref. It prints `smoke test passed`, or what failed. If a tool is not found, check
+  `toolchain_dirs` against where the setup script installed it.
+- `~dbx-agent/.claude/settings.json` must not hold broad allow rules (for example `Bash(*)`):
+  under `dontAsk` they add to each session's `--allowedTools`.
 - Run from a clean checkout of `main` (`repo_dir`); worktrees live outside it.
 
 ## Settings (`CONVEYOR_*`, all optional)

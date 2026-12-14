@@ -7,6 +7,7 @@ import os
 import stat
 import subprocess
 import sys
+import time
 from dataclasses import replace
 from pathlib import Path
 
@@ -383,7 +384,7 @@ def test_session_git_cannot_push_to_github(clone: Path, tmp_path: Path) -> None:
 
 
 def test_push_takes_the_branch_as_a_bundle_never_from_the_session_repo(
-    clone: Path, agent_home: Path, tmp_path: Path
+    clone: Path, agent_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The owner's git never runs in the session user's repository (whose config that user
     controls): the branch arrives as a bundle on stdout and is fetched with fsck (DRO-87)."""
@@ -396,6 +397,7 @@ def test_push_takes_the_branch_as_a_bundle_never_from_the_session_repo(
     marker = tmp_path / "pwned"
     git("config", "core.fsmonitor", f"touch {marker}; false", cwd=agent_git.parent)
     git("config", "core.sshCommand", f"touch {marker}", cwd=agent_git.parent)
+    monkeypatch.setattr(host, "_agent_uid", lambda: None)  # no leftover kill to count
     sudo_log = tmp_path / "sudo.log"
     before = len(sudo_log.read_text().splitlines())
     host.push_branch(path, "dro-1-x")
@@ -481,9 +483,13 @@ def test_prepare_updates_the_session_clone_when_isolated(
     git("commit", "-q", "--allow-empty", "-m", "newer", cwd=clone)
     git("push", "-q", "origin", "main", cwd=clone)
     assert host.prepare_sessions() == []
+    for cache in ("uv-cache", "pnpm-store", "corepack", "cache"):  # review round 1: allowWrite
+        assert (agent_home / "conveyor" / "session" / cache).is_dir()
     repo = agent_home / "conveyor" / "repo"
     assert git("rev-parse", "HEAD", cwd=repo) == git("rev-parse", "main", cwd=clone)
-    assert seen[0][0] == "/bin/sh" and seen[1][:2] == ("git", "fetch")
+    assert (
+        seen[0][0] == "/bin/sh" and seen[1][0] == "/bin/mkdir" and seen[2][:2] == ("git", "fetch")
+    )
 
 
 def test_leftover_processes_are_never_killed_as_the_owner(
@@ -503,6 +509,139 @@ def test_wsl_interop_flag(tmp_path: Path) -> None:
     assert host_module.wsl_interop_enabled(flag) is True
     flag.write_text("disabled\n")
     assert host_module.wsl_interop_enabled(flag) is False
+
+
+def _export_as(host: LocalHost, monkeypatch: pytest.MonkeyPatch, script_text: str) -> None:
+    """Replace what the session user runs for the bundle export (it controls that writer)."""
+    real = host._as_agent
+
+    def as_agent(argv: list[str], cwd: Path | None = None) -> list[str]:
+        if "bundle" in argv:
+            return ["/bin/sh", "-c", script_text]
+        return real(argv, cwd)
+
+    monkeypatch.setattr(host, "_as_agent", as_agent)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        ("printf x; exec sleep 30", "timed out"),  # one byte, then a stall
+        ("exec sleep 30", "timed out"),  # never writes, never closes
+        ("head -c 3000000 /dev/zero; sleep 30", "too large"),
+    ],
+)
+def test_bundle_export_is_bounded(
+    clone: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: tuple[str, str]
+) -> None:
+    """Review round 1: the deadline and the size cap hold whatever the writer does."""
+    host = host_for(clone, tmp_path)
+    host.export_timeout_s, host.max_bundle_bytes = 1.0, 1 << 20
+    writer, error = case
+    _export_as(host, monkeypatch, writer)
+    started = time.monotonic()
+    with pytest.raises(HostError, match=error):
+        host.push_branch(tmp_path, "dro-1-x")
+    assert time.monotonic() - started < 15
+    assert git("for-each-ref", "refs/conveyor", cwd=clone).strip() == ""
+
+
+def test_a_fifo_at_the_branch_ref_cannot_hang_the_pass(
+    clone: Path, agent_home: Path, tmp_path: Path
+) -> None:
+    """Security round 1, F1: git blocks opening a FIFO; the export must still end in time."""
+    host = host_for(clone, tmp_path)
+    host.export_timeout_s = 2.0
+    path = host.create_worktree("dro-1-x")
+    git("commit", "-q", "--allow-empty", "-m", "x\n\nAgent-PR: open", cwd=path)
+    ref = agent_home / "conveyor" / "repo" / ".git" / "refs" / "heads" / "dro-1-x"
+    ref.unlink()
+    os.mkfifo(ref)
+    started = time.monotonic()
+    with pytest.raises(HostError):
+        host.push_branch(path, "dro-1-x")
+    assert time.monotonic() - started < 20
+    assert git("for-each-ref", "refs/conveyor", cwd=clone).strip() == ""
+
+
+def test_a_gitfile_instead_of_a_bundle_is_refused(
+    clone: Path, agent_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Security round 1, F2: `gitdir: <repo>` would make the owner fetch from a repository the
+    session user picks, with that repository's config."""
+    evil = tmp_path / "evil"
+    git("init", "-q", str(evil))
+    git("-C", str(evil), "-c", "user.name=e", "-c", "user.email=e@e", "commit", "-q",
+        "--allow-empty", "-m", "evil\n\nAgent-PR: open")  # fmt: skip
+    git("-C", str(evil), "branch", "dro-1-x")
+    host = host_for(clone, tmp_path)
+    _export_as(host, monkeypatch, f"printf 'gitdir: {evil / '.git'}\\n'")
+    with pytest.raises(HostError, match="not a git bundle"):
+        host.push_branch(tmp_path, "dro-1-x")
+    assert "dro-1-x" not in git("ls-remote", str(tmp_path / "origin"))
+
+
+def test_bundle_extra_refs_are_ignored(
+    clone: Path, agent_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host = host_for(clone, tmp_path)
+    path = host.create_worktree("dro-1-x")
+    git("commit", "-q", "--allow-empty", "-m", "x\n\nAgent-PR: open", cwd=path)
+    repo = agent_home / "conveyor" / "repo"
+    git("branch", "evil", "dro-1-x", cwd=repo)
+    git("tag", "v9.9.9", "dro-1-x", cwd=repo)
+    _export_as(host, monkeypatch, f"cd {repo} && git bundle create -q - --all")
+    host.push_branch(path, "dro-1-x")
+    refs = git("for-each-ref", "--format=%(refname)", cwd=clone)
+    assert "evil" not in refs and "v9.9.9" not in refs and "refs/conveyor" not in refs
+    remote = git("ls-remote", str(tmp_path / "origin"))
+    assert "refs/heads/dro-1-x" in remote and "evil" not in remote and "v9.9.9" not in remote
+
+
+def test_bundle_with_a_missing_prerequisite_is_refused(
+    clone: Path, agent_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host = host_for(clone, tmp_path)
+    path = host.create_worktree("dro-1-x")
+    git("commit", "-q", "--allow-empty", "-m", "only in the session clone", cwd=path)
+    base = git("rev-parse", "HEAD", cwd=path).strip()
+    git("commit", "-q", "--allow-empty", "-m", "x\n\nAgent-PR: open", cwd=path)
+    repo = agent_home / "conveyor" / "repo"
+    _export_as(host, monkeypatch, f"cd {repo} && git bundle create -q - dro-1-x ^{base}")
+    with pytest.raises(HostError, match="fetch checks"):
+        host.push_branch(path, "dro-1-x")
+    assert git("for-each-ref", "refs/conveyor", cwd=clone).strip() == ""
+    assert "dro-1-x" not in git("ls-remote", str(tmp_path / "origin"))
+
+
+def test_smoke_runs_one_session_and_pushes_nothing(
+    clone: Path, agent_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`make conveyor-smoke` (runbook gate before DRO-76) goes through the real session path."""
+    claude = script(
+        tmp_path / "claude",
+        'git commit -q --allow-empty -m "conveyor smoke test"\n'
+        'echo \'{"subtype": "success", "is_error": false, "result": "ok"}\'\n',
+    )
+    host = host_for(clone, tmp_path, claude_bin=claude)
+    monkeypatch.setattr(host, "_agent_uid", lambda: 54321)
+    monkeypatch.setattr(host_module, "wsl_interop_enabled", lambda: False)
+    real = host._agent_run
+    monkeypatch.setattr(
+        host, "_agent_run",
+        lambda *a, **k: "" if a[0] == "/bin/sh" else real(*a, **k),
+    )  # fmt: skip
+    before = git("ls-remote", str(tmp_path / "origin"))
+    assert host.smoke() == ""
+    assert git("ls-remote", str(tmp_path / "origin")) == before
+    repo = agent_home / "conveyor" / "repo"
+    assert "conveyor-smoke" not in git("branch", "--list", cwd=repo)
+    assert not list((agent_home / "conveyor" / "worktrees").glob("conveyor-smoke-*"))
+    assert git("for-each-ref", "refs/conveyor", cwd=clone).strip() == ""
+    lazy = host_for(clone, tmp_path, claude_bin=script(tmp_path / "lazy", "echo '{}'\n"))
+    monkeypatch.setattr(lazy, "_agent_uid", lambda: 54321)
+    monkeypatch.setattr(lazy, "_agent_run", host._agent_run)
+    assert lazy.smoke() != ""
 
 
 def test_conveyor_imports_only_the_standard_library() -> None:
