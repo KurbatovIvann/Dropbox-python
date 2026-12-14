@@ -40,7 +40,8 @@ fixed URL `https://github.com/KurbatovIvann/Dropbox-python.git` (so `origin` may
 allows only the `https` transport (`protocol.allow=never`), sets
 `core.alternateRefsCommand=true`, and runs without hooks or fsmonitor. Before any host git
 command that writes refs, it refuses if `.git/refs`, `logs`, `worktrees` or `objects` holds a
-symlink or `objects/info/alternates` exists (git never creates them; host git would follow a
+symlink, a directory that is not `rwx` for the owner (it could hide one from the scan), an
+unreadable path, or `objects/info/alternates` (git never creates them; host git would follow a
 planted symlink and write outside the sandbox). The trust latch also records those symlinks
 and requires `.git/commondir` and `alternates` to stay absent, and it covers every top-level
 file in `scripts/`, which `PYTHONPATH=scripts` puts ahead of the standard library

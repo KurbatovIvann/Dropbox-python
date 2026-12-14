@@ -14,6 +14,7 @@ import os
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import time
 from collections.abc import Mapping, Sequence
@@ -270,17 +271,28 @@ def _included(configs: list[Path]) -> list[Path]:
 
 
 def git_symlinks(git_dir: Path) -> list[Path]:
-    """Symlinks in the parts of `.git` sessions may write. Git never creates them there; host
-    git would follow one and write a ref or reflog outside the sandbox (security round 6)."""
-    found = []
+    """Paths in the parts of `.git` sessions may write that host git must not touch: symlinks
+    (host git would follow one and write a ref or reflog outside the sandbox, security round
+    6), directories that are not rwx for the owner (they could hide a symlink from the scan,
+    round 7) and anything the scan could not read. Git creates none of these. Fails closed."""
+    found: list[Path] = []
+
+    def unreadable(err: OSError) -> None:
+        found.append(Path(err.filename) if err.filename else git_dir)
+
     for part in GIT_WRITABLE:
         top = git_dir / part
         if top.is_symlink():
             found.append(top)
             continue
-        for root, dirs, files in os.walk(top):
-            found += [Path(root) / n for n in (*dirs, *files) if (Path(root) / n).is_symlink()]
-    return sorted(found)
+        if not top.exists():
+            continue
+        for root, dirs, files in os.walk(top, onerror=unreadable):
+            here = Path(root)
+            if stat.S_IMODE(here.lstat().st_mode) & stat.S_IRWXU != stat.S_IRWXU:
+                found.append(here)
+            found += [here / n for n in (*dirs, *files) if (here / n).is_symlink()]
+    return sorted(set(found))
 
 
 def _stop_group(proc: subprocess.Popen[str], grace_s: float = 10) -> None:
@@ -403,7 +415,10 @@ class LocalHost:
         """Checked right before host git writes refs: symlinks or alternates in .git."""
         common = self.cfg.repo_dir / ".git"
         if git_symlinks(common) or (common / "objects" / "info" / "alternates").exists():
-            raise HostError("the repository's .git holds a symlink or alternates; not touching it")
+            raise HostError(
+                "the repository's .git holds a symlink, a locked directory or alternates;"
+                " not touching it"
+            )
 
     def _author(self) -> tuple[str, str]:
         """The checkout's git author, for the session's commits (the relay keys on the pusher)."""
@@ -445,6 +460,9 @@ class LocalHost:
         except subprocess.TimeoutExpired:
             _stop_group(proc)
             return SessionResult("timeout", f"killed after {session.timeout_s} s")
+        # Nothing the session started may outlive it (it could plant files after the checks).
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(proc.pid, signal.SIGKILL)
         return parse_session(proc.returncode, stdout)
 
     def push_branch(self, worktree: Path, branch: str) -> None:

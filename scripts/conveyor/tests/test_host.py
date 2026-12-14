@@ -3,6 +3,7 @@
 import ast
 import contextlib
 import json
+import os
 import stat
 import subprocess
 import sys
@@ -15,6 +16,7 @@ from conveyor.host import (
     HostError,
     LocalHost,
     Session,
+    git_symlinks,
     locked_settings,
     parse_session,
     session_env,
@@ -427,7 +429,7 @@ def test_fetch_ignores_the_origin_url(clone: Path, tmp_path: Path) -> None:
     assert host.create_worktree("dro-1-x").is_dir()
 
 
-@pytest.mark.parametrize("plant", ["reflog", "refs_dir", "alternates"])
+@pytest.mark.parametrize("plant", ["reflog", "refs_dir", "alternates", "hidden"])
 def test_planted_git_links_stop_host_git(clone: Path, tmp_path: Path, plant: str) -> None:
     """A session may write .git/refs, logs and objects; a symlink there would make host git
     write outside the sandbox, and alternates would run git in a session repo (round 6)."""
@@ -451,12 +453,17 @@ def test_planted_git_links_stop_host_git(clone: Path, tmp_path: Path, plant: str
             child.unlink()
         refs.rmdir()
         refs.symlink_to(target, target_is_directory=True)
+    elif plant == "hidden":  # a symlink in a directory the scan cannot list (round 7)
+        log = dot_git / "logs" / "refs" / "remotes" / "origin" / "main"
+        log.unlink()
+        log.symlink_to(target)
+        log.parent.chmod(0o300)
     else:
         (dot_git / "objects" / "info" / "alternates").write_text(f"{target}\n")
     assert host.git_fingerprint() != trusted
-    with pytest.raises(HostError, match="symlink or alternates"):
+    with pytest.raises(HostError, match="symlink, a locked directory or alternates"):
         host.create_worktree("dro-1-x")
-    with pytest.raises(HostError, match="symlink or alternates"):
+    with pytest.raises(HostError, match="symlink, a locked directory or alternates"):
         host.push_branch(clone, "main")
     assert not target.is_file() and not (target / "main").exists()
 
@@ -485,3 +492,29 @@ def test_allow_read_never_reopens_conveyor_state(tmp_path: Path) -> None:
     )
     reopened = settings["sandbox"]["filesystem"]["allowRead"]
     assert not any(Path(d).is_relative_to(state) or state.is_relative_to(Path(d)) for d in reopened)
+
+
+def test_git_scan_fails_closed_on_unreadable_dirs(
+    clone: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Root reads through modes, so simulate a directory the scan cannot list."""
+    blocked = clone / ".git" / "refs" / "heads"
+    real_scandir = os.scandir
+
+    def scandir(path: object) -> object:
+        if Path(str(path)) == blocked:
+            raise PermissionError(13, "denied", str(blocked))
+        return real_scandir(path)  # type: ignore[call-overload]
+
+    monkeypatch.setattr(os, "scandir", scandir)
+    assert blocked in git_symlinks(clone / ".git")
+
+
+def test_git_scan_flags_dirs_without_owner_rwx(clone: Path) -> None:
+    """Git never makes them; a non-root scan could not list one (security round 7)."""
+    locked = clone / ".git" / "logs" / "refs" / "heads"
+    locked.chmod(0o300)
+    try:
+        assert locked in git_symlinks(clone / ".git")
+    finally:
+        locked.chmod(0o755)
