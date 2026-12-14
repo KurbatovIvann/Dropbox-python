@@ -33,10 +33,6 @@ on:
 
 permissions: {}
 
-concurrency:
-  group: merge-policy-${{ github.event.workflow_run.head_sha || github.event.sha || inputs.pr || 'all' }}
-  cancel-in-progress: true
-
 env:
   UV_VERSION: "0.11.32"
 
@@ -49,6 +45,11 @@ jobs:
       (github.event_name != 'workflow_run' ||
        (github.event.workflow_run.event == 'pull_request' &&
         github.event.workflow_run.head_repository.full_name == github.repository))
+    # Job-level, so runs whose `if` skips them (our own status, the push run of
+    # bot-relay-trigger) never cancel a real evaluation of the same commit.
+    concurrency:
+      group: merge-policy-${{ github.event.workflow_run.head_sha || github.event.sha || inputs.pr || 'all' }}
+      cancel-in-progress: true
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     # Holds AGENT_APP_PRIVATE_KEY; deployments from main only (DRO-90).

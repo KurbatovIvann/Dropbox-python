@@ -774,6 +774,19 @@ class LocalHost:
                 *git, "log", "--format=", "--name-only", "--no-renames", "-c", "--root",
                 "-z", sha, "--not", private,
             )  # fmt: skip
+            # Belt and braces: the tree the branch ends with, against its merge base with main.
+            try:
+                self._run(*git, "merge-base", private, sha)
+                tree_diff: tuple[str, ...] = (
+                    "diff",
+                    "--name-only",
+                    "--no-renames",
+                    "-z",
+                    f"{private}...{sha}",
+                )
+            except HostError:  # unrelated history: every path of the tip counts
+                tree_diff = ("ls-tree", "-r", "-t", "--name-only", "-z", sha)
+            out += "\0" + self._run(*git, *tree_diff)
         finally:
             with contextlib.suppress(HostError, OSError, subprocess.TimeoutExpired):
                 self._run(*git, "update-ref", "-d", private)

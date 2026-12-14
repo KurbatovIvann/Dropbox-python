@@ -28,8 +28,9 @@ A PR in In Review whose handoff says "Next: QA" (the Implementer has opened it).
 3. Run them: `make test`, and `make e2e` with `E2E_BASE_URL` set to the preview URL. Walk the UI
    scenario with agent-browser and attach screenshots to the PR and the Linear handoff.
 4. Publish the commit status `qa` on HEAD: `success` when every criterion passes, else `failure`.
-   In a Claude Code cloud session `POST /statuses` is refused (403): send it through the relay
-   instead, `gh api -X POST repos/KurbatovIvann/Dropbox-python/dispatches -f event_type=agent-status
+   Always send it through the relay, from a cloud session or WSL alike: only statuses posted by
+   `dropbox-python-agent[bot]` count (DRO-90), and a direct `POST /statuses` is ignored (and
+   refused with 403 in a cloud session): `gh api -X POST repos/KurbatovIvann/Dropbox-python/dispatches -f event_type=agent-status
    -f 'client_payload[sha]=<HEAD sha>' -f 'client_payload[context]=qa'
    -f 'client_payload[state]=<state>' -f 'client_payload[description]=<text>'`
    (`.github/workflows/agent-status.yml`; the bot posts the status). The sha is the full

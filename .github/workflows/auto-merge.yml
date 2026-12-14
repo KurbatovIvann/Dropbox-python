@@ -19,10 +19,6 @@ on:
 
 permissions: {}
 
-concurrency:
-  group: auto-merge-${{ github.event.workflow_run.head_sha }}
-  cancel-in-progress: true
-
 env:
   UV_VERSION: "0.11.32"
 
@@ -62,6 +58,10 @@ jobs:
     name: auto-merge
     needs: find-pr
     if: needs.find-pr.outputs.number != '' && needs.find-pr.outputs.draft == 'false'
+    # Job-level: the skipped push run of bot-relay-trigger must not cancel this one.
+    concurrency:
+      group: auto-merge-${{ needs.find-pr.outputs.number }}
+      cancel-in-progress: true
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     # Holds AGENT_APP_PRIVATE_KEY; deployments from main only (DRO-90).

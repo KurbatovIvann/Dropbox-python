@@ -46,7 +46,7 @@ storage code, migrations, dependency manifests or lockfiles, or any path in `.gi
 ## Output
 Inline PR comments. A finding that can be exploited or leaks data is **blocking**; the rest are
 advisory. Publish the commit status `security-review` on HEAD: `failure` while any blocking finding
-is open, else `success`. In a cloud session use the status relay from REVIEW.md step 4
+is open, else `success`. Always use the status relay from REVIEW.md step 4 (only the bot's statuses count)
 (`client_payload[context]=security-review`). Leave one handoff comment (`**Handoff · Security**`).
 
 ## Never

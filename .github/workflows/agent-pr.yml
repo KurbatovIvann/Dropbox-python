@@ -24,10 +24,6 @@ on:
 
 permissions: {}
 
-concurrency:
-  group: agent-pr-${{ github.event.workflow_run.head_branch }}
-  cancel-in-progress: false
-
 jobs:
   open-pr:
     name: open-pr
@@ -41,6 +37,10 @@ jobs:
       && (startsWith(github.event.workflow_run.head_branch, 'claude/')
           || startsWith(github.event.workflow_run.head_branch, 'dro-'))
       && contains(github.event.workflow_run.head_commit.message, 'Agent-PR: open')
+    # Job-level: the skipped pull_request run of bot-relay-trigger must not replace a queued one.
+    concurrency:
+      group: agent-pr-${{ github.event.workflow_run.head_branch }}
+      cancel-in-progress: false
     # Holds AGENT_APP_PRIVATE_KEY; deployments from main only (DRO-90).
     environment: agent-bot
     steps:

@@ -191,3 +191,12 @@ def test_relay_trigger_has_no_permissions_secrets_or_event_data() -> None:
     assert "secrets." not in body
     assert "${{" not in body
     assert {"pull_request", "push"} <= triggers(wf)
+
+
+@pytest.mark.parametrize("name", ["merge-policy.yml", "auto-merge.yml", "agent-pr.yml"])
+def test_bot_workflows_keep_concurrency_on_the_job(name: str) -> None:
+    """Review of PR #49, I2: a workflow-level group lets a run whose job is skipped (the push
+    run of bot-relay-trigger, our own `status`) cancel or replace the real one."""
+    wf = workflows()[name]
+    assert "concurrency" not in wf
+    assert any("concurrency" in job for job in wf["jobs"].values())
