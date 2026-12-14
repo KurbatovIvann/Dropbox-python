@@ -22,6 +22,18 @@ Owner: a human (restoring production is outside agent rights, ADR-002). Source: 
   counts in the metadata, and deletes the branch (it also expires after 2 hours).
 - **Not covered:** file bytes in R2 (`dbx-prod` outside `backups/`) are not in the dump; rows of
   `nodes` point at them by key. Point-in-time restore is Neon history, not this runbook.
+- **Not covered: Neon Auth.** The dump holds every schema except `neon_auth`
+  (`--exclude-schema=neon_auth`). That schema (accounts, sessions, password hashes) belongs to
+  Neon Auth: `dbx_migrator` cannot read it, and its secrets must not be copied into R2.
+  - Identity is `users.id` = the Neon Auth `sub`. A restore of the app data matches the
+    accounts only while Neon Auth on `main` still has them.
+  - Neon Auth data can be recovered only through Neon history, which on the Free plan covers
+    about **6 hours** (and at most 1 GB of changes). After that window a lost `neon_auth` is
+    gone: returning users would sign up again with a new `sub`, and their restored files stay
+    under the old `sub`, unreachable. This gap is an accepted risk for now (DRO-66).
+  - **Never re-link** restored `users` rows to Neon Auth accounts by email (or anything other
+    than the original `sub`): that could hand one person's files to another. Re-linking is a
+    separate, reviewed decision, not a runbook step.
 
 Secrets used (environment `production`): `DATABASE_URL_MIGRATIONS` (direct URL of the DDL role
 `dbx_migrator`, which owns the tables), `BACKUP_R2_ACCESS_KEY_ID` and

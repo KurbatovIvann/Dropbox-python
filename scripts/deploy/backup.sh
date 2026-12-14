@@ -211,8 +211,13 @@ snapshot_dump() {
     err "production runs Postgres $server but pg_dump is $client; raise PG_MAJOR in backup.yml"
     return 1
   fi
-  pg_dump --format=custom --snapshot="${DBX_SNAPSHOT:?}" --file="${DBX_BACKUP_FILE:?}" \
-    --dbname="${DBX_BACKUP_URL:?}" || return 1
+  # Everything except neon_auth: it is owned and managed by Neon Auth, dbx_migrator cannot read
+  # it, and its sessions and password hashes must not land in a dump (DRO-25 first run). Not
+  # --schema=public: that dumps the SCHEMA public entry, and pg_restore --clean then tries
+  # DROP SCHEMA public, which only its owner (neondb_owner) may do. Neon Auth itself is not
+  # backed up here: see docs/runbooks/restore.md and DRO-66.
+  pg_dump --format=custom --exclude-schema=neon_auth --snapshot="${DBX_SNAPSHOT:?}" \
+    --file="${DBX_BACKUP_FILE:?}" --dbname="${DBX_BACKUP_URL:?}" || return 1
   printf '%s %s %s %s\n' "${DBX_USERS:?}" "${DBX_NODES:?}" "$server" "${DBX_SERVER_VERSION:?}" \
     >"${DBX_COUNTS_FILE:?}"
   touch "$DBX_BACKUP_FILE.ok"
