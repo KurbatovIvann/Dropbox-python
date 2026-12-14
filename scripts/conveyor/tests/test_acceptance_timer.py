@@ -25,7 +25,7 @@ from conveyor.config import Config
 from conveyor.conveyor import Conveyor
 from conveyor.state import RunLog, single_run
 
-from .fakes import FakeHost
+from .fakes import FakeHost, main_checkout
 
 SYSTEMD = Path(__file__).resolve().parents[1] / "systemd"
 INSTALL = SYSTEMD / "install.sh"
@@ -138,6 +138,9 @@ def _install(tmp_path: Path, *args: str, **env: str) -> tuple[int, str, str]:
         path.chmod(path.stat().st_mode | stat.S_IEXEC)
     log = tmp_path / "calls.log"
     log.touch()
+    repo = tmp_path / "checkout"
+    if not repo.exists():
+        main_checkout(tmp_path)
     proc = subprocess.run(  # noqa: S603 - test-only, fixed argv
         ["/bin/bash", str(INSTALL), *args],
         check=False,
@@ -151,6 +154,7 @@ def _install(tmp_path: Path, *args: str, **env: str) -> tuple[int, str, str]:
             "XDG_CONFIG_HOME": str(tmp_path / "config"),
             "LOG": str(log),
             "CONVEYOR_SESSION_USER": "dbx-agent",
+            "CONVEYOR_REPO_DIR": str(repo),
             **env,
         },
     )

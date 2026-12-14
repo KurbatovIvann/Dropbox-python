@@ -17,11 +17,12 @@ That is the whole manual part. It asks for your sudo password once, then:
 1. creates the session user `dbx-agent` (`make conveyor-session-user`, details in "Setup on WSL");
 2. if `dbx-agent`'s Linear MCP is not connected yet, opens `claude` as `dbx-agent`: type
    `/login` (browser sign-in), then `/mcp` → `linear` → Authenticate, then `/exit`;
-3. checks git ≥ 2.29, `gh auth status`, the Linear MCP, and the repository variable
-   `AGENTS_PAUSED` (creates it as `false` only when GitHub answers 404; leaves `true`
-   alone; any other read error stops the install and changes nothing);
+3. stops timers from an earlier install, then checks that the checkout is a clean `main`
+   on `origin/main`, git ≥ 2.29, `gh auth status`, the Linear MCP, and reads the repository
+   variable `AGENTS_PAUSED` (any read error other than a 404 stops the install);
 4. runs `make conveyor-smoke` (one real sandboxed session as `dbx-agent`, pushes nothing);
-5. only if all of that passed, installs and starts the systemd user timers.
+5. only if all of that passed: creates `AGENTS_PAUSED=false` if GitHub answered 404 (a
+   `true` is left alone), then installs and starts the systemd user timers.
 
 If step 1 printed "WSL settings changed", run `wsl --shutdown` in Windows PowerShell, reopen
 WSL and run `make conveyor-setup` again (every step is safe to repeat).
@@ -188,8 +189,17 @@ service is a `oneshot`, so a pass that is still running when the next slot comes
 systemd skip that slot (and the lock file would stop a second pass anyway). The outer
 `TimeoutStartSec=4h` is only a backstop: the program bounds every session itself.
 
-`make conveyor-install` never enables anything unless every check and `make conveyor-smoke`
-passed; it writes no unit before that. Run it again after a change under
+`make conveyor-install` first stops and disables timers from an earlier install, and enables
+nothing unless every check and `make conveyor-smoke` passed; it writes no unit and no
+variable before that.
+
+**Only reviewed code runs.** The timer runs the checkout as Ivan, with his `gh` login, outside
+any sandbox. So every unit has an `ExecStartPre` that refuses to start (the journal says why)
+unless the checkout is on `main`, `HEAD` is `origin/main` or behind it, and no tracked file is
+changed. The script lives outside the checkout (`~/.local/libexec/dbx-conveyor/preflight.sh`,
+copied by the installer), so a checked-out branch cannot change it. Checking out a PR
+(`gh pr checkout`) in this checkout therefore stops the conveyor until you switch back; better,
+review PRs in another clone or worktree. Run it again after a change under
 `scripts/conveyor/systemd/`. Settings (`CONVEYOR_*`) for the timer go in a drop-in:
 `systemctl --user edit dbx-conveyor.service`, then `[Service]` and `Environment=CONVEYOR_...=...`.
 
@@ -198,6 +208,8 @@ passed; it writes no unit before that. Run it again after a change under
   nothing: `paused`, `cap reached`, `backing off`, `untrusted`, `halted`, ...); the run log
   `~/.local/share/dbx-conveyor/state/runs.jsonl` has the details.
 - One pass now: `systemctl --user start dbx-conveyor` (or `make conveyor` in a terminal).
+- `not starting: ...` in the journal: the preflight refused (see "Only reviewed code runs");
+  `git switch main && git pull --ff-only`, then wait for the next slot.
 - Stop and remove the timers: `make conveyor-uninstall` (keeps worktrees, caches, run log).
 
 **After pulling a new `main`.** If the pull changed `scripts/conveyor/`, `scripts/*`, the

@@ -7,6 +7,7 @@ Documentation=file://@REPO_DIR@/docs/runbooks/conveyor.md
 Type=oneshot
 WorkingDirectory=@REPO_DIR@
 Environment=PATH=@PATH@
+ExecStartPre=@PREFLIGHT@ @REPO_DIR@
 ExecStart=/usr/bin/make --no-print-directory conveyor-clean
 TimeoutStartSec=1h
 Nice=15

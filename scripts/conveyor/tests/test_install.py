@@ -1,8 +1,11 @@
 """The systemd units and their installer (DRO-76), against fake systemctl, gh, sudo and make."""
 
+import re
 import stat
 import subprocess
 from pathlib import Path
+
+from .fakes import main_checkout
 
 SYSTEMD = Path(__file__).resolve().parents[1] / "systemd"
 INSTALL = SYSTEMD / "install.sh"
@@ -34,6 +37,9 @@ def install(tmp_path: Path, *args: str, **env: str) -> tuple[int, str, str]:
         path.chmod(path.stat().st_mode | stat.S_IEXEC)
     log = tmp_path / "calls.log"
     log.touch()
+    repo = tmp_path / "checkout"
+    if not repo.exists():
+        main_checkout(tmp_path)
     proc = subprocess.run(  # noqa: S603 - test-only, fixed argv
         ["/bin/bash", str(INSTALL), *args],
         check=False,
@@ -47,6 +53,7 @@ def install(tmp_path: Path, *args: str, **env: str) -> tuple[int, str, str]:
             "XDG_CONFIG_HOME": str(tmp_path / "config"),
             "LOG": str(log),
             "CONVEYOR_SESSION_USER": "dbx-agent",
+            "CONVEYOR_REPO_DIR": str(repo),
             **env,
         },
     )
@@ -66,6 +73,7 @@ def test_timer_every_15_minutes_catches_up_once() -> None:
         "Type=oneshot" in service
         and "ExecStart=/usr/bin/make --no-print-directory conveyor\n" in service
     )
+    assert service.index("ExecStartPre=@PREFLIGHT@ @REPO_DIR@") < service.index("ExecStart=")
 
 
 def test_installs_and_enables_only_after_the_smoke_test(tmp_path: Path) -> None:
@@ -79,9 +87,11 @@ def test_installs_and_enables_only_after_the_smoke_test(tmp_path: Path) -> None:
         "dbx-conveyor.timer",
     ]
     service = (tmp_path / "config" / "systemd" / "user" / "dbx-conveyor.service").read_text()
-    repo = INSTALL.parents[3]
+    repo = tmp_path / "checkout"
     assert f"WorkingDirectory={repo}\n" in service
-    assert "@REPO_DIR@" not in service and "@PATH@" not in service
+    assert not re.search(r"@[A-Z_]+@", service)
+    preflight = tmp_path / ".local" / "libexec" / "dbx-conveyor" / "preflight.sh"
+    assert f"ExecStartPre={preflight} {repo}\n" in service and preflight.is_file()
     path = next(line for line in service.splitlines() if line.startswith("Environment=PATH="))
     assert str(tmp_path / "bin") in path and "/mnt/" not in path
     assert "gh variable set" not in calls
@@ -115,3 +125,70 @@ def test_uninstall_removes_the_units(tmp_path: Path) -> None:
     code, _, calls = install(tmp_path, "--uninstall")
     assert code == 0 and units(tmp_path) == []
     assert "disable --now dbx-conveyor.timer dbx-conveyor-clean.timer" in calls
+
+
+def test_reinstall_stops_old_timers_before_any_check(tmp_path: Path) -> None:
+    """A failed re-install must not leave the earlier timers running (review round 1)."""
+    install(tmp_path, FAKE_LINEAR="1", FAKE_PAUSED="false")
+    (tmp_path / "calls.log").write_text("")
+    code, out, calls = install(tmp_path, FAKE_LINEAR="1", FAKE_PAUSED="false", FAKE_SMOKE_RC="1")
+    assert code == 1 and "existing timers stopped" in out
+    assert calls.index("disable --now dbx-conveyor.timer") < calls.index("conveyor-smoke")
+    assert "stop dbx-conveyor.service dbx-conveyor-clean.service" in calls
+    assert "enable" not in calls.replace("disable", "")
+
+
+def test_missing_kill_switch_is_created_only_after_the_smoke_test(tmp_path: Path) -> None:
+    code, _, calls = install(tmp_path, FAKE_LINEAR="1", FAKE_SMOKE_RC="1")
+    assert code == 1 and "variable set" not in calls
+    code, _, calls = install(tmp_path, FAKE_LINEAR="1")
+    assert code == 0 and calls.index("conveyor-smoke") < calls.index("gh variable set")
+
+
+def git(repo: Path, *args: str) -> None:
+    ident = ["-c", "user.name=t", "-c", "user.email=t@example.test"]
+    subprocess.run(["git", *ident, *args], check=True, capture_output=True, cwd=repo)  # noqa: S603, S607
+
+
+def preflight(repo: Path) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(  # noqa: S603 - test-only, fixed argv
+        ["/bin/sh", str(SYSTEMD / "preflight.sh"), str(repo)],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+
+def test_preflight_runs_only_a_clean_pulled_main(tmp_path: Path) -> None:
+    """The timer runs the checkout as the owner: never an unreviewed branch (review round 1)."""
+    repo = main_checkout(tmp_path)
+    assert preflight(repo).returncode == 0
+    (repo / "README").write_text("changed\n")
+    assert "tracked files are changed" in preflight(repo).stderr
+    git(repo, "checkout", "-q", "README")
+    (repo / "untracked.txt").write_text("ok\n")  # untracked files do not run
+    assert preflight(repo).returncode == 0
+    git(repo, "checkout", "-q", "-b", "pr-123")
+    assert "not main" in preflight(repo).stderr
+    git(repo, "checkout", "-q", "main")
+    git(repo, "commit", "-q", "--allow-empty", "-m", "local, unmerged")
+    assert "not on origin/main" in preflight(repo).stderr
+    git(repo, "reset", "-q", "--hard", "HEAD~1")
+    git(repo, "checkout", "-q", "--detach")
+    assert "detached" in preflight(repo).stderr
+
+
+def test_preflight_allows_main_behind_origin(tmp_path: Path) -> None:
+    repo = main_checkout(tmp_path)
+    git(repo, "commit", "-q", "--allow-empty", "-m", "merged later")
+    git(repo, "push", "-q", "origin", "main")
+    git(repo, "reset", "-q", "--hard", "HEAD~1")
+    assert preflight(repo).returncode == 0
+
+
+def test_install_refuses_a_checkout_off_main(tmp_path: Path) -> None:
+    repo = main_checkout(tmp_path)
+    git(repo, "checkout", "-q", "-b", "pr-123")
+    code, out, calls = install(tmp_path, FAKE_LINEAR="1", FAKE_PAUSED="false")
+    assert code == 1 and "not a clean, pulled main" in out
+    assert "conveyor-smoke" not in calls and units(tmp_path) == []

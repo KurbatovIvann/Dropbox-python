@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -86,3 +87,27 @@ class FakeHost:
     def pull_request_url(self, branch: str) -> str | None:
         self.calls.append(f"pr {branch}")
         return self.pr
+
+
+def main_checkout(root: Path) -> Path:
+    """A checkout on a clean main equal to origin/main, as the timer preflight requires."""
+    origin, repo = root / "origin.git", root / "checkout"
+    ident = [
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@example.test",
+        "-c",
+        "init.defaultBranch=main",
+    ]
+
+    def git(*args: str, cwd: Path | None = None) -> None:
+        subprocess.run(["git", *ident, *args], check=True, capture_output=True, cwd=cwd)  # noqa: S603, S607
+
+    git("init", "-q", "--bare", str(origin))
+    git("clone", "-q", str(origin), str(repo))
+    (repo / "README").write_text("x\n")
+    git("add", "README", cwd=repo)
+    git("commit", "-q", "-m", "init", cwd=repo)
+    git("push", "-q", "origin", "main", cwd=repo)
+    return repo
