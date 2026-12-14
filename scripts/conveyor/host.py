@@ -26,12 +26,23 @@ import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Protocol
 
 from conveyor.config import Config
-from conveyor.pulls import SHA, VERDICT_CONTEXTS, AgentPull, latest_statuses, parse_pulls
+from conveyor.pulls import (
+    SHA,
+    VERDICT_CONTEXTS,
+    AgentPull,
+    latest_statuses,
+    parse_pulls,
+    policy_tiers,
+)
 
 TRAILER = "Agent-PR: open"
+# Authors whose PR reviews and comments the Steward reads (ADR-002: write access only).
+WRITE_ACCESS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
+FINDINGS_LIMIT = 24_000
+MAIN_REF = "refs/conveyor/main"  # main as the Steward reads its critical paths
 # Hosts sandboxed Bash may reach: package registries only (Linear and Anthropic are reached by
 # the claude process itself, which the Bash sandbox does not wrap).
 SANDBOX_DOMAINS = (
@@ -214,6 +225,17 @@ class SessionResult:
     text: str = ""  # the session's final answer
 
 
+@dataclass(frozen=True)
+class BranchDiff:
+    """What a session committed on top of a PR head, read by host git (DRO-77)."""
+
+    sha: str  # the new tip
+    changes: tuple[tuple[str, str], ...]  # (status letter, path), renames split in D + A
+    patch: str  # `git diff -U0 --no-renames`, prefixes pinned to a/ and b/
+    has_merges: bool
+    commits: int = 1  # commits between the PR head and the new tip
+
+
 class Host(Protocol):
     def paused_variable(self) -> bool: ...
     def prepare_sessions(self) -> list[str]: ...
@@ -228,13 +250,23 @@ class Host(Protocol):
     def pr_worktree(self, branch: str, sha: str, name: str) -> Path: ...
     def remove_worktree(self, path: Path) -> None: ...
     def push_fast_forward(
-        self, local_branch: str, branch: str, base_sha: str, allowed: Callable[[str], bool]
+        self,
+        local_branch: str,
+        branch: str,
+        base_sha: str,
+        allowed: Callable[[str], bool],
+        expected_tip: str | None = None,
     ) -> str | None: ...
     def dispatch_status(self, sha: str, context: str, state: str, description: str) -> None: ...
     def add_label(self, number: int, label: str) -> None: ...
     def wait_preview(self, pr: AgentPull) -> str | None: ...
     def mark_ready(self, pr: AgentPull) -> None: ...
     def pr_head(self, number: int) -> str: ...
+    # Steward stage (DRO-77).
+    def check_runs(self, sha: str) -> list[dict[str, Any]]: ...
+    def pr_findings(self, number: int, sha: str) -> str: ...
+    def branch_diff(self, base_sha: str, local_branch: str) -> BranchDiff: ...
+    def main_file(self, path: str) -> str | None: ...
 
 
 def parse_session(returncode: int, stdout: str) -> SessionResult:
@@ -406,6 +438,7 @@ class LocalHost:
         # Bounds on the session user's bundle export (tests lower them).
         self.export_timeout_s = 300.0
         self.max_bundle_bytes = MAX_BUNDLE_BYTES
+        self._main_fetched = False
 
     def _git(self) -> tuple[str, ...]:
         """Host git: no hooks, no fsmonitor, only the allowed transports."""
@@ -845,11 +878,17 @@ class LocalHost:
                 raise HostError("too many statuses on a pull request head")
             # GitHub lists at most 3000 files; more (or none listed) leaves them unknown.
             files = self._gh_pages(f"repos/{repo}/pulls/{pr.number}/files", 29)
+            # A rename counts under both names (a move out of a critical path, review of #47).
             paths = None if files is None else tuple(
-                str(f.get("filename", "")) for f in files if isinstance(f, dict)
+                str(f.get(key, ""))
+                for f in files
+                if isinstance(f, dict)
+                for key in ("filename", "previous_filename")
+                if f.get(key)
             )  # fmt: skip
             found = latest_statuses(statuses)  # type: ignore[arg-type]
-            pulls.append(replace(pr, statuses=found, files=paths))
+            tiers = policy_tiers(statuses)  # type: ignore[arg-type]
+            pulls.append(replace(pr, statuses=found, files=paths, policy_tiers=tiers))
         return pulls
 
     def _review_root(self) -> Path:
@@ -889,7 +928,12 @@ class LocalHost:
         self._agent_run("git", "worktree", "prune", cwd=clone)
 
     def push_fast_forward(
-        self, local_branch: str, branch: str, base_sha: str, allowed: Callable[[str], bool]
+        self,
+        local_branch: str,
+        branch: str,
+        base_sha: str,
+        allowed: Callable[[str], bool],
+        expected_tip: str | None = None,
     ) -> str | None:
         """Push the commits a session added on `local_branch` (in the session user's clone) on
         top of `base_sha` (the PR's HEAD) to `branch`. None if it added none. The branch comes
@@ -904,6 +948,8 @@ class LocalHost:
         git = self._git()
         try:
             tip = self.fetch_branch(local_branch)
+            if expected_tip is not None and tip != expected_tip:  # the Steward checked this sha
+                raise HostError("the session's branch moved after its commits were checked")
             if tip == base_sha:
                 return None
             try:
@@ -1005,3 +1051,96 @@ class LocalHost:
             "query=mutation($id: ID!) { markPullRequestReadyForReview(input: {pullRequestId: $id})"
             " { pullRequest { isDraft } } }",
         )  # fmt: skip
+
+    # ------------------------------------------------------------------ Steward (DRO-77)
+    def _gh_list(self, path: str, key: str = "") -> list[dict[str, Any]]:
+        """`gh api` GET of `repos/<repo>/<path>` whose answer (or its `key`) must be a JSON
+        list of objects; anything else reads as empty."""
+        data = self._gh_json(f"repos/{self.cfg.repo}/{path}")
+        if key and isinstance(data, dict):
+            data = data.get(key)
+        return [d for d in data if isinstance(d, dict)] if isinstance(data, list) else []
+
+    def check_runs(self, sha: str) -> list[dict[str, Any]]:
+        """Check runs on one commit (first 100; the CI here has about a dozen)."""
+        return self._gh_list(f"commits/{sha}/check-runs?per_page=100", "check_runs")
+
+    def pr_findings(self, number: int, sha: str, limit: int = FINDINGS_LIMIT) -> str:
+        """What the Steward must fix, read with the owner's `gh`: the red verdicts' and red
+        checks' descriptions, check-run annotations, and the reviews and comments of people
+        with write access (ADR-002). Capped; for the session prompt only."""
+        parts: list[str] = []
+        for s in self._gh_list(f"commits/{sha}/status", "statuses"):
+            if s.get("state") in {"failure", "error"}:
+                parts.append(f"status {s.get('context')}: {s.get('description')}")
+        for run in self.check_runs(sha):
+            if run.get("conclusion") not in {"failure", "timed_out"}:
+                continue
+            parts.append(f"check {run.get('name')}: {run.get('conclusion')}")
+            for a in self._gh_list(f"check-runs/{int(run.get('id') or 0)}/annotations")[:20]:
+                parts.append(f"  {a.get('path')}:{a.get('start_line')}: {a.get('message')}")
+        for kind, path in (
+            ("review", f"pulls/{number}/reviews"),
+            ("review comment", f"pulls/{number}/comments"),
+            ("comment", f"issues/{number}/comments"),
+        ):
+            for item in self._gh_list(f"{path}?per_page=100"):
+                if item.get("author_association") not in WRITE_ACCESS or not item.get("body"):
+                    continue
+                where = f" on {item.get('path')}:{item.get('line')}" if item.get("path") else ""
+                parts.append(f"{kind}{where} ({item.get('state', '')}):\n{item['body']}")
+        text = "\n\n".join(parts) or "(no findings were found)"
+        return text if len(text) <= limit else text[-limit:]  # the newest findings come last
+
+    def main_file(self, path: str) -> str | None:
+        """A file of main, fetched by the owner from the fixed URL into a private ref (the
+        owner's `origin/main` is no longer refreshed since DRO-87), or None if it cannot be
+        read. Never the working tree or a PR: the Steward's critical paths come from main."""
+        git = self._git()
+        try:
+            if not self._main_fetched:  # once per host: a pass reads a few files
+                self.check_git_dir()
+                self._run(
+                    *git, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head",
+                    "--no-auto-maintenance", self.push_url, f"+refs/heads/main:{MAIN_REF}",
+                )  # fmt: skip
+                self._main_fetched = True
+            return self._run(*git, "show", f"{MAIN_REF}:{path}")
+        except HostError:
+            return None
+
+    def branch_diff(self, base_sha: str, local_branch: str) -> BranchDiff:
+        """What the session committed on `local_branch` (in the session user's clone) since
+        `base_sha` (the PR head it started from). The branch comes over as a checked bundle
+        (`fetch_branch`) and is read with host git in the owner's checkout, never in the session
+        user's repository; push_fast_forward fetches it again and pushes only this sha."""
+        if not SHA.fullmatch(base_sha):
+            raise HostError("bad base sha")
+        try:
+            return self._branch_diff(base_sha, self.fetch_branch(local_branch))
+        finally:
+            self.drop_private_ref(local_branch)
+
+    def _branch_diff(self, base_sha: str, sha: str) -> BranchDiff:
+        git = self._git()
+        try:
+            self._run(*git, "merge-base", "--is-ancestor", base_sha, sha)
+        except HostError as exc:
+            raise HostError(
+                "the Steward's commits do not build on the PR head", exc.detail
+            ) from exc
+        merges = self._run(*git, "rev-list", "--min-parents=2", f"{base_sha}..{sha}").strip()
+        commits = int(self._run(*git, "rev-list", "--count", f"{base_sha}..{sha}").strip() or 0)
+        names = self._run(*git, "diff", "--name-status", "--no-renames", "-z", base_sha, sha)
+        fields = names.split("\0")
+        changes = tuple(
+            (fields[i][:1], fields[i + 1]) for i in range(0, len(fields) - 1, 2) if fields[i]
+        )
+        # Pinned output: no repository or user setting may change prefixes, quoting or drivers.
+        patch = self._run(
+            *git, "-c", "core.quotePath=false", "-c", "diff.noprefix=false",
+            "-c", "diff.mnemonicPrefix=false", "diff", "--no-renames", "--no-color",
+            "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/",
+            "-U0", base_sha, sha,
+        )  # fmt: skip
+        return BranchDiff(sha, changes, patch, bool(merges), commits)

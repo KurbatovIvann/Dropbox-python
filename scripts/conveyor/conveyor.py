@@ -23,6 +23,7 @@ from conveyor.config import CLAIM_TOOLS, PICK_TOOLS, REPORT_TOOLS, Config
 from conveyor.host import Host, HostError, Session, SessionResult
 from conveyor.review import ReviewStage
 from conveyor.state import RunLog
+from conveyor.steward import Steward
 
 Out = Callable[[str], None]
 WORK_STAGES = ("claim", "implement", "report")
@@ -116,7 +117,8 @@ class Conveyor:
         """One pass. Exit code: 0 done or nothing to do, 1 a step failed.
 
         Order: gates (kill switch, halt, .git, trust), a resumed push or claim, the review
-        stage (at most one PR's roles), then the pick under its own budgets."""
+        stage (at most one PR's roles), the Steward (at most one red PR), then the pick under its
+        own budgets."""
         if not self._gates(dry_run):
             return 0
         if not dry_run and (self.log.pending_push() or self.log.pending_claim()):
@@ -125,7 +127,16 @@ class Conveyor:
         review = ReviewStage(self.cfg, self.host, self.log, self.out, self._session)
         if (reviewed := review.run(dry_run)) is not None:
             return reviewed
-        return self._pick_and_claim(dry_run) if self._budget_left(dry_run) else 0
+        # Red agent PRs next (DRO-77): own budget, not held back by the idle-pick back-off.
+        # A Steward run that did its work (a pushed fix, a round-limit handoff) ends the pass;
+        # one that failed hands the PR to a human and the pass goes on: a red PR never blocks
+        # new work (DRO-75 C4).
+        fixed = Steward(self.cfg, self.host, self.log, self.out).run(dry_run)
+        if fixed == 0 or (fixed is not None and self.host.paused_variable()):
+            return fixed or 0
+        if not self._budget_left(dry_run):
+            return fixed or 0
+        return max(fixed or 0, self._pick_and_claim(dry_run))
 
     def _pick_and_claim(self, dry_run: bool) -> int:
         try:
