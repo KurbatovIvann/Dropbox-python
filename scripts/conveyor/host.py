@@ -46,6 +46,7 @@ CREDENTIAL_PATHS = (
 
 
 TOOLS = ("uv", "node", "pnpm", "corepack")
+GIT_WRITABLE = ("objects", "refs", "logs", "packed-refs", "worktrees")
 
 
 def session_dir_for(state_dir: Path) -> Path:
@@ -133,8 +134,10 @@ def locked_settings(repo_dir: Path, state_dir: Path, read_dirs: Sequence[str] = 
                     # Commits write objects and refs to the shared repository, never its config
                     # or hooks (which the host's own git commands would read).
                     # Never a directory the host loads code from (see session_caches).
+                    # In .git only what a commit in a linked worktree writes: never .git
+                    # itself (config, hooks, commondir, info/...), which steers host git.
                     "allowWrite": [
-                        str(git_dir),
+                        *(str(git_dir / p) for p in GIT_WRITABLE),
                         *(str(d) for d in session_caches(session_dir_for(state_dir)).values()),
                     ],
                     "denyWrite": [str(git_dir / "config"), str(git_dir / "hooks"), str(state_dir)],
@@ -281,6 +284,16 @@ class LocalHost:
     def __init__(self, cfg: Config) -> None:
         self.cfg = cfg
         self.push_url = f"https://github.com/{cfg.repo}.git"  # fixed; tests point it at a file
+        # Transports host git may use: no ext::, ssh or file remotes a session could plant.
+        self.protocols: tuple[str, ...] = ("https",)
+
+    def _git(self) -> tuple[str, ...]:
+        """Host git: no hooks, no fsmonitor, only the allowed transports."""
+        allow = [a for p in self.protocols for a in ("-c", f"protocol.{p}.allow=always")]
+        return (
+            "git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
+            "-c", "protocol.allow=never", *allow,
+        )  # fmt: skip
 
     def _run(self, *args: str, cwd: Path | None = None, timeout: int = 120) -> str:
         step = " ".join(a for a in args if not a.startswith("-") and "=" not in a)[:40]
@@ -291,7 +304,14 @@ class LocalHost:
                 cwd=cwd or self.cfg.repo_dir,
                 # Sessions can write the shared object store; replace refs must not change
                 # what the host reads (for example the trailer check).
-                env={**os.environ, "GIT_NO_REPLACE_OBJECTS": "1"},
+                # GIT_DIR/GIT_COMMON_DIR pin the repository: a session can write inside .git
+                # and must not redirect host git through a planted `commondir` file.
+                env={
+                    **os.environ,
+                    "GIT_NO_REPLACE_OBJECTS": "1",
+                    "GIT_DIR": str(self.cfg.repo_dir / ".git"),
+                    "GIT_COMMON_DIR": str(self.cfg.repo_dir / ".git"),
+                },
                 capture_output=True,
                 text=True,
                 timeout=timeout,
@@ -318,7 +338,7 @@ class LocalHost:
         if path.exists():
             raise HostError(f"worktree {path} already exists")
         self.cfg.worktree_dir.mkdir(parents=True, exist_ok=True)
-        git = ("git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false")
+        git = self._git()
         self._run(*git, "fetch", "--quiet", "origin", "main")
         # --no-track: tracking would add a [branch] section to .git/config, which the trust
         # latch covers, so every pass after a claim would refuse to run.
@@ -335,6 +355,8 @@ class LocalHost:
         home = Path.home()
         xdg = Path(os.environ.get("XDG_CONFIG_HOME") or home / ".config")
         files = [common / "config", home / ".gitconfig", xdg / "git" / "config"]
+        # Must stay absent: it would redirect the repository (host git also pins GIT_DIR).
+        files.append(common / "commondir")
         for folder in (common / "hooks", self.cfg.repo_dir / "scripts" / "conveyor"):
             if folder.is_dir():
                 files += sorted(p for p in folder.rglob("*") if "__pycache__" not in p.parts)
@@ -396,7 +418,7 @@ class LocalHost:
         tip must carry the relay trailer. Fixed URL and refspec, never main; no hooks, no
         fsmonitor."""
         del worktree  # deliberately unused: see above
-        git = ("git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false")
+        git = self._git()
         ref = f"refs/heads/{branch}"
         try:
             sha = self._run(*git, "rev-parse", "--verify", f"{ref}^{{commit}}").strip()

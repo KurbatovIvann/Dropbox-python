@@ -161,6 +161,8 @@ def test_resumed_push_waits_on_the_paused_label(cfg: Config, tmp_path: Path) -> 
     later = FakeHost(tmp_path, check=ok("PAUSED"))
     assert run(cfg, later)[-1] == "exit 0" and later.calls == ["check"]
     assert RunLog(cfg.state_dir).pending_push() == ("DRO-12", BRANCH)
+    again = FakeHost(tmp_path)
+    assert "backing off" in run(cfg, again)[0] and again.calls == []
 
 
 def test_resumed_push_rechecks_the_kill_switch(cfg: Config, tmp_path: Path) -> None:

@@ -155,6 +155,8 @@ class Conveyor:
             reason = "agents-paused label" if answer == "PAUSED" else "AGENTS_PAUSED"
             self.out(f"paused ({reason}) before the resumed push of {claim.issue}; still pending")
             self.log.write("paused", issue=claim.issue, reason=f"{reason} before resumed push")
+            if answer == "PAUSED":  # back off: a label-only pause would otherwise cost a session
+                self.log.write("pick_answer", answer="paused", issue=claim.issue)
             return 0
         return self._push(claim, self.cfg.worktree_dir / claim.branch, "resumed after pause")
 

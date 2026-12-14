@@ -27,10 +27,16 @@ also gets `--settings` (command-line settings outrank user and project files) th
   on `PATH`, the directory that holds the binary plus a sibling `lib`, never a shared parent
   such as `~/.local` or `~/.cargo`, and never one inside or above a credential path or a
   conveyor directory, re-opened with `allowRead`); writes are allowed only in
-  the worktree, the shared `.git` (never its `config` or `hooks`) and the sessions' own package
+  the worktree, the parts of the shared `.git` a commit needs (`objects`, `refs`, `logs`,
+  `packed-refs`, `worktrees`; never `.git` itself, so no `config`, `hooks` or `commondir`)
+  and the sessions' own package
   caches under `<state_dir>-session/` (`UV_CACHE_DIR`, the pnpm store, `COREPACK_HOME`,
   `XDG_CACHE_HOME`, with copy instead of hardlinks); the network reaches only `pypi.org`,
   `files.pythonhosted.org` and `registry.npmjs.org`.
+
+Host git pins `GIT_DIR`/`GIT_COMMON_DIR` to the checkout's `.git`, allows only the `https`
+transport (`protocol.allow=never`), and runs without hooks or fsmonitor; the trust latch also
+requires `.git/commondir` to stay absent.
 
 Sessions never write a directory the host loads code from. The host's own caches
 (`~/.cache/uv`, the pnpm store, corepack) hardlink into the checkout's `.venv` and
@@ -66,7 +72,7 @@ helper or askpass, and `pushInsteadOf` sends pushes to GitHub to `/dev/null`.
    (`push_pending`), this pass first runs a read-only check session (does the claim still
    stand: In Progress, claim comment, no `needs-human`), re-reads `AGENTS_PAUSED`, and then
    goes to the push (step 9). If the claim is gone it pushes nothing; if either kill switch is
-   on (label or variable) the push stays pending. If it stopped after the
+   on (label or variable) the push stays pending, and a label pause backs off like an idle pick. If it stopped after the
    claim, it continues at the worktree (step 7). A claim is never left without its work.
 5. **Pick** (read-only session, `claude -p --agent implementer`, Linear read tools only). It
    names the next eligible issue per Agent conventions §3 (Todo, `agent-ready`, no

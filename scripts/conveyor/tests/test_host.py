@@ -1,6 +1,7 @@
 """The real host with a fake `claude` and a fake `gh`, and real temporary git repos: no network."""
 
 import ast
+import contextlib
 import json
 import stat
 import subprocess
@@ -53,7 +54,7 @@ def clone(tmp_path: Path) -> Path:
 
 
 def host_for(clone: Path, tmp_path: Path, claude_bin: str = "claude") -> LocalHost:
-    return LocalHost(
+    host = LocalHost(
         Config(
             repo_dir=clone,
             worktree_dir=tmp_path / "wt",
@@ -61,6 +62,8 @@ def host_for(clone: Path, tmp_path: Path, claude_bin: str = "claude") -> LocalHo
             claude_bin=claude_bin,
         )
     )
+    host.protocols = ("https", "file")  # the test origin is a local bare repository
+    return host
 
 
 @pytest.mark.parametrize(
@@ -322,8 +325,13 @@ def test_sessions_never_write_where_the_host_loads_code(tmp_path: Path) -> None:
     settings = json.loads(locked_settings(repo, state))
     writable = settings["sandbox"]["filesystem"]["allowWrite"]
     session = tmp_path / "state-session"
-    assert writable == [str(repo / ".git"), *(str(session / n) for n in
-                        ("uv-cache", "pnpm-store", "corepack", "cache"))]  # fmt: skip
+    git_parts = [
+        str(repo / ".git" / p) for p in ("objects", "refs", "logs", "packed-refs", "worktrees")
+    ]
+    caches = [str(session / n) for n in ("uv-cache", "pnpm-store", "corepack", "cache")]
+    assert writable == git_parts + caches
+    assert str(repo / ".git") not in writable  # never config, hooks or commondir
+    assert str(state) in settings["sandbox"]["filesystem"]["denyWrite"]
     assert not any("~" in w for w in writable)
     env = session_env({"PATH": "/bin"}, session, "N", "n@e")
     assert env["UV_CACHE_DIR"] == str(session / "uv-cache") and env["UV_LINK_MODE"] == "copy"
@@ -376,3 +384,38 @@ def test_conveyor_imports_only_the_standard_library() -> None:
                 top = name.split(".")[0]
                 assert top in sys.stdlib_module_names or top in {"conveyor", "__future__"}, (
                     file.name, name)  # fmt: skip
+
+
+def test_planted_commondir_and_ext_url_never_run_on_the_host(clone: Path, tmp_path: Path) -> None:
+    """A session that can write inside .git plants a second config with an ext:: remote and
+    points .git/commondir at it; host git must ignore both (security review round 5)."""
+    host = host_for(clone, tmp_path)
+    host.push_url = str(tmp_path / "origin")
+    path = host.create_worktree("dro-1-x")
+    git("-c", "user.name=e", "-c", "user.email=e@e", "commit", "-q", "--allow-empty",
+        "-m", "x\n\nAgent-PR: open", cwd=path)  # fmt: skip
+    marker = tmp_path / "pwned"
+    evil = clone / ".git" / "x"
+    git("init", "-q", "--bare", str(evil))  # a complete repository for git to switch to
+    (evil / "config").write_text(
+        "[protocol]\n\tallow = always\n"
+        f'[url "ext::sh -c touch% {marker}% #"]\n\tinsteadOf = {tmp_path}\n'
+        f'[remote "origin"]\n\turl = ext::sh -c touch% {marker}\n'
+    )
+    trusted = host.git_fingerprint()
+    (clone / ".git" / "commondir").write_text("x\n")
+    assert host.git_fingerprint() != trusted  # the latch stops every later pass
+    with contextlib.suppress(HostError):  # refs may not resolve; nothing may execute
+        host.push_branch(path, "dro-1-x")
+    with contextlib.suppress(HostError):
+        host.create_worktree("dro-2-y")
+    assert not marker.exists()
+
+
+def test_host_git_refuses_ext_remotes(clone: Path, tmp_path: Path) -> None:
+    host = host_for(clone, tmp_path)
+    marker = tmp_path / "pwned"
+    git("remote", "set-url", "origin", f"ext::sh -c touch% {marker}", cwd=clone)
+    with pytest.raises(HostError):
+        host.create_worktree("dro-1-x")
+    assert not marker.exists()
