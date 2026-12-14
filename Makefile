@@ -18,7 +18,7 @@ FE := $(PNPM) --dir $(FE_DIR)
         fe-install fe-format fe-format-check fe-lint fe-typecheck fe-test fe-check fe-check-fast \
         fe-build fe-dev fe-e2e fe-e2e-install fe-smoke fe-smoke-user \
         lint typecheck test-backend test-frontend security sec-secrets be-audit fe-audit \
-        hooks-install be-fix-files fe-fix-files sec-secrets-staged conveyor conveyor-dry-run conveyor-trust
+        hooks-install be-fix-files fe-fix-files sec-secrets-staged conveyor conveyor-dry-run conveyor-trust conveyor-session-user
 
 help: ## Show available targets
 	@grep -hE '^[a-zA-Z_-]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "}; {printf "  %-18s %s\n", $$1, $$2}'
@@ -154,7 +154,8 @@ fe-smoke-user: fe-install ## Production smoke incl. the smoke user (needs E2E_BA
 
 # ---------------------------------------------------------------- conveyor (DRO-74)
 # One local pass of the agent pipeline: claim one ready Linear issue and run the Implementer.
-# No secret: needs a signed-in `gh` and `claude` (with its Linear MCP); docs/runbooks/conveyor.md.
+# No secret: needs Ivan's signed-in `gh`, and the session user from `make conveyor-session-user`
+# with its own `claude` login (and Linear MCP); docs/runbooks/conveyor.md.
 # Stdlib only: run outside the project venv, whose site-packages a session could reach
 # through shared package caches (security review of #44); -s drops the user site too.
 CONVEYOR := PYTHONPATH=scripts $(UV) run --no-project --isolated --python 3.13 python -s -m conveyor
@@ -164,6 +165,8 @@ conveyor-dry-run: ## Print what the conveyor would claim; change nothing
 	$(CONVEYOR) --dry-run
 conveyor-trust: ## After reviewing a change to git config, hooks or scripts/conveyor, trust it
 	$(CONVEYOR) --trust
+conveyor-session-user: ## One-time (asks for sudo): create the dbx-agent user that sessions run as
+	sudo bash scripts/conveyor/setup-session-user.sh
 
 # ---------------------------------------------------------------- CI gates
 # One target per required CI check (.github/workflows/ci.yml, DRO-8). The CI job names equal

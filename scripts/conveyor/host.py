@@ -1,8 +1,12 @@
-"""Everything the conveyor runs on the machine: `gh`, `git` and `claude`, behind an interface.
+"""Everything the conveyor runs on the machine: `gh`, `git`, `sudo` and `claude`, behind an
+interface.
 
-Trust split (security review of PR #44, B1): `claude` sessions run WITHOUT GitHub credentials;
-only this module, outside any session, uses the owner's `gh` and git credentials, and only to
-read the kill switch, push the claimed branch and look up its PR.
+Trust split (security review of PR #44, B1; DRO-87): `claude` sessions run as a dedicated
+Linux user (`Config.session_user`) that has its own `claude` login and no GitHub or SSH
+credential, and cannot write the checkout, the conveyor state or the owner's home. Sessions
+work in that user's own clone. Only this module, running as the owner outside any session,
+uses the owner's `gh` and git credentials: to read the kill switch, take the session's commit
+(as a bundle, never by reading the session user's repository), check it and push it.
 """
 
 from __future__ import annotations
@@ -11,12 +15,13 @@ import contextlib
 import hashlib
 import json
 import os
+import pwd
 import re
-import shutil
 import signal
 import subprocess
+import tempfile
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
@@ -24,10 +29,6 @@ from typing import Protocol
 from conveyor.config import Config
 
 TRAILER = "Agent-PR: open"
-# Variables that carry a GitHub credential or an SSH agent into a session.
-SECRET_ENV = frozenset(
-    {"GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "SSH_AUTH_SOCK"}
-)
 # Hosts sandboxed Bash may reach: package registries only (Linear and Anthropic are reached by
 # the claude process itself, which the Bash sandbox does not wrap).
 SANDBOX_DOMAINS = (
@@ -35,6 +36,8 @@ SANDBOX_DOMAINS = (
     "files.pythonhosted.org",
     "registry.npmjs.org",
 )
+# In the session user's home (`~` there): its own Claude token and anything that would be a
+# credential if one ever appeared. Sandboxed Bash and the Read tool never see them.
 CREDENTIAL_PATHS = (
     "~/.config/gh",
     "~/.ssh",
@@ -43,20 +46,36 @@ CREDENTIAL_PATHS = (
     "~/.claude.json",
     "~/.aws",
 )
+MAX_BUNDLE_BYTES = 512 * 1024 * 1024
+WSL_INTEROP = Path("/proc/sys/fs/binfmt_misc/WSLInterop")
+# Exit code of coreutils `timeout` when the limit is hit (137 after its follow-up SIGKILL).
+TIMEOUT_EXIT = frozenset({124, 137})
 
-
-TOOLS = ("uv", "node", "pnpm", "corepack")
-
-
-def session_dir_for(state_dir: Path) -> Path:
-    """Sessions' own directory, next to (never inside) the state dir they cannot read."""
-    return state_dir.with_name(state_dir.name + "-session")
+# Run as the session user: prints one line per problem with its isolation. Fixed script and
+# fixed binaries; paths come as arguments. `test` exits 0 when the condition holds.
+ISOLATION_PROBE = r"""
+owner_home=$1 repo=$2 state=$3; shift 3
+test -x "$owner_home" && echo "can enter the owner's home $owner_home"
+for p in "$owner_home" "$repo" "$state"; do test -w "$p" && echo "can write $p"; done
+for p in "$owner_home/.config/gh" "$owner_home/.ssh" "$owner_home/.claude"; do
+  test -r "$p" && echo "can read $p"
+done
+for p in "$HOME/.config/gh/hosts.yml" "$HOME/.git-credentials" "$HOME/.ssh"; do
+  test -e "$p" && echo "has a credential at $p"
+done
+test -n "$(ls -A "$HOME/.ssh" 2>/dev/null)" && echo "has files in ~/.ssh"
+for s in /var/run/docker.sock /run/docker.sock; do test -w "$s" && echo "can use $s"; done
+/usr/bin/sudo -n true 2>/dev/null && echo "can use sudo"
+for d in "$@"; do test -x "$d" && echo "can enter the Windows drive $d"; done
+command -v claude >/dev/null || echo "has no claude on PATH"
+test -d "$HOME/conveyor/repo/.git" || echo "has no clone at ~/conveyor/repo"
+exit 0
+"""
 
 
 def session_caches(session_dir: Path) -> dict[str, Path]:
-    """Package caches that only sessions use. The host's own caches (`~/.cache/uv`, the pnpm
-    store, corepack) hardlink into venvs and `node_modules` that run outside the sandbox, so a
-    session must never write them (security review round 4)."""
+    """Package caches that only sessions use, in the session user's home: copied, never
+    hardlinked, so nothing a session writes ends up in code the owner runs."""
     return {
         "UV_CACHE_DIR": session_dir / "uv-cache",
         "npm_config_store_dir": session_dir / "pnpm-store",
@@ -65,53 +84,44 @@ def session_caches(session_dir: Path) -> dict[str, Path]:
     }
 
 
-def toolchain_dirs(home: Path | None = None, hidden: Sequence[Path] = ()) -> list[str]:
-    """Home-dir directories of the tools that `make` runs (uv's Pythons, uv, node, pnpm), which
-    the read block would hide from sandboxed commands. Resolved when settings are built. Only
-    the directory that holds each binary (plus a sibling `lib`), never a shared parent such as
-    `~/.local` or `~/.cargo`, whose other files may hold credentials."""
-    home = home or Path.home()
-    found = {home / ".local" / "share" / "uv" / "python"}
-    for tool in TOOLS:
-        if not (where := shutil.which(tool)):
-            continue
-        for path in {Path(where).absolute(), Path(where).resolve()}:
-            if not path.is_relative_to(home):
-                continue
-            found.add(path.parent)
-            if path.parent.name == "bin":  # node: .../bin/node and .../lib/node_modules
-                found.add(path.parent.parent / "lib")
-    shared = {home, home / ".local", home / ".config", home / ".cache", home / ".local" / "lib"}
-    # Never re-open a credential path or the conveyor's own dirs, nor anything inside them or
-    # above them (e.g. node installed under ~/.claude/local).
-    secret = [Path(str(p).replace("~", str(home), 1)) for p in CREDENTIAL_PATHS] + list(hidden)
-
-    def safe(d: Path) -> bool:
-        return not any(d.is_relative_to(s) or s.is_relative_to(d) for s in secret)
-
-    return sorted(str(d) for d in found if d.is_dir() and d not in shared and safe(d))
+def agent_path(home: Path) -> str:
+    """PATH of the session user: the tools the setup script installed in its home, then the
+    system. Never the owner's PATH, whose directories the session user cannot read."""
+    return f"{home}/.local/bin:{home}/.local/node/bin:/usr/local/bin:/usr/bin:/bin"
 
 
-def locked_settings(repo_dir: Path, state_dir: Path, read_dirs: Sequence[str] = ()) -> str:
+def toolchain_dirs(home: Path) -> list[str]:
+    """Where `make check` finds uv, its Pythons, node and pnpm in the session user's home
+    (layout of setup-session-user.sh), re-opened for reading inside the sandbox."""
+    return [
+        str(home / ".local" / "bin"),
+        str(home / ".local" / "node"),
+        str(home / ".local" / "share" / "uv" / "python"),
+        str(home / ".local" / "share" / "uv" / "tools"),
+    ]
+
+
+def locked_settings(
+    clone_dir: Path,
+    session_dir: Path,
+    hidden: Sequence[str] = (),
+    read_dirs: Sequence[str] = (),
+) -> str:
     """`--settings` for every session; command-line settings outrank user and project files.
 
+    The dedicated user is the boundary (DRO-87); this is defence in depth on top of it:
     - no bypass or auto mode;
     - no hooks at all: command hooks run outside the sandbox, and the worktree's project hooks
       run `make`, whose Makefile the session can edit;
     - file tools stay inside the working directory, and credential files are denied by name;
     - Bash runs in the Claude Code sandbox, with no unsandboxed fallback, refusing to start
-      without it: no reads of credentials, the conveyor state or its code; writes only in the
-      worktree and the shared object store; network only to package registries.
-    The sandbox is defence in depth, not a hard boundary (runbook, "Known limits")."""
-    git_dir = repo_dir / ".git"
-    hidden = [
-        *CREDENTIAL_PATHS,
-        str(state_dir),
-        str(repo_dir / "scripts"),
-        str(repo_dir / "Makefile"),
-    ]
+      without it: no reads of the session user's own Claude login, the owner's home or the
+      Windows drives; writes only in the worktree, the clone's object store and the
+      sessions' caches; network only to package registries."""
+    git_dir = clone_dir / ".git"
+    denied = [*CREDENTIAL_PATHS, *hidden]
     # In permission rules `/x` is relative to the working directory; `//x` is absolute.
-    rules = [p if p.startswith("~") else "/" + p for p in hidden]
+    rules = [p if p.startswith("~") else "/" + p for p in denied]
     return json.dumps(
         {
             "disableAllHooks": True,
@@ -127,17 +137,15 @@ def locked_settings(repo_dir: Path, state_dir: Path, read_dirs: Sequence[str] = 
                 "failIfUnavailable": True,
                 "allowUnsandboxedCommands": False,
                 "filesystem": {
-                    "denyRead": hidden,
+                    "denyRead": denied,
                     # The read block hides the home dir; the toolchain must stay readable.
                     "allowRead": list(read_dirs),
-                    # Commits write objects and refs to the shared repository, never its config
-                    # or hooks (which the host's own git commands would read).
-                    # Never a directory the host loads code from (see session_caches).
+                    # Commits write objects and refs to the clone, never its config or hooks.
                     "allowWrite": [
                         str(git_dir),
-                        *(str(d) for d in session_caches(session_dir_for(state_dir)).values()),
+                        *(str(d) for d in session_caches(session_dir).values()),
                     ],
-                    "denyWrite": [str(git_dir / "config"), str(git_dir / "hooks"), str(state_dir)],
+                    "denyWrite": [str(git_dir / "config"), str(git_dir / "hooks")],
                 },
                 "network": {"allowedDomains": list(SANDBOX_DOMAINS)},
             },
@@ -180,6 +188,7 @@ class SessionResult:
 
 class Host(Protocol):
     def paused_variable(self) -> bool: ...
+    def prepare_sessions(self) -> list[str]: ...
     def create_worktree(self, branch: str) -> Path: ...
     def git_fingerprint(self) -> str: ...
     def run_session(self, session: Session) -> SessionResult: ...
@@ -206,32 +215,33 @@ def parse_session(returncode: int, stdout: str) -> SessionResult:
     return SessionResult("failure", f"exit {returncode}: {kind}", sid, turns, text)
 
 
-def session_env(
-    base: Mapping[str, str], session_dir: Path, name: str, email: str
-) -> dict[str, str]:
-    """The environment of a `claude` session: no GitHub token, no SSH agent, an empty `gh`
-    config (which also drops the `gh auth git-credential` helper), no global git config, and
-    the author in environment variables (no file the sandbox might hide). Git may commit but
-    has no credential to push with."""
-    env = {k: v for k, v in base.items() if k not in SECRET_ENV}
-    gh_dir = session_dir / "gh-empty"
-    gh_dir.mkdir(parents=True, exist_ok=True)
-    for key, path in session_caches(session_dir).items():
-        path.mkdir(parents=True, exist_ok=True)
-        env[key] = str(path)
+def session_env(home: Path, session_dir: Path, name: str, email: str) -> dict[str, str]:
+    """The whole environment of a command run as the session user, built from nothing (`env -i`):
+    nothing of the owner's environment reaches it. No GitHub token, no SSH agent, an empty
+    `gh` config, no global or system git config, the author in variables, and every push URL
+    to GitHub rewritten to nowhere. Git may commit and fetch (public repository) but not push."""
+    env = {
+        "HOME": str(home),
+        "USER": home.name,
+        "LOGNAME": home.name,
+        "PATH": agent_path(home),
+        "LANG": "C.UTF-8",
+        "SHELL": "/bin/bash",
+    }
+    env.update({key: str(path) for key, path in session_caches(session_dir).items()})
     env.update(
         # Copy, never hardlink, out of the caches.
         UV_LINK_MODE="copy",
         npm_config_package_import_method="copy",
-    )
-    env.update(
-        GH_CONFIG_DIR=str(gh_dir),
+        COREPACK_ENABLE_DOWNLOAD_PROMPT="0",
+        GH_CONFIG_DIR=str(session_dir / "gh-empty"),
         GIT_CONFIG_GLOBAL="/dev/null",
         GIT_AUTHOR_NAME=name,
         GIT_AUTHOR_EMAIL=email,
         GIT_COMMITTER_NAME=name,
         GIT_COMMITTER_EMAIL=email,
         GIT_CONFIG_NOSYSTEM="1",
+        GIT_NO_REPLACE_OBJECTS="1",
         GIT_TERMINAL_PROMPT="0",
         GIT_SSH_COMMAND="/bin/false",
         GIT_ASKPASS="/bin/false",
@@ -249,6 +259,22 @@ def session_env(
     return env
 
 
+def windows_drives(mnt: Path = Path("/mnt")) -> list[str]:
+    """WSL's Windows drive mounts (/mnt/c, ...): the session user must not enter them."""
+    if not mnt.is_dir():
+        return []
+    return sorted(str(d) for d in mnt.iterdir() if re.fullmatch(r"[a-z]", d.name))
+
+
+def wsl_interop_enabled(flag: Path = WSL_INTEROP) -> bool:
+    """WSL interop runs any Windows executable as the owner's Windows user, whichever Linux user
+    starts it, so it would bypass the session user (DRO-87)."""
+    try:
+        return flag.read_text().splitlines()[0].strip() == "enabled"
+    except (OSError, IndexError):
+        return False
+
+
 def _included(configs: list[Path]) -> list[Path]:
     """Files that `include.path` / `includeIf.*.path` pull into these git configs (one level)."""
     found: list[Path] = []
@@ -264,11 +290,11 @@ def _included(configs: list[Path]) -> list[Path]:
     return found
 
 
-def _stop_group(proc: subprocess.Popen[str], grace_s: float = 10) -> None:
+def _stop_group(proc: subprocess.Popen[str] | subprocess.Popen[bytes], grace_s: float = 10) -> None:
     """SIGTERM the session's process group, SIGKILL it after `grace_s`, and never wait forever
     on a pipe that an escaped descendant still holds."""
     for sig, wait in ((signal.SIGTERM, grace_s), (signal.SIGKILL, 30.0)):
-        with contextlib.suppress(ProcessLookupError):
+        with contextlib.suppress(ProcessLookupError, PermissionError):
             os.killpg(proc.pid, sig)
         try:
             proc.communicate(timeout=wait)
@@ -283,14 +309,13 @@ class LocalHost:
         self.push_url = f"https://github.com/{cfg.repo}.git"  # fixed; tests point it at a file
 
     def _run(self, *args: str, cwd: Path | None = None, timeout: int = 120) -> str:
+        """Run a command as the owner, in the checkout."""
         step = " ".join(a for a in args if not a.startswith("-") and "=" not in a)[:40]
         try:
             proc = subprocess.run(  # noqa: S603 - fixed argv, no shell
                 args,
                 check=False,
                 cwd=cwd or self.cfg.repo_dir,
-                # Sessions can write the shared object store; replace refs must not change
-                # what the host reads (for example the trailer check).
                 env={**os.environ, "GIT_NO_REPLACE_OBJECTS": "1"},
                 capture_output=True,
                 text=True,
@@ -302,6 +327,89 @@ class LocalHost:
             raise HostError(f"{step} failed", proc.stderr.strip()[-300:])
         return proc.stdout
 
+    # ------------------------------------------------------------------ the session user
+    def _as_agent(self, argv: Sequence[str], cwd: Path | None = None) -> list[str]:
+        """argv that runs `argv` as the session user with only `session_env`: `sudo -n` (the
+        setup script's sudoers rule; never a password prompt), then `env -i` so not one
+        variable of the owner's environment reaches the command."""
+        cfg = self.cfg
+        env = session_env(cfg.agent_home, cfg.session_dir, *self._author())
+        chdir = ["-C", str(cwd)] if cwd else []
+        return [
+            cfg.sudo_bin, "-n", "-u", cfg.session_user, "--",
+            "/usr/bin/env", "-i", *chdir, *(f"{k}={v}" for k, v in sorted(env.items())), *argv,
+        ]  # fmt: skip
+
+    def _agent_run(self, *argv: str, cwd: Path | None = None, timeout: int = 300) -> str:
+        step = " ".join(a for a in argv if not a.startswith("-"))[:40]
+        try:
+            proc = subprocess.run(  # noqa: S603 - fixed argv, no shell
+                self._as_agent(argv, cwd),
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                stdin=subprocess.DEVNULL,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise HostError(f"{step} timed out (as {self.cfg.session_user})") from exc
+        if proc.returncode != 0:
+            raise HostError(f"{step} failed (as {self.cfg.session_user})", proc.stderr[-300:])
+        return proc.stdout
+
+    def _agent_uid(self) -> int | None:
+        try:
+            return pwd.getpwnam(self.cfg.session_user).pw_uid
+        except KeyError:
+            return None
+
+    def _kill_leftovers(self) -> None:
+        """Stop every process of the session user once a session ends: a session must not
+        leave a daemon behind. Only the conveyor runs as that user (one pass at a time)."""
+        uid = self._agent_uid()
+        if uid is None or uid in {0, os.geteuid()}:
+            return
+        with contextlib.suppress(HostError, OSError):
+            self._agent_run("/usr/bin/pkill", "-KILL", "-U", str(uid), timeout=60)
+
+    def prepare_sessions(self) -> list[str]:
+        """Before any session: is the session user really isolated? Then bring its clone up to
+        date. Returns problems, each fixed wording; empty means sessions may run."""
+        cfg = self.cfg
+        uid = self._agent_uid()
+        if uid is None:
+            return [f"user {cfg.session_user} does not exist: run `make conveyor-session-user`"]
+        if uid in {0, os.geteuid()}:
+            return [f"user {cfg.session_user} is root or the owner; sessions need their own user"]
+        problems = []
+        if wsl_interop_enabled() and not cfg.allow_wsl_interop:
+            problems.append(
+                "WSL interop is on and CONVEYOR_ALLOW_WSL_INTEROP=false: any user can start "
+                "Windows programs as the owner (runbook, 'Session user')"
+            )
+        try:
+            out = self._agent_run(
+                "/bin/sh", "-c", ISOLATION_PROBE, "probe",
+                str(Path.home()), str(cfg.repo_dir), str(cfg.state_dir), *windows_drives(),
+                timeout=60,
+            )  # fmt: skip
+        except (HostError, OSError) as exc:
+            return [*problems, f"cannot run commands as {cfg.session_user} ({exc})"]
+        problems += [f"{cfg.session_user} {line}" for line in out.splitlines() if line.strip()]
+        if problems:
+            return problems
+        try:
+            self._agent_run("git", "fetch", "--quiet", "origin", "main", cwd=cfg.agent_clone)
+            self._agent_run(
+                "git", "checkout", "--quiet", "--force", "--detach", "origin/main",
+                cwd=cfg.agent_clone,
+            )  # fmt: skip
+            self._agent_run("git", "worktree", "prune", cwd=cfg.agent_clone)
+        except (HostError, OSError) as exc:
+            return [f"could not update the clone of {cfg.session_user} ({exc})"]
+        return []
+
+    # ------------------------------------------------------------------ owner side
     def paused_variable(self) -> bool:
         """Repo variable AGENTS_PAUSED. Any failure, a missing variable included, means paused."""
         try:
@@ -314,23 +422,22 @@ class LocalHost:
         return value.strip().lower() != "false"
 
     def create_worktree(self, branch: str) -> Path:
-        path = self.cfg.worktree_dir / branch
-        if path.exists():
-            raise HostError(f"worktree {path} already exists")
-        self.cfg.worktree_dir.mkdir(parents=True, exist_ok=True)
-        git = ("git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false")
-        self._run(*git, "fetch", "--quiet", "origin", "main")
-        # --no-track: tracking would add a [branch] section to .git/config, which the trust
-        # latch covers, so every pass after a claim would refuse to run.
-        self._run(
-            *git, "worktree", "add", "--quiet", "--no-track", "-b", branch, str(path), "origin/main"
+        """A fresh worktree on `branch` in the session user's clone, made by that user. Fails if
+        the branch or the directory already exists."""
+        cfg = self.cfg
+        path = cfg.worktree_dir / branch
+        self._agent_run("git", "fetch", "--quiet", "origin", "main", cwd=cfg.agent_clone)
+        self._agent_run(
+            "git", "worktree", "add", "--quiet", "--no-track", "-b", branch, str(path),
+            "origin/main", cwd=cfg.agent_clone,
         )  # fmt: skip
         return path
 
     def git_fingerprint(self) -> str:
-        """A hash of what the program trusts and a session could change: every git config and
-        hook file a host git command reads, and the conveyor's own code. Computed without
-        running git. Checked after each session and, saved, at the start of the next pass."""
+        """A hash of what the program trusts: every git config and hook file a host git command
+        reads, and the conveyor's own code. Computed without running git. Checked after each
+        session and, saved, at the start of the next pass. The session user cannot write any of
+        these (DRO-87); the latch stays as a second line."""
         common = self.cfg.repo_dir / ".git"
         home = Path.home()
         xdg = Path(os.environ.get("XDG_CONFIG_HOME") or home / ".config")
@@ -359,55 +466,102 @@ class LocalHost:
 
     def run_session(self, session: Session) -> SessionResult:
         cfg = self.cfg
-        argv = [
+        hidden = [str(Path.home()), str(cfg.repo_dir), str(cfg.state_dir), "/mnt"]
+        claude = [
             cfg.claude_bin, "-p", session.prompt,
             "--agent", session.agent,
             "--max-turns", str(session.max_turns),
             "--output-format", "json",
             "--permission-mode", session.permission_mode,
             "--settings", locked_settings(
-                cfg.repo_dir, cfg.state_dir,
-                toolchain_dirs(hidden=(cfg.state_dir, session_dir_for(cfg.state_dir),
-                                       cfg.worktree_dir, cfg.repo_dir)),
+                cfg.agent_clone, cfg.session_dir, hidden, toolchain_dirs(cfg.agent_home)
             ),
             "--allowedTools", ",".join(session.tools),
         ]  # fmt: skip
-        try:
-            # Its own directory: sessions get nothing from the state dir, which they cannot read.
-            session_dir = session_dir_for(cfg.state_dir)
-            env = session_env(os.environ, session_dir, *self._author())
-            # Own process group, so a timeout also stops the tools the session started.
-            proc = subprocess.Popen(  # noqa: S603 - fixed argv, no shell
-                argv, cwd=session.cwd, env=env, stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL, text=True, start_new_session=True,
-            )  # fmt: skip
-        except OSError as exc:
-            return SessionResult("failure", f"could not start the session: {type(exc).__name__}")
-        try:
-            stdout, _ = proc.communicate(timeout=session.timeout_s)
-        except subprocess.TimeoutExpired:
-            _stop_group(proc)
+        # `timeout` runs as the session user and stops its whole process group; the owner
+        # cannot signal that user's processes, only sudo.
+        limit = ["/usr/bin/timeout", "-k", "30", str(session.timeout_s)]
+        # Output goes to a file, not a pipe: a process the session left behind must not hold
+        # the pass open after `claude` exits.
+        with tempfile.TemporaryFile(mode="w+") as out:
+            try:
+                proc = subprocess.Popen(  # noqa: S603 - fixed argv, no shell
+                    self._as_agent([*limit, *claude], cwd=session.cwd),
+                    stdin=subprocess.DEVNULL, stdout=out,
+                    stderr=subprocess.DEVNULL, text=True, start_new_session=True,
+                )  # fmt: skip
+            except OSError as exc:
+                return SessionResult(
+                    "failure", f"could not start the session: {type(exc).__name__}"
+                )
+            try:
+                proc.wait(timeout=session.timeout_s + 90)
+            except subprocess.TimeoutExpired:
+                _stop_group(proc)
+                return SessionResult("timeout", f"killed after {session.timeout_s} s")
+            finally:
+                self._kill_leftovers()
+            out.seek(0)
+            stdout = out.read()
+        if proc.returncode in TIMEOUT_EXIT:
             return SessionResult("timeout", f"killed after {session.timeout_s} s")
         return parse_session(proc.returncode, stdout)
 
-    def push_branch(self, worktree: Path, branch: str) -> None:
-        """Push the session's commits from `repo_dir`, never from the worktree, whose `.git` file
-        the session could point elsewhere. The branch ref lives in the shared repository; its
-        tip must carry the relay trailer. Fixed URL and refspec, never main; no hooks, no
-        fsmonitor."""
-        del worktree  # deliberately unused: see above
-        git = ("git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false")
-        ref = f"refs/heads/{branch}"
-        try:
-            sha = self._run(*git, "rev-parse", "--verify", f"{ref}^{{commit}}").strip()
-        except HostError as exc:
-            raise HostError("the claimed branch does not exist", exc.detail) from exc
-        message = self._run(*git, "log", "-1", "--format=%B", sha)
-        if TRAILER not in (line.strip() for line in message.splitlines()):
-            raise HostError(f"the last commit has no '{TRAILER}' trailer")
-        self._run(
-            *git, "push", "--no-verify", "--quiet", self.push_url, f"{sha}:{ref}", timeout=300
+    def _export_bundle(self, branch: str, dest: Path) -> None:
+        """`git bundle create` run by the session user, streamed into a file the owner holds.
+        The owner never reads the session user's repository or runs git in it."""
+        argv = self._as_agent(
+            ["git", "bundle", "create", "--quiet", "-", f"refs/heads/{branch}"],
+            cwd=self.cfg.agent_clone,
         )
+        written = 0
+        with dest.open("wb") as out:
+            proc = subprocess.Popen(  # noqa: S603 - fixed argv, no shell
+                argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL, start_new_session=True,
+            )  # fmt: skip
+            assert proc.stdout is not None  # noqa: S101 - stdout=PIPE
+            deadline = time.monotonic() + 300
+            while chunk := proc.stdout.read(1 << 20):
+                written += len(chunk)
+                if written > MAX_BUNDLE_BYTES or time.monotonic() > deadline:
+                    _stop_group(proc, grace_s=1)
+                    raise HostError("the session's branch is too large or too slow to export")
+                out.write(chunk)
+            if proc.wait(timeout=60) != 0:
+                raise HostError("the claimed branch does not exist")
+
+    def push_branch(self, worktree: Path, branch: str) -> None:
+        """Take `branch` from the session user's clone as a bundle, fetch it into a private ref
+        of the checkout with object checks, verify the relay trailer on its tip and push that
+        sha to the fixed URL and refspec, never main; no hooks, no fsmonitor."""
+        del worktree  # deliberately unused: only the branch ref counts
+        git = ("git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false")
+        ref, private = f"refs/heads/{branch}", f"refs/conveyor/{branch}"
+        self.cfg.state_dir.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=self.cfg.state_dir) as tmp:
+            bundle = Path(tmp) / "session.bundle"
+            self._export_bundle(branch, bundle)
+            try:
+                self._run(
+                    *git, "-c", "fetch.fsckObjects=true", "-c", "transfer.fsckObjects=true",
+                    "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", str(bundle),
+                    f"+{ref}:{private}", timeout=300,
+                )  # fmt: skip
+            except HostError as exc:
+                raise HostError("the session's branch failed the fetch checks", exc.detail) from exc
+        try:
+            sha = self._run(*git, "rev-parse", "--verify", f"{private}^{{commit}}").strip()
+            message = self._run(*git, "log", "-1", "--format=%B", sha)
+            if TRAILER not in (line.strip() for line in message.splitlines()):
+                raise HostError(f"the last commit has no '{TRAILER}' trailer")
+            self._run(
+                *git, "push", "--no-verify", "--quiet", self.push_url, f"{sha}:{ref}",
+                timeout=300,
+            )  # fmt: skip
+        finally:
+            with contextlib.suppress(HostError, OSError, subprocess.TimeoutExpired):
+                self._run(*git, "update-ref", "-d", private)
 
     def pull_request_url(self, branch: str) -> str | None:
         """The PR for `branch`. The agent-pr relay opens it about a minute after the push."""

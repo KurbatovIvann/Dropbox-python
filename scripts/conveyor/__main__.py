@@ -2,7 +2,7 @@
 
 One pass: claim at most one ready issue and run the Implementer on it. Settings come from
 `CONVEYOR_*` variables (docs/runbooks/conveyor.md). No secret: Linear is reached through the
-Linear MCP server of the signed-in `claude` CLI.
+Linear MCP server of the session user's signed-in `claude` CLI.
 Exit codes: 0 done or nothing to do, 1 a step failed (see the output), 2 bad configuration.
 """
 
