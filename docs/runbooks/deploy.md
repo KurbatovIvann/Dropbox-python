@@ -26,10 +26,17 @@ owner approved its merged HEAD, or, until DRO-3, if a code owner merged it.
 | `the last release tag is not an ancestor of …` | The newest release is not on main. | A human looks at that release and its tag; re-run after fixing. |
 | `LINEAR_API_KEY is not set …` / an HTTP error | A fact could not be read; the gate fails closed. | Fix the secret or wait for the API, then re-run. |
 
-Only a tag whose GitHub Release was published by this workflow (`github-actions[bot]`) counts as a
-release. A `vX.Y.Z` tag pushed by hand is ignored by the gate and the versioning, so it cannot skip
-PRs; never tag by hand to get past the gate. A tag ruleset on `refs/tags/v*` (repository settings,
-a human) additionally stops anyone else from creating, moving or deleting release tags.
+| `tag vX.Y.Z was moved off the commit its Release recorded` | Someone force-pushed a release tag. The gate refuses to guess the baseline. | A human finds out who moved it and puts it back on the Release's `target_commitish`, then re-runs. |
+| `release vX.Y.Z has no successful production deploy of its commit` | A Release by `github-actions[bot]` exists for a commit this workflow never deployed (another workflow made it). | A human deletes that Release and its tag after checking where it came from, then re-runs. |
+
+A release counts only if this workflow published its GitHub Release (`github-actions[bot]`, not a
+draft or prerelease), its tag still points at the commit the Release recorded, and that commit has
+a successful production GitHub Deployment from `deploy.sh`. A `vX.Y.Z` tag pushed by hand is
+ignored, so it cannot skip PRs; never tag by hand to get past the gate.
+
+**To do for a human (settings):** there is no tag ruleset yet (only `main-protection`). Add one on
+`refs/tags/v*` that blocks creating, updating and deleting release tags except by the workflow, so
+tampering is prevented and not only detected.
 
 Versions: the first release is `v0.1.0`. After that, a minor bump if any PR title is a `feat` (or
 marks a breaking change `type!:`), otherwise a patch bump. A re-run of a commit that is already

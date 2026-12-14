@@ -3,15 +3,18 @@
     python -m deploy.release check     # deploy.yml job `release-gate`, before any migration
     python -m deploy.release publish   # deploy.yml job `tag`, after a successful release
 
-`check` lists the pull requests merged into main since the last release tag `vX.Y.Z` (all merged
-PRs when there is no tag yet; only tags whose GitHub Release this workflow published count, so a
-hand-made tag cannot skip PRs) and fails if any of them is tier critical without a Code Owner
-approval on its merged HEAD. Before DRO-3 agents open PRs under the code owner's own account and
-GitHub does not let an author approve their own PR, so a critical PR merged by a code owner also
-passes: the human merge is the gate (ADR-003, H2). The tier comes from `scripts/merge_policy`
-(paths in policy/tiers.yml, PR labels and the Linear issue's risk labels), the same code that
-gates the merge, so there is one definition of "critical". Anything that cannot be read fails the
-check (fail closed): production stays unchanged.
+`check` lists the pull requests merged into main since the last release (all merged PRs before
+the first one) and fails if any of them is tier critical without a Code Owner approval on its
+merged HEAD. A release counts only if this workflow published its GitHub Release, its tag still
+points at the commit the Release recorded, and that commit has a successful production deploy, so
+a hand-made or moved tag cannot skip PRs.
+
+Before DRO-3 agents open PRs under the code owner's own account and GitHub does not let an
+author approve their own PR, so a critical PR merged by a code owner also passes: the human merge
+is the gate (ADR-003, H2). The tier comes from `scripts/merge_policy` (paths in policy/tiers.yml,
+PR labels and the Linear issue's risk labels), the same code that gates the merge, so there is
+one definition of "critical". Anything that cannot be read fails the check (fail closed):
+production stays unchanged.
 
 `check` also computes the next version: `v0.1.0` for the first release, then a minor bump if any
 PR is a `feat` (or marked breaking with `!`), otherwise a patch bump. It writes `version` (empty
@@ -56,6 +59,7 @@ SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 FIRST_VERSION = (0, 1, 0)
 # The identity behind `github.token` in deploy.yml's `tag release` job.
 RELEASE_AUTHOR = "github-actions[bot]"
+DEPLOY_TASK = "deploy:vercel"  # .github/scripts/deploy.sh records each release under this task
 COMPARE_PAGE = 100
 MAX_COMPARE_PAGES = 30
 
@@ -93,32 +97,60 @@ def parse_tag(name: str) -> Version | None:
     return (int(m[1]), int(m[2]), int(m[3])) if m else None
 
 
-def release_tags(releases: Iterable[dict[str, Any]]) -> frozenset[str]:
-    """Tags of the GitHub Releases this workflow published (`publish`, as RELEASE_AUTHOR).
+def release_tags(releases: Iterable[dict[str, Any]]) -> dict[str, str]:
+    """Tag name -> deployed commit of the GitHub Releases this workflow published (`publish`).
 
-    Anyone with contents write can push a `vX.Y.Z` tag, including agents acting under the owner's
-    account, and the newest tag is the gate's lower bound: a hand-made tag would skip every PR
-    before it. So only a tag whose Release the workflow itself created counts as a release.
+    Anyone with contents write can push or move a `vX.Y.Z` tag, including agents acting under
+    the owner's account, and the newest release is the gate's lower bound: a hand-made or moved
+    tag would skip every PR before it. So only a non-draft Release authored by RELEASE_AUTHOR
+    counts, and its commit is the `target_commitish` that `publish` recorded (a full sha), not
+    wherever the tag points now. `latest_release` fails if the two disagree.
     """
-    return frozenset(
-        str(r["tag_name"])
-        for r in releases
-        if (r.get("author") or {}).get("login") == RELEASE_AUTHOR and not r.get("draft")
-    )
+    out: dict[str, str] = {}
+    for r in releases:
+        target = str(r.get("target_commitish") or "")
+        author = (r.get("author") or {}).get("login")
+        published = not r.get("draft") and not r.get("prerelease")
+        if author == RELEASE_AUTHOR and published and SHA_RE.match(target):
+            out[str(r["tag_name"])] = target
+    return out
 
 
 def latest_release(
-    tags: Iterable[dict[str, Any]], trusted: frozenset[str]
+    tags: Iterable[dict[str, Any]], trusted: dict[str, str]
 ) -> tuple[str, str] | None:
-    """(name, commit sha) of the highest `vX.Y.Z` tag in `trusted`; other tags are ignored."""
+    """(name, deployed sha) of the highest `vX.Y.Z` release in `trusted`; other tags are ignored.
+
+    A trusted release whose tag now points at another commit was tampered with: fail closed.
+    """
     best: tuple[Version, str, str] | None = None
     for tag in tags:
-        if tag["name"] not in trusted:
+        name = tag["name"]
+        if name not in trusted:
             continue
-        version = parse_tag(tag["name"])
+        if tag["commit"]["sha"] != trusted[name]:
+            raise ReleaseError(
+                f"tag {name} was moved off the commit its Release recorded; a human must check it"
+            )
+        version = parse_tag(name)
         if version is not None and (best is None or version > best[0]):
-            best = (version, tag["name"], tag["commit"]["sha"])
+            best = (version, name, trusted[name])
     return (best[1], best[2]) if best else None
+
+
+def deployed_by_workflow(gh: GitHub, sha: str) -> bool:
+    """Whether deploy.sh recorded a successful production GitHub Deployment of `sha`.
+
+    Ties a release baseline to a real deploy of this workflow, so a Release created by some
+    other workflow run as RELEASE_AUTHOR on an undeployed commit does not move the baseline.
+    """
+    for dep in gh.get_all(f"deployments?sha={sha}&environment=production&task={DEPLOY_TASK}"):
+        if (dep.get("creator") or {}).get("login") != RELEASE_AUTHOR:
+            continue
+        statuses = gh.get(f"deployments/{dep['id']}/statuses?per_page=1")
+        if statuses and statuses[0].get("state") == "success":
+            return True
+    return False
 
 
 def is_minor(title: str) -> bool:
@@ -233,6 +265,11 @@ def gate(
     gh: GitHub, policy: Policy, owners: frozenset[str], head: str, linear_key: str
 ) -> GateResult:
     last = latest_release(gh.get_all("tags"), release_tags(gh.get_all("releases")))
+    if last and not deployed_by_workflow(gh, last[1]):
+        raise ReleaseError(
+            f"release {last[0]} has no successful production deploy of its commit; "
+            "a human must check it"
+        )
     raw = merged_since(gh, last[1] if last else None, head)
     prs, lines, violations = [], [], []
     for item in raw:

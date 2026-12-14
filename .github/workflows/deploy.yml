@@ -45,6 +45,8 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
+      # The last release must match a successful production GitHub Deployment of its commit.
+      deployments: read
     outputs:
       version: ${{ steps.gate.outputs.version }}
       prs: ${{ steps.gate.outputs.prs }}
