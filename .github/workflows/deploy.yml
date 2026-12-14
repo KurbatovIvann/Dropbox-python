@@ -1,9 +1,12 @@
 # Production deploy (ADR-007, DRO-20): the only path to production.
-# Every push to main builds one artifact, migrates the production database, deploys the
+# Every push to main first passes the release gate (DRO-78, ADR-007 step 3): no critical PR merged
+# since the last release tag may lack a Code Owner approval. Then it builds one artifact, migrates the production database, deploys the
 # artifact with no traffic, smokes it (/healthz, /readyz and the anonymous browser test, DRO-29),
 # promotes it, runs the signed-in upload smoke on the domain and watches /healthz; if anything fails
 # after promote, it promotes the last known good deployment again. Logic and rationale live in
 # .github/scripts/deploy.sh; each run is recorded as a GitHub Deployment (task deploy:vercel).
+# Only a release that passed every check is tagged `vX.Y.Z` with a GitHub Release (job `tag`);
+# a failed or rolled-back release gets no tag. Gate and tag logic: scripts/deploy/release.py.
 name: deploy
 
 on:
@@ -11,9 +14,8 @@ on:
     branches: [main]
   workflow_dispatch:
 
-permissions:
-  contents: read
-  deployments: write
+# Each job states its own permissions; only `tag` can write contents.
+permissions: {}
 
 # One production deploy at a time; a running deploy is never cancelled mid-promote.
 concurrency:
@@ -32,13 +34,47 @@ env:
   PROD_DOMAIN: dropbox-python.vercel.app
 
 jobs:
+  # Before any migration or deploy: every critical PR in this release was approved by a Code Owner
+  # (or merged by one, pre-DRO-3). Its tier comes from scripts/merge_policy, the same code that
+  # gates the merge. Fails closed; on failure production is unchanged.
+  release-gate:
+    name: release gate
+    if: github.ref == 'refs/heads/main' && vars.AGENTS_PAUSED != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      version: ${{ steps.gate.outputs.version }}
+      prs: ${{ steps.gate.outputs.prs }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+      - run: make be-install
+      - name: Check critical approvals and compute the next version
+        id: gate
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
+          PYTHONPATH: scripts
+        run: uv run --locked python -m deploy.release check
+
   deploy:
     name: deploy
+    needs: release-gate
     # Production secrets live only here; the environment accepts runs from main only.
     environment: production
     if: github.ref == 'refs/heads/main' && vars.AGENTS_PAUSED != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    permissions:
+      contents: read
+      deployments: write
     env:
       VERCEL_ORG_ID: ${{ vars.VERCEL_ORG_ID }}
       VERCEL_PROJECT_ID: ${{ vars.VERCEL_PROJECT_ID }}
@@ -92,3 +128,30 @@ jobs:
           WATCH_SECONDS: "600"
           WATCH_INTERVAL: "30"
         run: .github/scripts/deploy.sh release
+
+  # Runs only when `deploy` succeeded: staged smoke, promote, signed-in smoke and the watch all
+  # passed. A failed or rolled-back release fails `deploy`, so it is never tagged. Skipped when
+  # nothing was merged since the last tag (a re-run of a released commit).
+  tag:
+    name: tag release
+    needs: [release-gate, deploy]
+    if: needs.release-gate.outputs.version != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+      - run: make be-install
+      - name: Tag the deployed commit and publish the GitHub Release
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.release-gate.outputs.version }}
+          PRS: ${{ needs.release-gate.outputs.prs }}
+          PYTHONPATH: scripts
+        run: uv run --locked python -m deploy.release publish | tee -a "$GITHUB_STEP_SUMMARY"

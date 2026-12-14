@@ -71,6 +71,12 @@ until DRO-3), which is why the paths, not the labels, carry the critical guarant
 forks). It computes the tier with the same script, then, as the `dropbox-python-agent` bot:
 `gh pr merge --auto --squash` for low/medium/high, `--disable-auto` for critical.
 
+## Reused by the release gate
+
+`scripts/deploy/release.py` (DRO-78) computes the tier of every PR in a production release with
+`compute_tier` from here, so "critical" has one definition for the merge and the deploy. See
+[docs/runbooks/deploy.md](../../docs/runbooks/deploy.md).
+
 ## Running it locally
 
 ```sh
