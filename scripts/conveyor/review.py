@@ -263,7 +263,7 @@ class ReviewStage:
         session = Session(
             agent="implementer",
             prompt=READY_CHECK_PROMPT.format(issue=pr.issue, number=pr.number),
-            cwd=self.cfg.repo_dir,
+            cwd=self.cfg.agent_clone,  # Linear sessions run in the session user's clone (DRO-87)
             tools=READY_CHECK_TOOLS,
             max_turns=self.cfg.pick_max_turns,
             timeout_s=self.cfg.pick_timeout_s,

@@ -196,7 +196,18 @@ class Conveyor:
                 self.out(f"{exc}; remove it and see where it pointed, then retry; nothing done")
                 self.log.write("untrusted", reason=str(exc))
                 return False
-        return dry_run or self._trusted()
+        if not dry_run and not self._trusted():
+            return False
+        return self._isolated(dry_run)
+
+    def _isolated(self, dry_run: bool) -> bool:
+        """Sessions run as a dedicated user (DRO-87); never start one unless it is isolated."""
+        if problems := self.host.prepare_sessions():
+            self.out("the session user is not isolated; nothing done: " + "; ".join(problems))
+            if not dry_run:
+                self.log.write("unsafe", problems=problems)
+            return False
+        return True
 
     def trust(self) -> None:
         """Record the current git config, hooks and conveyor code as trusted (by hand only).
@@ -267,7 +278,7 @@ class Conveyor:
         return Session(
             agent="implementer",
             prompt=prompt,
-            cwd=self.cfg.repo_dir,
+            cwd=self.cfg.agent_clone,
             tools=tools,
             max_turns=self.cfg.pick_max_turns,
             timeout_s=self.cfg.pick_timeout_s,

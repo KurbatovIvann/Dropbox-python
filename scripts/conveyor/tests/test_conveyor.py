@@ -18,7 +18,7 @@ BRANCH = "dro-12-add-download"
 
 @pytest.fixture
 def cfg(tmp_path: Path) -> Config:
-    return Config(state_dir=tmp_path / "state", worktree_dir=tmp_path / "wt", repo_dir=tmp_path)
+    return Config(state_dir=tmp_path / "state", session_home=tmp_path / "agent", repo_dir=tmp_path)
 
 
 def run(cfg: Config, host: FakeHost, dry_run: bool = False) -> list[str]:
@@ -352,3 +352,23 @@ def test_planted_git_files_stop_the_pass_before_any_claim(cfg: Config, tmp_path:
     assert events(cfg)[-1] == "untrusted"
     with pytest.raises(HostError):
         Conveyor(cfg, host, RunLog(cfg.state_dir), print).trust()
+
+
+def test_no_session_runs_unless_the_session_user_is_isolated(cfg: Config, tmp_path: Path) -> None:
+    """DRO-87: a session user that can reach the owner's files stops the pass before any
+    session, the read-only pick included."""
+    host = FakeHost(tmp_path, isolation=["dbx-agent can write /home/kurba"])
+    out = run(cfg, host)
+    assert "not isolated" in out[0] and "/home/kurba" in out[0] and out[-1] == "exit 0"
+    assert host.calls == [] and host.sessions == [] and events(cfg)[-1] == "unsafe"
+    dry = FakeHost(tmp_path, isolation=["x"])
+    assert "not isolated" in run(cfg, dry, dry_run=True)[0] and dry.sessions == []
+
+
+def test_sessions_work_in_the_session_users_clone(cfg: Config, tmp_path: Path) -> None:
+    host = FakeHost(tmp_path)
+    run(cfg, host)
+    assert host.prepared == 1
+    linear = [s for s in host.sessions if s.agent == "implementer" and s.cwd != tmp_path / BRANCH]
+    assert linear and all(s.cwd == cfg.agent_clone for s in linear)
+    assert all(not s.cwd.is_relative_to(cfg.repo_dir / "scripts") for s in host.sessions)

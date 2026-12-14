@@ -19,7 +19,7 @@ ALL = ["role qa", "role reviewer", "role security"]
 
 @pytest.fixture
 def cfg(tmp_path: Path) -> Config:
-    return Config(state_dir=tmp_path / "state", worktree_dir=tmp_path / "wt", repo_dir=tmp_path)
+    return Config(state_dir=tmp_path / "state", session_home=tmp_path / "agent", repo_dir=tmp_path)
 
 
 def run(cfg: Config, host: FakeHost, dry_run: bool = False) -> list[str]:

@@ -21,7 +21,7 @@ QA_REVIEWER_SECURITY = ["role qa", "role reviewer", "role security"]
 
 @pytest.fixture
 def cfg(tmp_path: Path) -> Config:
-    return Config(state_dir=tmp_path / "state", worktree_dir=tmp_path / "wt", repo_dir=tmp_path)
+    return Config(state_dir=tmp_path / "state", session_home=tmp_path / "agent", repo_dir=tmp_path)
 
 
 def run(cfg: Config, host: FakeHost, dry_run: bool = False) -> int:
@@ -472,7 +472,7 @@ def test_c6_ready_check_session_is_read_only(cfg: Config, tmp_path: Path) -> Non
 
 def test_c6_kill_switch_stops_relaying_a_lost_verdict_again(cfg: Config, tmp_path: Path) -> None:
     fast = Config(
-        state_dir=cfg.state_dir, worktree_dir=cfg.worktree_dir, repo_dir=cfg.repo_dir,
+        state_dir=cfg.state_dir, session_home=cfg.session_home, repo_dir=cfg.repo_dir,
         relay_wait_s=0,
     )  # fmt: skip
     host = FakeHost(tmp_path, pulls=[pull()])
@@ -507,7 +507,7 @@ def test_c6_lock_held_means_no_review(
 
 def test_c6_daily_review_cap_stops_new_role_sessions(cfg: Config, tmp_path: Path) -> None:
     capped = Config(
-        state_dir=cfg.state_dir, worktree_dir=cfg.worktree_dir, repo_dir=cfg.repo_dir,
+        state_dir=cfg.state_dir, session_home=cfg.session_home, repo_dir=cfg.repo_dir,
         daily_review_cap=4,
     )  # fmt: skip
     host = FakeHost(tmp_path, pulls=[pull()])

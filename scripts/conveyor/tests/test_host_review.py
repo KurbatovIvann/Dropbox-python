@@ -1,4 +1,5 @@
-"""The real host's review-stage methods (DRO-75): real temporary git repos, a fake `gh`."""
+"""The real host's review-stage methods (DRO-75): real temporary git repos, a fake `gh` and a
+fake `sudo` that runs the session user's commands as the test's own user (as test_host)."""
 
 import json
 import os
@@ -27,6 +28,11 @@ def repo(tmp_path: Path) -> Path:
     git("config", "user.email", "conveyor@example.test", cwd=repo)
     git("commit", "-q", "--allow-empty", "-m", "init", cwd=repo)
     git("push", "-q", "origin", "main", cwd=repo)
+    # The session user's own clone, at ~/conveyor/repo (as the setup script leaves it).
+    agent = tmp_path / "agent" / "conveyor" / "repo"
+    git("clone", "-q", str(origin), str(agent))
+    git("config", "user.name", "Session Test", cwd=agent)
+    git("config", "user.email", "session@example.test", cwd=agent)
     return repo
 
 
@@ -65,12 +71,15 @@ def test_pr_worktree_is_fresh_at_the_head(repo: Path, tmp_path: Path, pr_head: s
     assert again == path and not (path / "scratch.txt").exists()
     host.remove_worktree(path)
     assert not path.exists()
-    assert str(path) not in git("worktree", "list", cwd=repo)
+    agent_clone = tmp_path / "agent" / "conveyor" / "repo"
+    assert str(path) not in git("worktree", "list", cwd=agent_clone)
+    # The owner's checkout is never touched: worktrees live in the session user's clone.
+    assert git("worktree", "list", cwd=repo).count("\n") == 1
 
 
-def test_pr_worktree_refuses_a_moved_head(repo: Path, tmp_path: Path, pr_head: str) -> None:
+def test_pr_worktree_refuses_an_unknown_head(repo: Path, tmp_path: Path, pr_head: str) -> None:
     host = host_for(repo, tmp_path)
-    with pytest.raises(HostError, match="head moved"):
+    with pytest.raises(HostError, match="worktree"):
         host.pr_worktree(BRANCH, "f" * 40, "qa")
     with pytest.raises(HostError, match="bad sha"):
         host.pr_worktree(BRANCH, pr_head, "../x")
@@ -82,11 +91,14 @@ def test_remove_worktree_stays_in_the_review_dir(repo: Path, tmp_path: Path) -> 
     precious.mkdir()
     with pytest.raises(HostError, match="outside"):
         host.remove_worktree(precious)
-    review = tmp_path / "wt" / "review"
+    review = tmp_path / "agent" / "conveyor" / "worktrees" / "review"
     review.mkdir(parents=True)
-    (review / "qa-x").symlink_to(precious)
-    host.remove_worktree(review / "qa-x")
-    assert precious.exists() and not (review / "qa-x").exists()
+    with pytest.raises(HostError, match="outside"):
+        host.remove_worktree(review / "../../precious")
+    (precious / "keep").write_text("x")
+    (review / "qa-dro-1-x").symlink_to(precious)
+    host.remove_worktree(review / "qa-dro-1-x")
+    assert (precious / "keep").exists() and not os.path.lexists(review / "qa-dro-1-x")
 
 
 def test_qa_tests_are_pushed_fast_forward(repo: Path, tmp_path: Path, pr_head: str) -> None:
@@ -298,7 +310,7 @@ def test_wait_preview_needs_vercel_success_and_its_link(monkeypatch: pytest.Monk
 
 def test_preview_host_is_the_only_extra_sandbox_domain(tmp_path: Path) -> None:
     plain = json.loads(locked_settings(tmp_path, tmp_path / "s"))
-    qa = json.loads(locked_settings(tmp_path, tmp_path / "s", (), ("x.vercel.app",)))
+    qa = json.loads(locked_settings(tmp_path, tmp_path / "s", (), (), ("x.vercel.app",)))
     extra = set(qa["sandbox"]["network"]["allowedDomains"]) - set(
         plain["sandbox"]["network"]["allowedDomains"]
     )

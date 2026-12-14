@@ -1,9 +1,11 @@
 """Conveyor settings, read from `CONVEYOR_*` environment variables. The conveyor holds no secret:
-Linear is reached only through the Linear MCP server of the signed-in `claude` CLI."""
+Linear is reached only through the Linear MCP server of the session user's `claude` login."""
 
 from __future__ import annotations
 
 import os
+import pwd
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -88,8 +90,16 @@ class ConfigError(ValueError):
 class Config:
     repo: str = "KurbatovIvann/Dropbox-python"
     repo_dir: Path = ROOT
-    worktree_dir: Path = _DATA / "worktrees"
     state_dir: Path = _DATA / "state"
+    # Sessions run as this Linux user (DRO-87): its own `claude` login, no gh or SSH credential,
+    # no write access to repo_dir, state_dir or the owner's home. Created once by
+    # `make conveyor-session-user`. Its clone, worktrees and caches live under its home.
+    session_user: str = "dbx-agent"
+    session_home: Path | None = None  # default /home/<session_user>
+    # Ivan accepted WSL interop as a residual risk (DRO-87 decision, 2026-12-14); `false` makes
+    # every pass refuse while interop is on.
+    allow_wsl_interop: bool = True
+    sudo_bin: str = "/usr/bin/sudo"  # not settable from the environment; tests use a fake
     # Work sessions (claim, implement, report) and pick sessions have separate daily budgets,
     # so idle polls answering NONE cannot use up the day (review of #44).
     daily_session_cap: int = 9
@@ -117,8 +127,8 @@ class Config:
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> Config:
         e = os.environ if env is None else env
-        strings = ("repo", "claude_bin", "permission_mode")
-        paths = ("repo_dir", "worktree_dir", "state_dir")
+        strings = ("repo", "claude_bin", "permission_mode", "session_user")
+        paths = ("repo_dir", "state_dir", "session_home")
         ints = (
             "daily_session_cap",
             "daily_pick_cap",
@@ -144,11 +154,40 @@ class Config:
                 changes[name] = Path(raw) if name in paths else int(raw) if name in ints else raw
             except ValueError as exc:
                 raise ConfigError(f"CONVEYOR_{name.upper()} must be an integer") from exc
+        interop = e.get("CONVEYOR_ALLOW_WSL_INTEROP", "").strip().lower()
+        if interop:
+            if interop not in {"true", "false"}:
+                raise ConfigError("CONVEYOR_ALLOW_WSL_INTEROP must be true or false")
+            changes["allow_wsl_interop"] = interop == "true"
         if tools := e.get("CONVEYOR_IMPLEMENT_TOOLS", "").strip():
             changes["implement_tools"] = tuple(t.strip() for t in tools.split(",") if t.strip())
         return replace(cls(), **changes).validated()  # type: ignore[arg-type]
 
+    @property
+    def agent_home(self) -> Path:
+        return self.session_home or Path("/home") / self.session_user
+
+    @property
+    def agent_clone(self) -> Path:
+        """The session user's own clone of the repository; sessions never see repo_dir."""
+        return self.agent_home / "conveyor" / "repo"
+
+    @property
+    def worktree_dir(self) -> Path:
+        return self.agent_home / "conveyor" / "worktrees"
+
+    @property
+    def session_dir(self) -> Path:
+        """Sessions' package caches and scratch space, owned by the session user."""
+        return self.agent_home / "conveyor" / "session"
+
     def validated(self) -> Config:
+        if not re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}", self.session_user):
+            raise ConfigError(f"session user {self.session_user!r} is not a valid user name")
+        if self.session_user in {"root", pwd.getpwuid(os.geteuid()).pw_name}:
+            raise ConfigError(
+                f"sessions must not run as {self.session_user!r}: use a dedicated user (DRO-87)"
+            )
         if self.permission_mode not in SAFE_PERMISSION_MODES:
             raise ConfigError(f"permission mode {self.permission_mode!r} is not allowed")
         positive = ("daily_session_cap", "daily_pick_cap", "pick_max_turns", "max_turns")

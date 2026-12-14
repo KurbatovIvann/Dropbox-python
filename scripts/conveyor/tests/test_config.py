@@ -18,12 +18,19 @@ def test_defaults_and_overrides() -> None:
     cfg = Config.from_env(
         {
             "CONVEYOR_MAX_TURNS": "50",
-            "CONVEYOR_WORKTREE_DIR": "/srv/wt",
+            "CONVEYOR_SESSION_HOME": "/srv/agent",
+            "CONVEYOR_SESSION_USER": "conveyor-bot",
+            "CONVEYOR_ALLOW_WSL_INTEROP": "FALSE",
             "CONVEYOR_IMPLEMENT_TOOLS": "Read, Bash(make:*) ,",
         }
     )
     assert cfg.max_turns == 50
-    assert cfg.worktree_dir == Path("/srv/wt")
+    assert cfg.worktree_dir == Path("/srv/agent/conveyor/worktrees")
+    assert cfg.agent_clone == Path("/srv/agent/conveyor/repo")
+    assert cfg.session_user == "conveyor-bot" and cfg.allow_wsl_interop is False
+    default = Config.from_env({})
+    assert default.session_user == "dbx-agent" and default.allow_wsl_interop is True
+    assert default.agent_home == Path("/home/dbx-agent")
     assert cfg.implement_tools == ("Read", "Bash(make:*)")
     assert cfg.permission_mode == "dontAsk"
 
@@ -53,6 +60,9 @@ def test_implementer_has_no_github_and_narrow_linear() -> None:
         {"CONVEYOR_IMPLEMENT_TOOLS": "Bash(gh api:*)"},
         {"CONVEYOR_IMPLEMENT_TOOLS": "Bash(gh:*)"},
         {"CONVEYOR_IMPLEMENT_TOOLS": "mcp__linear__*"},
+        {"CONVEYOR_SESSION_USER": "root"},
+        {"CONVEYOR_SESSION_USER": "../etc"},
+        {"CONVEYOR_ALLOW_WSL_INTEROP": "yes"},
     ],
 )
 def test_bad_settings_are_refused(env: dict[str, str]) -> None:

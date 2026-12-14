@@ -24,7 +24,7 @@ from .fakes import FakeHost
 
 @pytest.fixture
 def cfg(tmp_path: Path) -> Config:
-    return Config(state_dir=tmp_path / "state", worktree_dir=tmp_path / "wt", repo_dir=tmp_path)
+    return Config(state_dir=tmp_path / "state", session_home=tmp_path / "agent", repo_dir=tmp_path)
 
 
 def run(cfg: Config, host: FakeHost, dry_run: bool = False) -> tuple[int, list[str]]:
@@ -140,6 +140,14 @@ def test_lock_holds_across_processes(tmp_path: Path) -> None:
     assert busy.stdout.strip() == "busy" and free.stdout.strip() == "got"
 
 
+def _sudo(tmp_path: Path) -> str:
+    """Stands in for `sudo -n -u <session user> --` (DRO-87): runs the command as the test user."""
+    sudo = tmp_path / "sudo"
+    sudo.write_text('#!/bin/sh\nshift 4\nexec "$@"\n')
+    sudo.chmod(sudo.stat().st_mode | stat.S_IEXEC)
+    return str(sudo)
+
+
 # Safeguard: a timeout kills the whole process group, the tools the session started included.
 def test_timeout_kills_the_process_group(tmp_path: Path) -> None:
     pid_file = tmp_path / "child.pid"
@@ -148,7 +156,9 @@ def test_timeout_kills_the_process_group(tmp_path: Path) -> None:
     claude.chmod(claude.stat().st_mode | stat.S_IEXEC)
     session = Session("implementer", "x", tmp_path, ("Read",), 5, 1)
     started = time.monotonic()
-    host = LocalHost(Config(claude_bin=str(claude), state_dir=tmp_path / "state"))
+    host = LocalHost(
+        Config(claude_bin=str(claude), state_dir=tmp_path / "state", sudo_bin=_sudo(tmp_path))
+    )
     result = host.run_session(session)
     assert result.outcome == "timeout" and time.monotonic() - started < 10
     child = int(pid_file.read_text())
@@ -176,7 +186,9 @@ def test_no_session_ever_skips_permissions(cfg: Config, tmp_path: Path) -> None:
         'echo \'{"subtype": "success", "is_error": false, "result": "NONE"}\'\n'
     )
     claude.chmod(claude.stat().st_mode | stat.S_IEXEC)
-    real = Config(claude_bin=str(claude), state_dir=cfg.state_dir, repo_dir=tmp_path)
+    real = Config(
+        claude_bin=str(claude), state_dir=cfg.state_dir, repo_dir=tmp_path, sudo_bin=_sudo(tmp_path)
+    )
     host = LocalHost(real)
     for tools in (("Read",), real.implement_tools):
         host.run_session(Session("implementer", "x", tmp_path, tools, 5, 30))

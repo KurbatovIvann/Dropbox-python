@@ -1,12 +1,23 @@
 # Runbook: the conveyor
 
-Owner: Ivan (the conveyor runs on his WSL with his `gh` and `claude` sign-ins). Source: DRO-74
-(one pass) and DRO-75 (the review stage). The systemd timer, caps and the full runbook come
-with DRO-76.
+Owner: Ivan (the conveyor runs on his WSL with his `gh` sign-in; sessions use the `claude`
+sign-in of the user `dbx-agent`). Source: DRO-74 (one pass), DRO-87 (session user), DRO-75 (the
+review stage). The systemd timer, caps and the full runbook come with DRO-76.
 
 The conveyor holds **no secret**. Every Linear read and write happens inside a `claude` session
-through the Linear MCP server of Ivan's signed-in CLI; the program itself only handles the lock,
+through the Linear MCP server of `dbx-agent`'s signed-in CLI; the program itself only handles the lock,
 the session cap, `AGENTS_PAUSED`, worktrees, the push, timeouts and the run log.
+
+**Session user (DRO-87).** Every `claude` session runs as the dedicated Linux user `dbx-agent`,
+never as Ivan. That user has its own `claude` login, no `gh` or SSH credential, and cannot enter
+Ivan's home or write the checkout or the conveyor state. Sessions work in its own clone
+(`~dbx-agent/conveyor/repo`, worktrees next to it). The program stays Ivan's: it starts sessions
+with `sudo -n -u dbx-agent -- env -i ...` (a sudoers rule lets only Ivan do that, without a
+password), takes the session's branch as a `git bundle` on stdout, fetches it into a private ref
+with object checks, checks it and pushes it with his credentials. Ivan's git never runs inside
+`dbx-agent`'s repository, whose config that user controls. Before any session, a probe run as
+`dbx-agent` must find nothing it can reach (see "Session user" below); otherwise the pass stops
+and logs `unsafe`.
 
 **Trust split.** Sessions run without GitHub credentials: no `GH_TOKEN`/`GITHUB_TOKEN`, no SSH
 agent, an empty `GH_CONFIG_DIR`, no global git config (`GIT_CONFIG_GLOBAL=/dev/null`; the
@@ -32,11 +43,12 @@ also gets `--settings` (command-line settings outrank user and project files) th
   `worktrees`; never `.git` itself, so no `config`, `hooks` or `commondir`; deleting refs
   fails in sessions because `packed-refs.lock` lives at the top level)
   and the sessions' own package
-  caches under `<state_dir>-session/` (`UV_CACHE_DIR`, the pnpm store, `COREPACK_HOME`,
+  caches under `~dbx-agent/conveyor/session/` (`UV_CACHE_DIR`, the pnpm store, `COREPACK_HOME`,
   `XDG_CACHE_HOME`, with copy instead of hardlinks); the network reaches only `pypi.org`,
   `files.pythonhosted.org` and `registry.npmjs.org`.
 
-Host git pins `GIT_DIR`/`GIT_COMMON_DIR` to the checkout's `.git`, fetches and pushes the
+Since DRO-87 sessions cannot write the checkout's `.git` at all; the checks below stay as a
+second line. Host git pins `GIT_DIR`/`GIT_COMMON_DIR` to the checkout's `.git`, fetches and pushes the
 fixed URL `https://github.com/KurbatovIvann/Dropbox-python.git` (so `origin` may be SSH),
 allows only the `https` transport (`protocol.allow=never`), sets
 `core.alternateRefsCommand=true`, and runs without hooks or fsmonitor. Before any host git
@@ -103,17 +115,17 @@ helper or askpass, and `pushInsteadOf` sends pushes to GitHub to `/dev/null`.
    the `agents-paused` label, moves exactly that issue to In Progress, assigns itself and posts
    `**Claim · Implementer** · branch dro-<n>-<slug>`; answers `CLAIMED` or `SKIPPED`. Any other
    ending goes to a human (step 10), because the program already knows the issue.
-7. **Worktree.** Re-checks `AGENTS_PAUSED`, fetches `main` from the fixed https URL (host git
-   never runs auto gc or maintenance: `gc.auto=0`, `maintenance.auto=false`,
-   `--no-auto-maintenance`, because a detached gc would outlive the pass), then
-   `git -c core.hooksPath=/dev/null -c core.fsmonitor=false worktree add --no-track -b <branch> <worktree_dir>/<branch> origin/main`.
+7. **Worktree.** Re-checks `AGENTS_PAUSED`, then, as `dbx-agent` in its own clone,
+   `git worktree add --no-track -b <branch> ~/conveyor/worktrees/<branch> origin/main`.
 8. **Implementer** in the worktree (it first checks that its claim still stands) with `--max-turns`, `--permission-mode dontAsk`,
    an explicit `--allowedTools` list and a wall-clock timeout. It only commits; the last commit
    carries the trailer `Agent-PR: open`.
 9. **Push.** The program re-checks `AGENTS_PAUSED` (paused → logs `push_pending` and stops;
    the next pass resumes here), refuses if the trust hash changed during the session, and
-   trusts nothing in the worktree: from the main checkout it resolves `refs/heads/<branch>` to a
-   sha, checks the trailer on that commit, and pushes `git push --no-verify <sha>:refs/heads/<branch>`
+   trusts nothing in the worktree: `dbx-agent` writes `git bundle create - refs/heads/<branch>`
+   to stdout (at most 512 MiB, 5 min), the program fetches it into `refs/conveyor/<branch>` of
+   the main checkout with `fetch.fsckObjects`, resolves that ref to a sha, checks the trailer on
+   that commit, and pushes `git push --no-verify <sha>:refs/heads/<branch>`
    to the fixed URL `https://github.com/KurbatovIvann/Dropbox-python.git` with hooks and
    fsmonitor off (never `main`). A push timeout is a refused push. The agent-pr relay opens
    the draft PR.
@@ -167,10 +179,11 @@ on the next pass; after `review_attempts` such sessions on the same HEAD it is l
 commits the program refused to push are.
 
 **Each role session** is `claude -p --agent qa|reviewer|security` with the same locked
-settings as every conveyor session (sandbox, no hooks, no GitHub credential), in a fresh
-worktree `<worktree_dir>/review/<role>-<branch>` at HEAD on the local branch
-`conveyor/<role>/<branch>`, made by host git after fetching the PR branch and checking that it
-still points at HEAD; it is deleted after the session. The session first checks Linear (issue In
+settings as every conveyor session, run as the session user `dbx-agent` (DRO-87), in a fresh
+worktree `<worktree_dir>/review/<role>-<branch>` of that user's clone, added at the HEAD sha
+itself (never at a ref the session user could move) on the local branch
+`conveyor/<role>/<branch>`. That user fetches the PR branch and `main` and removes the worktree
+after the session. The session first checks Linear (issue In
 Review, no `needs-human`, no `agents-paused`; else `SKIPPED`, and the PR backs off for
 `idle_backoff_s`), does its role, leaves one `**Handoff · <Role>**` comment with every finding in
 Linear, and ends with `{"verdict": "success"|"failure", "summary": "..."}`. The program
@@ -181,13 +194,18 @@ so the bot posts the status, exactly as in Phase 1.
   the program first adds the `preview` label (DRO-50) and waits up to `preview_wait_s` for
   Vercel's `success` status on HEAD and the preview link in Vercel's PR comment; QA's sandbox may
   then also reach that one preview host. Without a preview QA runs `make e2e` locally. QA
-  commits its acceptance tests; the program pushes them only if they build on HEAD (no
+  commits its acceptance tests; the program takes them as a bundle into a private ref of the
+  checkout, like the Implementer's branch, checks them there as the owner, and pushes them only
+  if they build on HEAD (no
   rewritten history, no merge commit), add at most 20 commits, and every commit on its own
   touches only test paths (`backend/tests/`, `web/e2e/`, `scripts/*/tests/`,
   `web/src/**/*.test.ts(x)`; never `conftest.py`, `*.ini`, `*.toml`, `*.cfg`, `*.pth` or
   `*.config.*`) and adds no symlink or submodule. It
   pushes by sha without force, so a branch that moved meanwhile rejects it. The later roles and
   every verdict then go on the new HEAD.
+A `failure` from any role, Security on a low or medium tier included, goes to the Steward like
+any other red verdict: the PR is not marked ready until every verdict on HEAD is `success`.
+
 - **Reviewer** and **Security** are read-only: `Read`, `Grep`, `Glob`, `git diff|log|show|status`
   and Linear reads plus `save_comment`. They never run `make` or the PR's code.
 
@@ -199,25 +217,55 @@ rewrites `.git` while the host scans it.
 
 ## Setup on WSL
 
-- `claude` signed in as Ivan, and `claude mcp list` shows the Linear server connected.
+### Session user (once)
+
+1. `make conveyor-session-user` (asks for Ivan's sudo password). Safe to run again. It installs
+   `bubblewrap` and `socat`, creates `dbx-agent` (locked password, no sudo, not in `docker` or
+   Ivan's group), takes all access for others off Ivan's home (`chmod o-rwx`), adds `/etc/sudoers.d/dbx-conveyor`
+   (`kurba ALL=(dbx-agent) NOPASSWD: ALL`), sets `umask=077` for the Windows drives in
+   `/etc/wsl.conf`, and installs for `dbx-agent` only: uv with Python 3.13, Node 22
+   (checksum-checked) with corepack, the `claude` CLI, a clone of the public repository and the
+   Linear MCP server.
+2. `sudo -iu dbx-agent claude`, then `/login`, then `/mcp` → `linear` → Authenticate, then exit.
+3. If step 1 printed "WSL settings changed": `wsl --shutdown` in Windows PowerShell, reopen WSL.
+4. `make conveyor-dry-run`. It runs the isolation probe first and names anything still open
+   (for example "dbx-agent can enter the owner's home"); fix that and run it again.
+
+The probe, run as `dbx-agent` before every pass (dry run included), fails the pass if that user
+can enter Ivan's home, write the checkout or the state dir, read `~/.config/gh`, `~/.ssh` or
+`~/.claude` of Ivan, has a `gh` or SSH credential of its own, can write the Docker socket, can
+use `sudo`, or can enter a Windows drive under `/mnt`; or if `dbx-agent` is root or Ivan. After
+every session the program kills every leftover `dbx-agent` process.
+
+**WSL interop (accepted risk, Ivan 2026-12-14).** With interop on, any Linux user can run a
+Windows `.exe` as Ivan's Windows user, so a hijacked session that writes such a file could
+leave the `dbx-agent` boundary; only the Bash sandbox stands in front of it. Ivan chose to keep
+interop. To close it: `sudo bash scripts/conveyor/setup-session-user.sh --disable-interop`
+(then `code .`, `explorer.exe` and Windows credential helpers stop working from WSL), restart
+WSL, and set `CONVEYOR_ALLOW_WSL_INTEROP=false` so a pass refuses while interop is on.
+
+### Ivan's side
+
+- `claude` signed in as `dbx-agent`, and `sudo -iu dbx-agent claude mcp list` shows the Linear
+  server connected (step 2 above). Ivan's own `claude` is not used by the conveyor.
 - `gh` and git signed in as Ivan (read the variable, push, look up the PR); `uv` on PATH.
   Host git pushes over https to a fixed URL, never SSH: run `gh auth setup-git` once so git
   gets an https credential for github.com, then check it with
   `git push --dry-run https://github.com/KurbatovIvann/Dropbox-python.git HEAD:refs/heads/conveyor-smoke`.
 - `git config user.name` / `user.email` set in the checkout: sessions commit with them
   (passed as environment variables).
-- The Claude Code sandbox needs `bubblewrap` and `socat` on WSL2
-  (`sudo apt install bubblewrap socat`); without them every session refuses to start.
-- Sessions use `<state_dir>-session/gh-empty` as an empty `GH_CONFIG_DIR`.
-- **Smoke test before enabling the timer (DRO-76).** On WSL, with a throwaway branch, run one
-  sandboxed session by hand from a worktree: `claude -p "run make check-fast, then commit an
-  empty commit" --agent implementer --permission-mode dontAsk --settings "$(PYTHONPATH=scripts
-  uv run python -c 'from pathlib import Path; from conveyor.config import Config; from
-  conveyor.host import locked_settings, toolchain_dirs; c = Config.from_env(); print(locked_settings(c.repo_dir, c.state_dir, toolchain_dirs()))')"
-  --allowedTools "Bash(make:*),Bash(git:*)"`. It must finish `make check-fast` and the commit.
-  If a tool is not found, add its install root to the sandbox (`toolchain_dirs`).
-- `~/.claude/settings.json` must not hold broad allow rules (for example `Bash(*)`): under
-  `dontAsk` they add to each session's `--allowedTools`.
+- The Claude Code sandbox needs `bubblewrap` and `socat` (installed by step 1 above); without
+  them every session refuses to start.
+- Sessions use `~dbx-agent/conveyor/session/gh-empty` as an empty `GH_CONFIG_DIR`.
+- **Smoke test before enabling the timer (DRO-76):** `make conveyor-smoke`, as Ivan. It runs
+  the isolation probe, makes a throwaway worktree in `dbx-agent`'s clone, starts one real
+  sandboxed Implementer session as `dbx-agent` (exactly as the conveyor does: `sudo`, `env -i`,
+  the locked `--settings`) that runs `make check-fast` and commits, then exports and fetches
+  that commit through the bundle checks. It pushes nothing and removes the worktree, branch and
+  private ref. It prints `smoke test passed`, or what failed. If a tool is not found, check
+  `toolchain_dirs` against where the setup script installed it.
+- `~dbx-agent/.claude/settings.json` must not hold broad allow rules (for example `Bash(*)`):
+  under `dontAsk` they add to each session's `--allowedTools`.
 - Run from a clean checkout of `main` (`repo_dir`); worktrees live outside it.
 
 ## Settings (`CONVEYOR_*`, all optional)
@@ -225,7 +273,9 @@ rewrites `.git` while the host scans it.
 | Variable | Default | Meaning |
 | -- | -- | -- |
 | `CONVEYOR_REPO_DIR` | the checkout the code runs from | Where sessions 1 and 3 and `git worktree add` run |
-| `CONVEYOR_WORKTREE_DIR` | `~/.local/share/dbx-conveyor/worktrees` | One worktree per issue |
+| `CONVEYOR_SESSION_USER` | `dbx-agent` | Linux user every session runs as; root and Ivan's own user are refused |
+| `CONVEYOR_SESSION_HOME` | `/home/<session user>` | Its home: clone at `conveyor/repo`, worktrees at `conveyor/worktrees`, caches at `conveyor/session` |
+| `CONVEYOR_ALLOW_WSL_INTEROP` | `true` | `false`: refuse to run while WSL interop is on |
 | `CONVEYOR_STATE_DIR` | `~/.local/share/dbx-conveyor/state` | `runs.jsonl` and `conveyor.lock` |
 | `CONVEYOR_DAILY_SESSION_CAP` | `9` | Work sessions (claim, implement, report) per UTC day |
 | `CONVEYOR_DAILY_PICK_CAP` | `40` | Read-only sessions (pick, resume check) per UTC day |
@@ -247,7 +297,8 @@ rewrites `.git` while the host scans it.
 
 ## Run log
 
-`runs.jsonl` holds one JSON object per line: `paused`, `trusted`, `untrusted`, `session_start` and `session_end` (stage
+`runs.jsonl` holds one JSON object per line: `paused`, `trusted`, `untrusted`, `unsafe` (the
+isolation probe's findings), `session_start` and `session_end` (stage
 `pick|check|claim|implement|report|qa|review|security`, outcome `success|failure|timeout|max_turns`, session id, turns,
 seconds), `pick_answer` (`none|claim|invalid|skipped|paused`), `claimed`, `worktree_failed`, `push_pending`,
 `halted`, `pushed`, `push_refused` (with the local git detail), `outcome` (PR URL or null), `needs_human`,
@@ -262,22 +313,19 @@ Linear only ever gets fixed wording, never git or session output.
 `scripts/conveyor/` is a critical path (CODEOWNERS, `policy/tiers.yml`): a PR that widens its
 caps, modes or allowlists needs the code owner's merge.
 
-**Same OS user.** Sessions run as Ivan's Linux user. The `--allowedTools` list is not a
-boundary (`uv run`, `make`, `pnpm exec` and git aliases run anything); the Claude Code sandbox,
-the `Read` deny rules, the scrubbed environment and the host-side push are defence in depth,
-not a hard boundary. A sandbox escape, or a path the deny lists miss, reaches Ivan's `gh`
-token (admin on this repository) and his Claude sign-in. Closing this needs a separate Linux
-user (or container) without those files; Ivan decides whether that is done before the timer
-(DRO-76) is enabled.
+**Separate user, not a VM.** The `--allowedTools` list is not a boundary (`uv run`, `make`,
+`pnpm exec` and git aliases run anything); the `dbx-agent` user is. A session can do anything
+`dbx-agent` can: read its own Claude and Linear sign-in (the Bash sandbox hides them from
+commands, but the `claude` process holds them), use the network from the `claude` process, and
+change its own clone. It cannot read Ivan's `gh` token, SSH keys or Claude sign-in, or change
+what Ivan's git runs. A Linux kernel escalation, or WSL interop (above), would cross it.
 
-**Shared object store.** Sessions write commits into the checkout's `.git`, so they can add
-objects and refs there, including `refs/heads/main`. Nothing on the host runs code from refs,
-and `fetch` resets `origin/main`; before a manual `git pull`, `checkout` or `reset` in the
-checkout, compare `main` with `origin/main`. Host git runs with `GIT_NO_REPLACE_OBJECTS=1`, so `refs/replace/*`
-cannot change what the trailer check reads; the pushed content is reviewed anyway.
+**Session clone.** `dbx-agent`'s clone is untrusted: sessions can change its refs and config.
+The program re-syncs it to `origin/main` before each pass and only ever reads one branch out of
+it as a bundle. Ivan's checkout gets only `refs/conveyor/<branch>` (deleted after the push).
 
-**One session per worktree.** A worktree serves exactly one session (`create_worktree` refuses
-an existing path), and Linear sessions run in the checkout, which sessions cannot write. Keep
+**One session per worktree.** A worktree serves exactly one session (`worktree add -b`
+refuses an existing branch or path), and Linear sessions run in the clone, freshly reset. Keep
 both: a later session started in a worktree would load the settings, `.mcp.json` and agent
 definitions the earlier one could edit.
 
@@ -297,16 +345,20 @@ session can read (its worktree and home files not on the deny lists) could be po
 ## When something goes wrong
 
 - **Stop everything:** add the project label `agents-paused` in Linear, or set `AGENTS_PAUSED`
-  to `true`. A running session is not interrupted; kill it with `pkill -f "claude -p"`.
+  to `true`. A running session is not interrupted; kill it with
+  `sudo -u dbx-agent pkill -KILL -U dbx-agent`.
 - **An issue got `needs-human`:** read the handoff comment and the matching `session_end` line,
   fix the issue or the environment, undo the claim (assignee, claim comment, In Progress → Todo,
-  `git worktree remove` and delete the branch), then remove `needs-human`.
+  `sudo -u dbx-agent git -C ~dbx-agent/conveyor/repo worktree remove --force <path>` and
+  `... branch -D <branch>`), then remove `needs-human`.
+- **"the session user is not isolated":** the message lists what the probe found; fix it (most
+  often re-run `make conveyor-session-user`) and run `make conveyor-dry-run`.
 - **Exit 2:** a setting is missing or unsafe; the message names it.
-- **`halted`:** host git could not create a worktree (`worktree_failed`), so every later claim
+- **`halted`:** `dbx-agent` could not create a worktree in its clone (`worktree_failed`), so every later claim
   would fail the same way. The conveyor refuses every pass until `make conveyor-trust`. Read
-  `<state_dir>/halted`, fix the checkout (and handle the parked issue as for `needs-human`),
+  `<state_dir>/halted`, fix `dbx-agent`'s clone (or delete it and re-run `make conveyor-session-user`) (and handle the parked issue as for `needs-human`),
   then trust.
-- **`untrusted` with a symlink, alternates or unreadable directory in `.git`:** a
-  session planted it. Do not run `make conveyor-trust` (it refuses anyway). Look where the link
+- **`untrusted` with a symlink, alternates or unreadable directory in `.git`:** something
+  planted it (`dbx-agent` cannot write there, so suspect the isolation and check the probe). Do not run `make conveyor-trust` (it refuses anyway). Look where the link
   points (`ls -l`) and whether anything was written there, delete it, then pause the agents and
   review the last session's worktree before the next pass.
