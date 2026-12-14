@@ -131,6 +131,23 @@ staged_get() {
   fi
 }
 
+# The same GET without --fail, so a 503 still yields its body; used only to explain a failure.
+staged_peek() {
+  if [[ -n "${VERCEL_AUTOMATION_BYPASS_SECRET:-}" ]]; then
+    curl -sS -H "x-vercel-protection-bypass: $VERCEL_AUTOMATION_BYPASS_SECRET" "$1$2"
+  else
+    vc curl "$2" --deployment "$1" --yes -- --silent --show-error
+  fi
+}
+
+# "name=ok, name=reason, ..." from a /readyz body (200 or the 503 problem). Only check names and
+# reasons: the app already reduces reasons to an error type or code (no hosts, users or keys);
+# the character filter and length cap keep anything else out of the annotations.
+readyz_checks() {
+  jq -r '[.checks[]? | "\(.name)=\(if .ok then "ok" else (.reason // "not ok") end)"]
+    | join(", ")' 2>/dev/null | tr -cd 'A-Za-z0-9 =,_.-' | cut -c1-200
+}
+
 is_ok() { jq -e '.status == "ok"' >/dev/null 2>&1; }
 staged_ok() { staged_get "$1" /api/v1/healthz | is_ok; }
 public_ok() {
@@ -175,7 +192,9 @@ staged_browser_smoke() {
 # The domain is public: the bypass secret is not passed.
 domain_browser_smoke() {
   ((SMOKE_SIGNED_IN)) || return 0
-  if env -u VERCEL_AUTOMATION_BYPASS_SECRET E2E_BASE_URL="https://$PROD_DOMAIN" make fe-smoke-user; then
+  # The only command that gets the smoke user: release() stopped exporting it.
+  if SMOKE_USER_EMAIL="${SMOKE_USER_EMAIL:-}" SMOKE_USER_PASSWORD="${SMOKE_USER_PASSWORD:-}" \
+    env -u VERCEL_AUTOMATION_BYPASS_SECRET E2E_BASE_URL="https://$PROD_DOMAIN" make fe-smoke-user; then
     note "signed-in browser smoke passed on https://$PROD_DOMAIN: signed in, uploaded, listed and deleted a file"
     return 0
   fi
@@ -252,6 +271,10 @@ release() {
   : "${GH_TOKEN:?}" "${GITHUB_REPOSITORY:?}" "${GITHUB_SHA:?}"
   RUN_URL="${GITHUB_SERVER_URL:-https://github.com}/$GITHUB_REPOSITORY/actions/runs/${GITHUB_RUN_ID:-0}"
   DONE=0 PROMOTED=0 GOOD="" GH_DEPLOYMENT="" DPL=""
+  # The smoke user's credentials stay shell variables but are no longer exported, so vercel,
+  # curl, gh and the staged smoke never inherit them; domain_browser_smoke passes them to
+  # `make fe-smoke-user` alone.
+  export -n SMOKE_USER_EMAIL SMOKE_USER_PASSWORD
 
   local url
   url=$(vc deploy --prebuilt --prod --skip-domain --yes 2>"$TMP/deploy.log" | tail -n1) \
@@ -265,9 +288,14 @@ release() {
   smoke_inputs
 
   retry staged_ok "$url" || fail "smoke: /api/v1/healthz failed on staged $DPL; production unchanged"
-  retry staged_get "$url" /api/v1/readyz >/dev/null 2>&1 \
-    || fail "smoke: /api/v1/readyz is not ready on staged $DPL; production unchanged"
-  note "staged /readyz: ready"
+  local ready checks
+  if ready=$(retry staged_get "$url" /api/v1/readyz 2>/dev/null); then
+    checks=$(readyz_checks <<<"$ready") || checks=""
+    note "staged /readyz: ready${checks:+ ($checks)}"
+  else
+    checks=$(staged_peek "$url" /api/v1/readyz 2>/dev/null | readyz_checks) || checks=""
+    fail "smoke: /api/v1/readyz is not ready on staged $DPL (${checks:-no checks in the response}); production unchanged"
+  fi
   staged_browser_smoke "$url" || fail "smoke: the anonymous browser test failed on staged $DPL; production unchanged"
 
   GOOD=$(last_good) || GOOD=""

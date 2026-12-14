@@ -170,16 +170,21 @@ test.describe("signed in as the smoke user", () => {
       const reservationHeld = new Promise<void>((resolve) => {
         releaseReservation = resolve;
       });
-      const reservation = `${origin}/api/v1/uploads`;
+      // Match the path, not the exact href: a query string or a trailing slash must not let the
+      // reservation slip past the hold (and only the POST is held).
+      const isReservation = (href: string) => {
+        const url = new URL(href);
+        return url.origin === origin && url.pathname.replace(/\/+$/, "") === "/api/v1/uploads";
+      };
       await page.route(
-        (url) => url.href === reservation,
+        (url) => isReservation(url.href),
         async (route) => {
-          await reservationHeld;
+          if (route.request().method() === "POST") await reservationHeld;
           await route.fallback();
         },
       );
       const reserved = page.waitForResponse(
-        (r) => r.url() === reservation && r.request().method() === "POST",
+        (r) => isReservation(r.url()) && r.request().method() === "POST",
       );
       const completed = page.waitForResponse(
         (r) =>
