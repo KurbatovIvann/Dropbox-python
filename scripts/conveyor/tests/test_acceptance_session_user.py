@@ -7,7 +7,8 @@ Done when -> tests:
    access to the checkout, the state dir or Ivan's home:
    test_host.py::test_runs_claude_as_the_session_user_with_a_clean_env,
    test_conveyor.py::test_no_session_runs_unless_the_session_user_is_isolated, and here
-   test_dw1_probe_names_every_reachable_owner_path_and_credential.
+   test_dw1_probe_names_every_reachable_owner_path_and_credential,
+   test_dw1_probe_names_every_writable_path_below_the_checkout.
 2. The conveyor keeps running as Ivan; fetches the session's commit, checks it and pushes:
    test_host.py::test_push_takes_the_branch_as_a_bundle_never_from_the_session_repo,
    test_host.py::test_worktree_then_push_only_the_claimed_branch.
@@ -78,6 +79,36 @@ def test_dw1_probe_names_every_reachable_owner_path_and_credential(
     assert f"dbx-agent can enter the owner's home {owner_home}" in problems
     assert any("has a credential at" in p and ".ssh" in p for p in problems)
     assert any("has a credential at" in p and "hosts.yml" in p for p in problems)
+
+
+# Given the session user can write paths below the checkout top that steer the owner's git or
+# hold the conveyor's own code, When the conveyor prepares sessions, Then it names each of them.
+WRITE_PROBE_SUBPATHS = (
+    ".git",
+    ".git/config",
+    ".git/hooks",
+    ".git/refs",
+    ".git/objects",
+    "scripts",
+    "scripts/conveyor",
+    "Makefile",
+)
+
+
+def test_dw1_probe_names_every_writable_path_below_the_checkout(
+    host: LocalHost, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    checkout = host.cfg.repo_dir
+    for sub in (".git/hooks", ".git/refs", ".git/objects", "scripts/conveyor"):
+        (checkout / sub).mkdir(parents=True)
+    (checkout / ".git" / "config").write_text("[core]\n")
+    (checkout / "Makefile").write_text("all:\n")
+    monkeypatch.setattr(host, "_agent_uid", lambda: 54321)
+    monkeypatch.setattr(host_module, "wsl_interop_enabled", lambda: False)
+    problems = host.prepare_sessions()
+    # The fake sudo keeps the test user, who owns and can write every one of them.
+    for sub in WRITE_PROBE_SUBPATHS:
+        assert f"dbx-agent can write {checkout / sub}" in problems, sub
 
 
 # ------------------------------------------------------------------ Done when 3
