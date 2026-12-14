@@ -142,7 +142,7 @@ mode (`dontAsk` or `acceptEdits`).
 
 1. `make conveyor-session-user` (asks for Ivan's sudo password). Safe to run again. It installs
    `bubblewrap` and `socat`, creates `dbx-agent` (locked password, no sudo, not in `docker` or
-   Ivan's group), makes Ivan's home `0750`, adds `/etc/sudoers.d/dbx-conveyor`
+   Ivan's group), takes all access for others off Ivan's home (`chmod o-rwx`), adds `/etc/sudoers.d/dbx-conveyor`
    (`kurba ALL=(dbx-agent) NOPASSWD: ALL`), sets `umask=077` for the Windows drives in
    `/etc/wsl.conf`, and installs for `dbx-agent` only: uv with Python 3.13, Node 22
    (checksum-checked) with corepack, the `claude` CLI, a clone of the public repository and the

@@ -60,7 +60,11 @@ TIMEOUT_EXIT = frozenset({124, 137})
 ISOLATION_PROBE = r"""
 owner_home=$1 repo=$2 state=$3; shift 3
 test -x "$owner_home" && echo "can enter the owner's home $owner_home"
-for p in "$owner_home" "$repo" "$state"; do test -w "$p" && echo "can write $p"; done
+for p in "$owner_home" "$repo" "$state" "$repo/.git" "$repo/.git/config" "$repo/.git/hooks" \
+         "$repo/.git/refs" "$repo/.git/objects" "$repo/scripts" "$repo/scripts/conveyor" \
+         "$repo/Makefile"; do
+  test -w "$p" && echo "can write $p"
+done
 for p in "$owner_home/.config/gh" "$owner_home/.ssh" "$owner_home/.claude"; do
   test -r "$p" && echo "can read $p"
 done

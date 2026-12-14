@@ -443,6 +443,10 @@ def test_prepare_reports_what_the_session_user_can_reach(
     monkeypatch.setattr(host_module, "wsl_interop_enabled", lambda: False)
     problems = host.prepare_sessions()
     assert f"dbx-agent can write {clone}" in problems
+    # Not only the top: what steers host git or holds the conveyor's code (QA note, DRO-87).
+    for sub in (".git", ".git/config", ".git/hooks", "scripts/conveyor", "Makefile"):
+        if (clone / sub).exists():
+            assert f"dbx-agent can write {clone / sub}" in problems
     assert not any("has no clone" in p for p in problems)
 
 

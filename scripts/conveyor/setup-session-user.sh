@@ -13,7 +13,8 @@
 #   1. installs bubblewrap and socat (Claude Code's Bash sandbox) and git/curl/xz;
 #   2. creates the user dbx-agent: own group, locked password, no sudo, not in docker or the
 #      owner's group, home 0750;
-#   3. makes the owner's home 0750, so dbx-agent cannot enter it;
+#   3. takes every permission for others off the owner's home (chmod o-rwx), so dbx-agent
+#      cannot enter it;
 #   4. lets the owner (only) run commands as dbx-agent without a password (/etc/sudoers.d);
 #   5. on WSL: Windows drives mounted owner-only (umask 077); interop off only if asked;
 #   6. as dbx-agent: uv + Python 3.13, Node 22 (checksum-verified) with corepack, the claude
