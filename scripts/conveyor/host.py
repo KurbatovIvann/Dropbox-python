@@ -65,7 +65,7 @@ def session_caches(session_dir: Path) -> dict[str, Path]:
     }
 
 
-def toolchain_dirs(home: Path | None = None) -> list[str]:
+def toolchain_dirs(home: Path | None = None, hidden: Sequence[Path] = ()) -> list[str]:
     """Home-dir directories of the tools that `make` runs (uv's Pythons, uv, node, pnpm), which
     the read block would hide from sandboxed commands. Resolved when settings are built. Only
     the directory that holds each binary (plus a sibling `lib`), never a shared parent such as
@@ -82,7 +82,14 @@ def toolchain_dirs(home: Path | None = None) -> list[str]:
             if path.parent.name == "bin":  # node: .../bin/node and .../lib/node_modules
                 found.add(path.parent.parent / "lib")
     shared = {home, home / ".local", home / ".config", home / ".cache", home / ".local" / "lib"}
-    return sorted(str(d) for d in found if d.is_dir() and d not in shared)
+    # Never re-open a credential path or the conveyor's own dirs, nor anything inside them or
+    # above them (e.g. node installed under ~/.claude/local).
+    secret = [Path(str(p).replace("~", str(home), 1)) for p in CREDENTIAL_PATHS] + list(hidden)
+
+    def safe(d: Path) -> bool:
+        return not any(d.is_relative_to(s) or s.is_relative_to(d) for s in secret)
+
+    return sorted(str(d) for d in found if d.is_dir() and d not in shared and safe(d))
 
 
 def locked_settings(repo_dir: Path, state_dir: Path, read_dirs: Sequence[str] = ()) -> str:
@@ -358,7 +365,11 @@ class LocalHost:
             "--max-turns", str(session.max_turns),
             "--output-format", "json",
             "--permission-mode", session.permission_mode,
-            "--settings", locked_settings(cfg.repo_dir, cfg.state_dir, toolchain_dirs()),
+            "--settings", locked_settings(
+                cfg.repo_dir, cfg.state_dir,
+                toolchain_dirs(hidden=(cfg.state_dir, session_dir_for(cfg.state_dir),
+                                       cfg.worktree_dir, cfg.repo_dir)),
+            ),
             "--allowedTools", ",".join(session.tools),
         ]  # fmt: skip
         try:

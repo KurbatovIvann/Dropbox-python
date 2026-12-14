@@ -288,3 +288,16 @@ def test_idle_picks_do_not_use_the_work_cap(cfg: Config, tmp_path: Path) -> None
     for _ in range(cfg.daily_pick_cap):
         log.write("session_start", stage="pick")
     assert "daily pick cap" in run(cfg, FakeHost(tmp_path))[0]
+
+
+def test_resume_check_is_read_only_and_counts_as_a_pick(cfg: Config, tmp_path: Path) -> None:
+    run(cfg, FakeHost(tmp_path, paused=[False, False, False, True]))
+    later = FakeHost(tmp_path)
+    run(cfg, later)
+    check = later.sessions[0]
+    assert check.tools == PICK_TOOLS and check.permission_mode == "dontAsk"
+    assert RunLog(cfg.state_dir).sessions_today(("check",)) == 1
+    log = RunLog(cfg.state_dir)
+    for _ in range(cfg.daily_pick_cap - log.sessions_today(("pick", "check"))):
+        log.write("session_start", stage="check")
+    assert "daily pick cap" in run(cfg, FakeHost(tmp_path))[0]

@@ -1,8 +1,10 @@
 """The real host with a fake `claude` and a fake `gh`, and real temporary git repos: no network."""
 
+import ast
 import json
 import stat
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -340,3 +342,37 @@ def test_session_git_cannot_push_to_github(clone: Path, tmp_path: Path) -> None:
     )  # fmt: skip
     assert proc.returncode != 0
     assert "github.com" not in proc.stderr or "dev/null" in proc.stderr
+
+
+def test_toolchain_dirs_skip_home_credentials_and_conveyor_dirs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "home"
+    state = home / ".local" / "share" / "dbx-conveyor"
+    bins = {
+        "node": home / ".claude" / "local" / "bin",  # inside a credential path
+        "uv": home,  # directly in home
+        "pnpm": state / "tools" / "bin",  # inside a conveyor dir
+    }
+    for tool, folder in bins.items():
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / tool).write_text("#!/bin/sh\n")
+        (folder / tool).chmod(0o755)
+    monkeypatch.setenv("PATH", ":".join(str(b) for b in bins.values()) + ":/usr/bin:/bin")
+    assert toolchain_dirs(home, hidden=(state,)) == []
+
+
+def test_conveyor_imports_only_the_standard_library() -> None:
+    """The host process runs outside any venv (`make conveyor`), so it must need nothing else."""
+    src = Path(__file__).resolve().parents[1]
+    for file in src.glob("*.py"):
+        for node in ast.walk(ast.parse(file.read_text())):
+            names = (
+                [a.name for a in node.names] if isinstance(node, ast.Import)
+                else [node.module or ""] if isinstance(node, ast.ImportFrom) and not node.level
+                else []
+            )  # fmt: skip
+            for name in names:
+                top = name.split(".")[0]
+                assert top in sys.stdlib_module_names or top in {"conveyor", "__future__"}, (
+                    file.name, name)  # fmt: skip

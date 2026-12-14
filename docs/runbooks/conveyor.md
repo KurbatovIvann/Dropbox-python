@@ -25,7 +25,8 @@ also gets `--settings` (command-line settings outrank user and project files) th
   the same paths are unreadable; the read block hides the rest of the home dir except the
   toolchain (`~/.local/share/uv/python` and, for `uv`, `node`, `pnpm` and `corepack` found
   on `PATH`, the directory that holds the binary plus a sibling `lib`, never a shared parent
-  such as `~/.local` or `~/.cargo`, re-opened with `allowRead`); writes are allowed only in
+  such as `~/.local` or `~/.cargo`, and never one inside or above a credential path or a
+  conveyor directory, re-opened with `allowRead`); writes are allowed only in
   the worktree, the shared `.git` (never its `config` or `hooks`) and the sessions' own package
   caches under `<state_dir>-session/` (`UV_CACHE_DIR`, the pnpm store, `COREPACK_HOME`,
   `XDG_CACHE_HOME`, with copy instead of hardlinks); the network reaches only `pypi.org`,
