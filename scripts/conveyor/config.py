@@ -46,6 +46,38 @@ IMPLEMENT_TOOLS = (
     *LINEAR_READ,
     *LINEAR_WRITE,
 )
+# Review roles (DRO-75). Their agent files' Bash hook is off with every other hook, so the
+# allowlist is the bound: Reviewer and Security read the diff with git and write only their
+# Linear handoff; QA writes tests and runs them like the Implementer (the host pushes only test
+# paths). None has GitHub access: the conveyor relays their verdicts.
+REVIEW_READ_TOOLS = (
+    "Read",
+    "Grep",
+    "Glob",
+    "Bash(git diff:*)",
+    "Bash(git log:*)",
+    "Bash(git show:*)",
+    "Bash(git status:*)",
+    *LINEAR_READ,
+    *_linear("save_comment"),
+)
+# The check before marking a PR ready reads fields only: no comments, which role sessions can
+# write (review of #48, round 2, A1).
+READY_CHECK_TOOLS = _linear("get_issue", "get_project")
+QA_TOOLS = (
+    "Read",
+    "Grep",
+    "Glob",
+    "Edit",
+    "Write",
+    "Bash(make:*)",
+    "Bash(git:*)",
+    "Bash(uv:*)",
+    "Bash(pnpm:*)",
+    *LINEAR_READ,
+    *_linear("save_comment"),
+)
+
 # `auto` would let a classifier approve calls outside --allowedTools (review of #44, A1).
 # `acceptEdits` is allowed for the Implementer only; Linear sessions always use `dontAsk`.
 SAFE_PERMISSION_MODES = frozenset({"dontAsk", "acceptEdits"})
@@ -75,12 +107,24 @@ class Config:
     timezone: str = "Europe/Kyiv"
     daily_session_cap: int = 9
     daily_pick_cap: int = 40
+    # Steward sessions (fix, report, limit; DRO-77) have their own budget.
+    daily_steward_cap: int = 6
     idle_backoff_s: int = 3600
     pick_max_turns: int = 30
     max_turns: int = 200
     timeout_s: int = 3 * 3600
     pick_timeout_s: int = 600
     pr_wait_s: int = 300
+    # Review stage (DRO-75): own daily budget, so reviews never starve claims or the reverse.
+    daily_review_cap: int = 12
+    review_max_turns: int = 120
+    review_timeout_s: int = 3600
+    preview_wait_s: int = 900
+    # A relayed verdict normally shows up in about a minute; after this, relay it again.
+    relay_wait_s: int = 1200
+    review_attempts: int = 2  # role sessions per HEAD that may end without a verdict
+    # Accounts whose qa / ai-review / security-review statuses count: the relay's bot.
+    verdict_creators: tuple[str, ...] = ("dropbox-python-agent[bot]",)
     claude_bin: str = "claude"
     permission_mode: str = "dontAsk"
     implement_tools: tuple[str, ...] = IMPLEMENT_TOOLS
@@ -93,12 +137,19 @@ class Config:
         ints = (
             "daily_session_cap",
             "daily_pick_cap",
+            "daily_steward_cap",
             "idle_backoff_s",
             "pick_max_turns",
             "max_turns",
             "timeout_s",
             "pick_timeout_s",
             "pr_wait_s",
+            "daily_review_cap",
+            "review_max_turns",
+            "review_timeout_s",
+            "preview_wait_s",
+            "relay_wait_s",
+            "review_attempts",
         )
         changes: dict[str, object] = {}
         for name in (*strings, *paths, *ints):
@@ -153,8 +204,15 @@ class Config:
             raise ConfigError(f"time zone {self.timezone!r} is unknown (install tzdata)") from exc
         if self.permission_mode not in SAFE_PERMISSION_MODES:
             raise ConfigError(f"permission mode {self.permission_mode!r} is not allowed")
-        positive = ("daily_session_cap", "daily_pick_cap", "pick_max_turns", "max_turns")
-        for name in (*positive, "timeout_s", "pick_timeout_s"):
+        positive = (
+            "daily_session_cap",
+            "daily_pick_cap",
+            "daily_steward_cap",
+            "pick_max_turns",
+            "max_turns",
+        )
+        review = ("daily_review_cap", "review_max_turns", "review_timeout_s", "review_attempts")
+        for name in (*positive, *review, "timeout_s", "pick_timeout_s"):
             if getattr(self, name) < 1:
                 raise ConfigError(f"{name} must be at least 1")
         for tool in self.implement_tools:

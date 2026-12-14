@@ -1,8 +1,8 @@
 # Runbook: the conveyor
 
 Owner: Ivan (the conveyor runs on his WSL with his `gh` sign-in; sessions use the `claude`
-sign-in of the user `dbx-agent`). Source: DRO-74 (one pass), DRO-87 (session user), DRO-76
-(timer, caps by Kyiv day, cleanup, this runbook).
+sign-in of the user `dbx-agent`). Source: DRO-74 (one pass), DRO-87 (session user), DRO-75 (the
+review stage), DRO-77 (Steward), DRO-76 (timer, caps by Kyiv day, cleanup, this runbook).
 
 ## Quick start (once, on WSL)
 
@@ -131,6 +131,10 @@ helper or askpass, and `pushInsteadOf` sends pushes to GitHub to `/dev/null`.
    goes to the push (step 9). If the claim is gone it pushes nothing; if either kill switch is
    on (label or variable) the push stays pending, and a label pause backs off like an idle pick. If it stopped after the
    claim, it continues at the worktree (step 7). A claim is never left without its work.
+   Resumed work obeys the work cap and the idle back-off.
+4b. **Review** (DRO-75, see "The review stage" below). Open agent PRs come before new work:
+   if a PR's HEAD lacks a verdict, the pass runs the missing roles on that one PR and ends.
+   Marking finished PRs ready costs no session and does not end the pass.
 5. **Pick** (read-only session, `claude -p --agent implementer`, Linear read tools only). It
    names the next eligible issue per Agent conventions §3 (Todo, `agent-ready`, no
    `needs-human`, no assignee or claim comment, blockers Done, fewer than two In Progress).
@@ -165,8 +169,9 @@ helper or askpass, and `pushInsteadOf` sends pushes to GitHub to `/dev/null`.
 
 A second pass started while one runs exits at once (lock file `conveyor.lock`).
 `make conveyor-trust` records the current hash after a reviewed change (step 2).
-`make conveyor-dry-run` runs only the read-only pick session and prints what it would claim; it
-writes nothing, not even the run log, and ignores the idle back-off. Linear sessions always run
+`make conveyor-dry-run` reads the open agent PRs and prints which roles it would run and which
+PRs it would mark ready, then runs only the read-only pick session and prints what it would
+claim; it writes nothing, not even the run log, and ignores the idle back-off. Linear sessions always run
 with `--permission-mode dontAsk`, so their allowlists hold; the Implementer uses the configured
 mode (`dontAsk` or `acceptEdits`).
 
@@ -199,7 +204,7 @@ unless the checkout is on `main`, `HEAD` is `origin/main` or behind it, and no t
 changed. The script lives outside the checkout (`~/.local/libexec/dbx-conveyor/preflight.sh`,
 copied by the installer), so a checked-out branch cannot change it. Checking out a PR
 (`gh pr checkout`) in this checkout therefore stops the conveyor until you switch back; better,
-review PRs in another clone or worktree. Run it again after a change under
+review PRs in another clone or worktree. Run `make conveyor-install` again after a change under
 `scripts/conveyor/systemd/`. Settings (`CONVEYOR_*`) for the timer go in a drop-in:
 `systemctl --user edit dbx-conveyor.service`, then `[Service]` and `Environment=CONVEYOR_...=...`.
 
@@ -231,6 +236,143 @@ sessions' uv cache and pnpm store under `~dbx-agent/conveyor/session/` only grow
 
 It keeps worktrees of work parked with `needs-human`: remove those by hand once a human has
 looked (see "An issue got `needs-human`"). Each run logs `cleaned` with the branches removed.
+
+## The review stage (DRO-75)
+
+merge-policy waits for `qa`, `ai-review` and, from tier high, `security-review` on the PR's
+HEAD. The conveyor collects them itself, each from a fresh session that did not write the code
+(writer ≠ reviewer, ADR-002). Code: `scripts/conveyor/review.py` (stage) and `pulls.py`
+(reading PRs, statuses and the tier; the Steward stage, DRO-77, reuses both).
+
+**Which PRs.** Open PRs into `main` from a `dro-<n>-<slug>` branch of this repository (never a
+fork), oldest first, read with Ivan's `gh` (`pulls?state=open`, then
+`commits/<HEAD>/statuses`). A verdict counts only if `dropbox-python-agent[bot]` posted it,
+that is, if it came through the agent-status relay.
+
+**Security on every tier.** Done-when asks for Security from tier high; the conveyor runs it
+on every PR. A commit status belongs to a commit, not to a PR: any workflow run on the same sha
+(another PR's own workflow copy, an `on: push` branch workflow) can post a `merge-policy`
+status as `github-actions[bot]` with a lower tier, and the conveyor cannot read the Linear risk
+label itself (review of #48). One extra session per PR is cheaper than trusting that status;
+merge-policy ignores the extra verdict below tier high. The tier (merge-policy's status, raised
+by `risk:*` labels, unknown when the PR changes `.github/`) only goes into the prompts.
+
+**Per PR, each pass:**
+
+| HEAD has | The conveyor |
+| -- | -- |
+| a required verdict missing (`pending` and `error` count as missing) | runs the missing roles, in order QA → Reviewer → Security |
+| all required verdicts `success`, PR is a draft | a Linear session with only `get_issue` and `get_project` (fields, never comments, which role sessions can write) confirms the issue is In Review without `needs-human` and the project has no `agents-paused` (else the PR backs off for `idle_backoff_s`; counts on the pick cap), then marks it ready for review (GraphQL `markPullRequestReadyForReview`); auto-merge and merge-policy take over |
+| nothing missing, some `failure` | logs `steward_needed` once per HEAD and leaves it to the Steward stage (DRO-77); the roles run again only on a new HEAD |
+| a verdict relayed by an earlier pass but not shown yet | waits; after `relay_wait_s` it relays the same verdict again, with no new session |
+
+Every missing role runs even after another failed, so the Steward gets all findings in one fix
+round. A Steward push or an update-branch makes a new HEAD without statuses, so the roles run
+again (merge-policy reads HEAD only). A role that ends without a valid verdict line is retried
+on the next pass; after `review_attempts` such sessions on the same HEAD it is left for a human
+(`review_stuck`) while the other roles go on. A `SKIPPED` answer is not a failed try; QA
+commits the program refused to push are.
+
+**Each role session** is `claude -p --agent qa|reviewer|security` with the same locked
+settings as every conveyor session, run as the session user `dbx-agent` (DRO-87), in a fresh
+worktree `<worktree_dir>/review/<role>-<branch>` of that user's clone, added at the HEAD sha
+itself (never at a ref the session user could move) on the local branch
+`conveyor/<role>/<branch>`. That user fetches the PR branch and `main` and removes the worktree
+after the session. The session first checks Linear (issue In
+Review, no `needs-human`, no `agents-paused`; else `SKIPPED`, and the PR backs off for
+`idle_backoff_s`), does its role, leaves one `**Handoff · <Role>**` comment with every finding in
+Linear, and ends with `{"verdict": "success"|"failure", "summary": "..."}`. The program
+validates that line and relays it: `gh api repos/.../dispatches -f event_type=agent-status ...`,
+so the bot posts the status, exactly as in Phase 1.
+
+- **QA** gets the Implementer's tools minus Linear writes other than `save_comment`. For a draft
+  the program first adds the `preview` label (DRO-50) and waits up to `preview_wait_s` for
+  Vercel's `success` status on HEAD and the preview link in Vercel's PR comment; QA's sandbox may
+  then also reach that one preview host. Without a preview QA runs `make e2e` locally. QA
+  commits its acceptance tests; the program takes them as a bundle into a private ref of the
+  checkout, like the Implementer's branch, checks them there as the owner, and pushes them only
+  if they build on HEAD (no
+  rewritten history, no merge commit), add at most 20 commits, and every commit on its own
+  touches only test paths (`backend/tests/`, `web/e2e/`, `scripts/*/tests/`,
+  `web/src/**/*.test.ts(x)`; never `conftest.py`, `*.ini`, `*.toml`, `*.cfg`, `*.pth` or
+  `*.config.*`) and adds no symlink or submodule. It
+  pushes by sha without force, so a branch that moved meanwhile rejects it. The later roles and
+  every verdict then go on the new HEAD.
+A `failure` from any role, Security on a low or medium tier included, goes to the Steward like
+any other red verdict: the PR is not marked ready until every verdict on HEAD is `success`.
+
+- **Reviewer** and **Security** are read-only: `Read`, `Grep`, `Glob`, `git diff|log|show|status`
+  and Linear reads plus `save_comment`. They never run `make` or the PR's code.
+
+The review stage has its own daily cap (`daily_review_cap`); a PR is reviewed only if all its
+missing roles fit. `AGENTS_PAUSED` is read again before each role and before every GitHub
+write: the `preview` label, QA's push, each relay and marking ready. Sessions' git runs with
+`gc.auto=0` and `maintenance.auto=false`, so no detached maintenance outlives a session and
+rewrites `.git` while the host scans it.
+
+## Steward stage (DRO-77)
+
+After the review stage (DRO-75) and before the pick, each pass fixes at most one red agent PR.
+It reads every open PR from a `dro-<n>-*` branch of this repository into `main` with Ivan's
+`gh` (head sha, commit statuses, labels; check runs only when needed) and, oldest first,
+applies this table:
+
+| On HEAD | Action |
+| -- | -- |
+| critical by ANY source: label `risk:critical`, a changed file (a rename under both names) on origin/main's critical paths (`.github/CODEOWNERS` anchored paths and `policy/tiers.yml` critical globs), or ANY `merge-policy` status on HEAD, older ones included, from anyone, saying `Tier critical`; or unknown: changed files not listed, no `merge-policy` status naming a tier, main's two files unreadable or holding a rule the reader cannot translate; `needs-human` label, fork or other branch | skip |
+| any of `qa`, `ai-review`, `security-review` from the relay's bot is missing (all three on every tier) | skip: the review stage collects it first |
+| a verdict is `failure` | fix round 1 or 2 |
+| a verdict is `failure` after round 2, or CI red after 2 CI-only fixes on this PR | a Linear-only session adds `needs-human` with one concrete question; the PR gets `needs-human` |
+| all verdicts `success`, a github-actions check run `failure`/`timed_out` | CI fix, not a fix round |
+| two attempts on this HEAD ended without a result (worktree failures, a crashed process) | report `needs-human` once |
+| anything else (CI pending or green) | skip |
+
+The round is one more than the highest of the PR's `fix-round-*` label and the rounds the run
+log shows as pushed for that PR, so a lost label cannot give a third round; Linear may be one
+round ahead (the session reads it; the higher wins).
+
+A fix runs `claude -p --agent steward` (Implementer tools, sandbox and limits, no GitHub) in a
+fresh worktree at the PR head (`<worktree_dir>/review/steward-<branch>`, local branch
+`conveyor/steward/<branch>`). The prompt carries the red statuses, failing check annotations
+and the PR reviews and comments of write-access authors (as data; a `findings` tag inside them
+is defused); the session reads the QA/Reviewer/Security handoffs in Linear, adds
+`fix-round-<n>` to the issue, makes exactly one commit, posts one `**Handoff · Steward**`, and
+ends with `FIXED fix-round-<n>` (CI: `FIXED`), `NEEDS_HUMAN`, `SKIPPED` or `PAUSED`.
+
+Before any push the program checks, from the main checkout with pinned diff options, that the
+new tip builds on the PR head with exactly one commit and no merge, and refuses (with a fixed
+reason and `needs-human`) if the commit:
+
+- changes anything outside the allowlist: application code (`backend/dbx/**/*.py`,
+  `web/src/**/*.{ts,tsx,css}` except `web/src/test/`, `routeTree.gen.ts` and `*.d.ts`) and
+  NEW test files (`backend/tests/**/test_*.py`, `web/src/**/*.test.{ts,tsx}`,
+  `web/e2e/**/*.spec.ts`). Config, build, migration, agent and CI files are never the
+  Steward's; the report names protected paths (`.github/`, `.claude/`, `Makefile`, main's
+  CODEOWNERS paths, ...) by name;
+- touches a path with a segment that starts with `.`, or an unusual name (anything but
+  letters, digits and `_.@+/-`);
+- changes, renames or deletes an existing test file;
+- adds a skip, xfail, only, todo or deselect mark anywhere (`mark.skip`, `pytest.skip`,
+  `it.skipIf`, `describe.only`, `xit`, `collect_ignore`, `pytestmark`) or a test-environment
+  probe (`_pytest`, `PYTEST_CURRENT_TEST`, `sys.modules`, `VITEST`, `import.meta.vitest`).
+
+Then, right before the push, it re-reads `AGENTS_PAUSED` and the PR (still open, same head,
+no new `needs-human` or `fix-round` label, not critical) and pushes exactly the checked sha as
+a fast-forward of the PR head (no force: GitHub rejects it if the branch moved). If the PR is
+closed or its head moved, the fix is dropped quietly (the new head gets its own turn); if the
+PR cannot be read, the try is retried on a later pass; if a label or the tier changed, the PR
+gets a report and goes to a human. It adds
+`fix-round-<n>` to the PR; if that label fails, the PR goes to a human (the run log still
+counts the round). A refused fix gets a report that voids the session's handoff. The new HEAD
+has no verdicts, so the review stage runs the roles again on a later pass.
+
+Each `(PR, head sha)` is handled once (`steward_done`). A pause does not use up the HEAD; after
+the `agents-paused` label stopped a session, that PR backs off for `idle_backoff_s`. Steward
+sessions (fix, report, limit) have their own daily cap and ignore the idle-pick back-off. A
+Steward run that did its work ends the pass; one that failed hands the PR to a human and the
+pass goes on to the pick. `make conveyor-dry-run` prints the PR it would fix. The Steward never
+merges, never rebases and never lowers a risk label. A PR that conflicts with `main` needs a
+human: the Steward may not merge `main` into it.
 
 ## Setup on WSL
 
@@ -302,12 +444,19 @@ WSL, and set `CONVEYOR_ALLOW_WSL_INTEROP=false` so a pass refuses while interop 
 | `CONVEYOR_DAILY_SESSION_CAP` | `9` | Work sessions (claim, implement, report) per day |
 | `CONVEYOR_DAILY_PICK_CAP` | `40` | Read-only sessions (pick, resume check) per day |
 | `CONVEYOR_TIMEZONE` | `Europe/Kyiv` | Where a "day" for the caps starts and ends (IANA name) |
+| `CONVEYOR_DAILY_STEWARD_CAP` | `6` | Steward sessions (fix, report, limit) per day |
 | `CONVEYOR_IDLE_BACKOFF_S` | `3600` | Pause after a pick that found nothing |
 | `CONVEYOR_PICK_MAX_TURNS` | `30` | `--max-turns` for the pick and report sessions |
 | `CONVEYOR_PICK_TIMEOUT_S` | `600` | Wall-clock limit for the pick and report sessions |
 | `CONVEYOR_MAX_TURNS` | `200` | `--max-turns` for the Implementer |
 | `CONVEYOR_TIMEOUT_S` | `10800` | Wall-clock limit for the Implementer |
 | `CONVEYOR_PR_WAIT_S` | `300` | How long to wait for the relay to open the PR |
+| `CONVEYOR_DAILY_REVIEW_CAP` | `12` | Role sessions (QA, Reviewer, Security) per day |
+| `CONVEYOR_REVIEW_MAX_TURNS` | `120` | `--max-turns` for each role session |
+| `CONVEYOR_REVIEW_TIMEOUT_S` | `3600` | Wall-clock limit for each role session |
+| `CONVEYOR_PREVIEW_WAIT_S` | `900` | How long to wait for a draft's preview before QA runs without it |
+| `CONVEYOR_RELAY_WAIT_S` | `1200` | After this, a relayed verdict that never showed up is relayed again |
+| `CONVEYOR_REVIEW_ATTEMPTS` | `2` | Role sessions per HEAD that may end without a verdict |
 | `CONVEYOR_PERMISSION_MODE` | `dontAsk` | `dontAsk` or `acceptEdits`; bypass and auto are refused |
 | `CONVEYOR_IMPLEMENT_TOOLS` | see `config.py` | Comma-separated `--allowedTools` for the Implementer; `*`, bare `Bash`, `gh` and MCP wildcards are refused |
 | `CONVEYOR_CLAUDE_BIN` | `claude` | Path to the CLI |
@@ -316,10 +465,17 @@ WSL, and set `CONVEYOR_ALLOW_WSL_INTEROP=false` so a pass refuses while interop 
 
 `runs.jsonl` holds one JSON object per line: `paused`, `trusted`, `untrusted`, `unsafe` (the
 isolation probe's findings), `session_start` and `session_end` (stage
-`pick|check|claim|implement|report`, outcome `success|failure|timeout|max_turns`, session id, turns,
+`pick|check|claim|implement|report|qa|review|security`, outcome `success|failure|timeout|max_turns`, session id, turns,
 seconds), `pick_answer` (`none|claim|invalid|skipped|paused`), `claimed`, `fetch_failed`, `worktree_failed`, `push_pending`,
 `halted`, `cleaned`, `pushed`, `push_refused` (with the local git detail), `outcome` (PR URL or null), `needs_human`,
-`needs_human_failed`. Linear only ever gets fixed wording, never git or session output.
+`needs_human_failed`. The review stage adds `preview_labelled`, `tests_pushed`,
+`tests_push_refused`, `verdict` (PR, HEAD, context, state, summary), `relay_failed`,
+`verdict_invalid`, `review_skipped`, `review_stuck`, `review_refused`,
+`review_worktree_failed`, `steward_needed`, `ready_held`, `marked_ready` and `ready_failed`.
+The Steward adds `steward_attempt`, `steward_retry`, `steward_worktree_failed`,
+`steward_pushed`, `steward_done` (result and, for a refused push, the reasons and file names)
+and `label_failed`; its sessions log stage `steward|steward-report|steward-limit` with the PR
+number. Linear only ever gets fixed wording, never git or session output.
 
 ## Known limits
 
@@ -341,6 +497,16 @@ it as a bundle. Ivan's checkout gets only `refs/conveyor/<branch>` (deleted afte
 refuses an existing branch or path), and Linear sessions run in the clone, freshly reset. Keep
 both: a later session started in a worktree would load the settings, `.mcp.json` and agent
 definitions the earlier one could edit.
+
+**Review findings live in Linear.** Role sessions have no GitHub access, so findings go to the
+Linear handoff comment, not to inline PR comments; the status description carries a one-line
+summary. Agent files `reviewer.md` and `security.md` limit Bash with a hook, and hooks are off
+in conveyor sessions: there the `--allowedTools` list (git read commands only) and the sandbox
+are the limit. The verdict is a model's judgement of untrusted code; merge-policy, CODEOWNERS
+and human merges of critical PRs stay the hard gates.
+
+**Previews behind Vercel Authentication.** If the preview answers with a Vercel login page, QA's
+e2e run cannot use it and falls back to a local `make e2e`; QA says so in its handoff.
 
 **Linear as an outlet.** Linear tools run in the CLI process, outside the sandbox: anything a
 session can read (its worktree and home files not on the deny lists) could be posted to Linear.

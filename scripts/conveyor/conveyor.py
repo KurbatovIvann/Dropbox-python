@@ -21,7 +21,9 @@ from pathlib import Path
 from conveyor.claim import Claim, ClaimError, parse_claim
 from conveyor.config import CLAIM_TOOLS, PICK_TOOLS, REPORT_TOOLS, Config
 from conveyor.host import FetchError, Host, HostError, Session, SessionResult
+from conveyor.review import ReviewStage
 from conveyor.state import RunLog
+from conveyor.steward import Steward
 
 Out = Callable[[str], None]
 WORK_STAGES = ("claim", "implement", "report")
@@ -113,11 +115,31 @@ class Conveyor:
     out: Out
 
     def run(self, dry_run: bool) -> int:
-        """One pass. Exit code: 0 done or nothing to do, 1 a step failed."""
-        if not self._may_start(dry_run):
+        """One pass. Exit code: 0 done or nothing to do, 1 a step failed.
+
+        Order: gates (kill switch, halt, .git, trust), a resumed push or claim, the review
+        stage (at most one PR's roles), the Steward (at most one red PR), then the pick under its
+        own budgets."""
+        if not self._gates(dry_run):
             return 0
-        if not dry_run and (resumed := self._resume()) is not None:
-            return resumed
+        if not dry_run and (self.log.pending_push() or self.log.pending_claim()):
+            # Resumed work obeys the work caps and the back-off, like a new claim.
+            return self._resume() if self._budget_left(dry_run) else 0
+        review = ReviewStage(self.cfg, self.host, self.log, self.out, self._session)
+        if (reviewed := review.run(dry_run)) is not None:
+            return reviewed
+        # Red agent PRs next (DRO-77): own budget, not held back by the idle-pick back-off.
+        # A Steward run that did its work (a pushed fix, a round-limit handoff) ends the pass;
+        # one that failed hands the PR to a human and the pass goes on: a red PR never blocks
+        # new work (DRO-75 C4).
+        fixed = Steward(self.cfg, self.host, self.log, self.out).run(dry_run)
+        if fixed == 0 or (fixed is not None and self.host.paused_variable()):
+            return fixed or 0
+        if not self._budget_left(dry_run):
+            return fixed or 0
+        return max(fixed or 0, self._pick_and_claim(dry_run))
+
+    def _pick_and_claim(self, dry_run: bool) -> int:
         try:
             claim = self._pick(dry_run)
         except ClaimError as exc:
@@ -131,15 +153,15 @@ class Conveyor:
             return 0
         return self._claim(claim)
 
-    def _resume(self) -> int | None:
-        """Finish work a kill switch interrupted: a push first, then a claim. None: nothing."""
+    def _resume(self) -> int:
+        """Finish work a kill switch interrupted: a push first, then a claim."""
         if waiting := self.log.pending_push():
             return self._resume_push(Claim(*waiting))
-        if pending := self.log.pending_claim():
-            claim = Claim(*pending)
-            self.out(f"resuming {claim.issue}: claimed earlier, never implemented")
-            return self._implement(claim)
-        return None
+        pending = self.log.pending_claim()
+        assert pending is not None  # noqa: S101 - run() checked
+        claim = Claim(*pending)
+        self.out(f"resuming {claim.issue}: claimed earlier, never implemented")
+        return self._implement(claim)
 
     def _resume_push(self, claim: Claim) -> int:
         """Push work whose push waited on the kill switch, if its claim still stands: the owner
@@ -165,8 +187,8 @@ class Conveyor:
             return 0
         return self._push(claim, self.cfg.worktree_dir / claim.branch, "resumed after pause")
 
-    def _may_start(self, dry_run: bool) -> bool:
-        """The kill switch, then the daily caps (UTC) and the back-off after an idle pick."""
+    def _gates(self, dry_run: bool) -> bool:
+        """The kill switch, a halt, a planted .git and the trust latch."""
         if self.host.paused_variable():
             reason = "the repository variable AGENTS_PAUSED is true, missing or unreadable"
             self.out(f"paused: {reason}; nothing done")
@@ -195,7 +217,7 @@ class Conveyor:
                 return False
             if not trusted:
                 return False
-        return self._budget_left(dry_run) and self._isolated(dry_run)
+        return self._isolated(dry_run)
 
     def _isolated(self, dry_run: bool) -> bool:
         """Sessions run as a dedicated user (DRO-87); never start one unless it is isolated."""
