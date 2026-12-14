@@ -188,7 +188,7 @@ def test_a_release_without_a_successful_deploy_run_fails_closed(deploy: dict[str
         gate(FakeGitHub(routes), POLICY, OWNERS, HEAD, "key")
 
 
-def test_a_later_deploy_of_another_commit_keeps_the_baseline() -> None:
+def test_a_released_commit_deployed_again_keeps_the_baseline() -> None:
     """A dispatch of an older commit or an untagged deploy must not deadlock the gate: the
     release's own successful run is what counts, whatever deployed after it."""
     routes = routes_since_tag()
@@ -203,6 +203,16 @@ def test_a_later_deploy_of_another_commit_keeps_the_baseline() -> None:
     )
     result = gate(FakeGitHub(routes), POLICY, OWNERS, HEAD, "key")
     assert result.previous == "v0.1.0"
+
+
+def test_a_hand_made_tag_does_not_move_the_baseline() -> None:
+    """A writer pushes v9.9.9 onto HEAD: the gate still checks every PR since v0.1.0."""
+    routes = routes_since_tag()
+    routes["tags"] = [tag("v9.9.9", HEAD), tag("v0.1.0", BASE)]
+    routes["releases"] = [rel("v0.1.0", BASE)]
+    result = gate(FakeGitHub(routes), POLICY, OWNERS, HEAD, "key")
+    assert result.previous == "v0.1.0"
+    assert [p.number for p in result.prs] == [36, 42]
 
 
 def test_rebase_merged_pr_commits_belong_to_the_pr() -> None:
