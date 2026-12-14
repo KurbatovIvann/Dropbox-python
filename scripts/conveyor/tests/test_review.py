@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from conveyor.config import QA_TOOLS, REVIEW_READ_TOOLS, Config
+from conveyor.config import PICK_TOOLS, QA_TOOLS, REVIEW_READ_TOOLS, Config
 from conveyor.conveyor import Conveyor
 from conveyor.host import HostError
 from conveyor.review import ReviewStage, VerdictError, is_test_path, parse_verdict
@@ -295,7 +295,11 @@ def test_read_only_roles_never_push(cfg: Config, tmp_path: Path) -> None:
     ("path", "ok_"),
     [
         ("backend/tests/test_download.py", True),
-        ("backend/tests/integration/conftest.py", True),
+        ("backend/tests/integration/conftest.py", False),
+        ("backend/tests/pytest.ini", False),
+        ("scripts/conveyor/tests/pyproject.toml", False),
+        ("web/e2e/playwright.config.ts", False),
+        ("backend/tests/fixtures/files.json", True),
         ("web/e2e/files.spec.ts", True),
         ("web/src/features/files/FileList.test.tsx", True),
         ("scripts/conveyor/tests/test_review.py", True),
@@ -330,18 +334,85 @@ def test_parse_verdict() -> None:
 # ---------------------------------------------------------------- rails
 
 
+LABELLED = frozenset({"preview"})
+
+
 def test_kill_switch_before_each_role(cfg: Config, tmp_path: Path) -> None:
-    # Gates read the variable once, then once before each role and before each relay.
-    host = FakeHost(tmp_path, pulls=[pull()], paused=[False, False, False, True])
+    # Reads: gate, before QA, before QA's push, before relaying qa, before the Reviewer.
+    host = FakeHost(tmp_path, pulls=[pull(labels=LABELLED)], paused=[False] * 4 + [True])
     assert run(cfg, host)[-1] == "exit 0"
     assert roles(host) == ["role qa"]
     assert [d[1] for d in host.dispatched] == ["qa"]
 
 
 def test_kill_switch_before_relaying(cfg: Config, tmp_path: Path) -> None:
-    host = FakeHost(tmp_path, pulls=[pull()], paused=[False, False, True])
+    host = FakeHost(tmp_path, pulls=[pull(labels=LABELLED)], paused=[False] * 3 + [True])
     run(cfg, host)
     assert roles(host) == ["role qa"] and host.dispatched == []
+
+
+def test_kill_switch_during_qa_stops_its_push(cfg: Config, tmp_path: Path) -> None:
+    host = FakeHost(
+        tmp_path, pulls=[pull(labels=LABELLED)], paused=[False, False, True], pushed_sha=NEW_SHA
+    )
+    assert run(cfg, host)[-1] == "exit 0"
+    assert roles(host) == ["role qa"]
+    assert not any(c.startswith("ff ") for c in host.calls) and host.dispatched == []
+    # Not a failed try: QA runs again on the next unpaused pass.
+    again = FakeHost(tmp_path, pulls=[pull(labels=LABELLED)])
+    run(cfg, again)
+    assert roles(again) == ALL
+
+
+def test_kill_switch_before_the_preview_label(cfg: Config, tmp_path: Path) -> None:
+    host = FakeHost(tmp_path, pulls=[pull()], paused=[False, False, True])
+    run(cfg, host)
+    assert roles(host) == [] and not any(c.startswith("label") for c in host.calls)
+
+
+def test_kill_switch_before_relaying_again(cfg: Config, tmp_path: Path) -> None:
+    run(cfg, FakeHost(tmp_path, pulls=[pull()]))
+    stale = Config(**{**cfg.__dict__, "relay_wait_s": 0})
+    later = FakeHost(tmp_path, pulls=[pull()], pick=ok("NONE"), paused=[False, True])
+    run(stale, later)
+    assert later.dispatched == []
+
+
+def test_kill_switch_before_marking_ready(cfg: Config, tmp_path: Path) -> None:
+    done = pull(qa="success", ai_review="success", security_review="success")
+    host = FakeHost(tmp_path, pulls=[done], pick=ok("NONE"), paused=[False, True])
+    run(cfg, host)
+    assert "ready #7" not in host.calls and "ready_check" not in host.calls
+    # The variable turns on while the Linear check runs: still not marked.
+    host = FakeHost(tmp_path, pulls=[done], pick=ok("NONE"), paused=[False, False, True])
+    run(cfg, host)
+    assert "ready_check" in host.calls and "ready #7" not in host.calls
+
+
+@pytest.mark.parametrize("answer", ["HOLD", "PAUSED", "something else"])
+def test_linear_must_allow_marking_ready(cfg: Config, tmp_path: Path, answer: str) -> None:
+    done = pull(qa="success", ai_review="success", security_review="success")
+    host = FakeHost(tmp_path, pulls=[done], pick=ok("NONE"), ready_check=ok(answer))
+    run(cfg, host)
+    assert "ready_check" in host.calls and "ready #7" not in host.calls
+    check = next(s for s in host.sessions if "about to mark it ready" in s.prompt)
+    assert check.tools == PICK_TOOLS  # read-only
+    # A hold backs off: no new check session on the next pass.
+    again = FakeHost(tmp_path, pulls=[done], pick=ok("NONE"))
+    run(cfg, again)
+    assert "ready_check" not in again.calls
+
+
+def test_skipped_sessions_never_make_a_role_stuck(cfg: Config, tmp_path: Path) -> None:
+    """A long pause answers SKIPPED again and again; that is no failed try (review of #48)."""
+    skipped = {"reviewer": ok("SKIPPED")}
+    backoff = Config(**{**cfg.__dict__, "idle_backoff_s": 0})
+    for _ in range(4):
+        run(backoff, FakeHost(tmp_path, pulls=[pull(qa="success")], roles=skipped))
+    host = FakeHost(tmp_path, pulls=[pull(qa="success")])
+    run(backoff, host)
+    assert roles(host) == ["role reviewer", "role security"]
+    assert not events(cfg, "review_stuck")
 
 
 def test_paused_pass_reviews_nothing(cfg: Config, tmp_path: Path) -> None:

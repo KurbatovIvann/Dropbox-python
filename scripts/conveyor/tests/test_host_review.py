@@ -123,6 +123,29 @@ def test_qa_push_refuses_symlinks(repo: Path, tmp_path: Path, pr_head: str) -> N
         host.push_fast_forward(f"conveyor/qa/{BRANCH}", BRANCH, pr_head, is_test_path)
 
 
+def test_qa_push_checks_every_commit(repo: Path, tmp_path: Path, pr_head: str) -> None:
+    """A non-test change undone by a later commit is still refused (review of #48)."""
+    host = host_for(repo, tmp_path)
+    worktree = host.pr_worktree(BRANCH, pr_head, "qa")
+    qa_commit(worktree, "backend/dbx/evil.py")
+    git("rm", "-q", "backend/dbx/evil.py", cwd=worktree)
+    git("commit", "-q", "-m", "undo", cwd=worktree)
+    with pytest.raises(HostError, match="may not change"):
+        host.push_fast_forward(f"conveyor/qa/{BRANCH}", BRANCH, pr_head, is_test_path)
+
+
+def test_qa_push_refuses_merge_commits(repo: Path, tmp_path: Path, pr_head: str) -> None:
+    host = host_for(repo, tmp_path)
+    worktree = host.pr_worktree(BRANCH, pr_head, "qa")
+    git("switch", "-q", "-c", "side", cwd=worktree)
+    qa_commit(worktree, "backend/tests/test_a.py")
+    git("switch", "-q", f"conveyor/qa/{BRANCH}", cwd=worktree)
+    qa_commit(worktree, "backend/tests/test_b.py")
+    git("merge", "-q", "--no-edit", "side", cwd=worktree)
+    with pytest.raises(HostError, match="merge commit"):
+        host.push_fast_forward(f"conveyor/qa/{BRANCH}", BRANCH, pr_head, is_test_path)
+
+
 def test_qa_push_refuses_rewritten_history(repo: Path, tmp_path: Path, pr_head: str) -> None:
     host = host_for(repo, tmp_path)
     worktree = host.pr_worktree(BRANCH, pr_head, "qa")
@@ -177,12 +200,40 @@ def test_agent_pulls_reads_heads_and_statuses(monkeypatch: pytest.MonkeyPatch) -
     status = {"context": "qa", "state": "success", "creator": {"login": "bot"}}
     seen = fake_gh(
         monkeypatch,
-        {"repos/o/r/pulls": [item, {**item, "number": 5, "head": None}],
+        {"repos/o/r/pulls/4/files": [{"filename": ".github/workflows/x.yml"}],
+         "repos/o/r/pulls": [item, {**item, "number": 5, "head": None}],
          f"repos/o/r/commits/{sha}/statuses": [status]},
     )  # fmt: skip
     pulls = LocalHost(Config(repo="o/r")).agent_pulls()
     assert [(p.number, p.statuses["qa"].state) for p in pulls] == [(4, "success")]
-    assert seen[0][:3] == ["gh", "api", "repos/o/r/pulls?state=open&base=main&per_page=100"]
+    assert pulls[0].files == (".github/workflows/x.yml",)
+    assert seen[0][2] == "repos/o/r/pulls?state=open&base=main&per_page=100&page=1"
+
+
+def test_statuses_are_read_past_the_first_page(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A day of re-posted verdicts can push the oldest past 100 statuses (review of #48)."""
+    sha = "d" * 40
+    item = {
+        "number": 4, "node_id": "PR_4", "state": "open", "draft": True, "labels": [],
+        "base": {"ref": "main"},
+        "head": {"ref": "dro-4-x", "sha": sha, "repo": {"full_name": "o/r"}},
+    }  # fmt: skip
+    noise = [{"context": "Vercel", "state": "pending", "creator": {"login": "v"}}] * 100
+    qa = {"context": "qa", "state": "success", "creator": {"login": "bot"}}
+
+    def run(args: list[str], **_: object) -> subprocess.CompletedProcess[str]:
+        path = args[2]
+        if "/statuses" in path:
+            answer: object = noise if path.endswith("page=1") else [qa]
+        elif "/files" in path:
+            answer = [{"filename": "a.py"}]
+        else:
+            answer = [item]
+        return subprocess.CompletedProcess(args, 0, json.dumps(answer), "")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    pulls = LocalHost(Config(repo="o/r")).agent_pulls()
+    assert pulls[0].statuses["qa"].state == "success"
 
 
 def test_dispatch_status_uses_the_relay(monkeypatch: pytest.MonkeyPatch) -> None:

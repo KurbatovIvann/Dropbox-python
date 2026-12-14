@@ -393,8 +393,10 @@ def test_c6_kill_switch_at_start_runs_no_review(cfg: Config, tmp_path: Path) -> 
 def test_c6_kill_switch_turned_on_mid_review_stops_the_next_role(
     cfg: Config, tmp_path: Path
 ) -> None:
-    # gate: off; before QA: off; before relaying QA: off; before Reviewer: ON.
-    host = FakeHost(tmp_path, paused=[False, False, False, True], pulls=[pull()])
+    # gate: off; before QA: off; before the preview label: off; before pushing QA's tests: off;
+    # before relaying QA: off; before Reviewer: ON. (Round 1 of #48 added the label and push
+    # re-reads.)
+    host = FakeHost(tmp_path, paused=[False, False, False, False, False, True], pulls=[pull()])
     run(cfg, host)
     assert roles(host) == ["role qa"]
     assert [d[1] for d in host.dispatched] == ["qa"]

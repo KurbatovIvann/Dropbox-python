@@ -142,25 +142,27 @@ fork), oldest first, read with Ivan's `gh` (`pulls?state=open`, then
 `commits/<HEAD>/statuses`). A verdict counts only if `dropbox-python-agent[bot]` posted it,
 that is, if it came through the agent-status relay.
 
-**Tier.** The higher of the PR's `risk:*` label and the tier in merge-policy's own status on HEAD
-(`Tier <x> (...)`, posted by `github-actions[bot]`), which already counts paths and the Linear
-risk label. Unknown (no merge-policy status yet, for example right after QA's push) counts as
-high, so Security runs when in doubt.
+**Tier.** The base is merge-policy's own status on HEAD (`Tier <x> (...)`, posted by
+`github-actions[bot]`), which already counts paths and the Linear risk label; `risk:<tier>` or
+bare tier labels only raise it. The base counts only if the PR changes nothing under `.github/`
+(a PR that edits workflows runs its own copy of them, which could post a lower tier) and its
+changed files could be listed. Otherwise the tier is unknown and counts as high, whatever the
+labels say, so Security runs when in doubt.
 
 **Per PR, each pass:**
 
 | HEAD has | The conveyor |
 | -- | -- |
 | a required verdict missing (`pending` and `error` count as missing) | runs the missing roles, in order QA → Reviewer → Security |
-| all required verdicts `success`, PR is a draft | marks it ready for review (GraphQL `markPullRequestReadyForReview`); auto-merge and merge-policy take over |
+| all required verdicts `success`, PR is a draft | a read-only Linear session confirms the issue is In Review without `needs-human` and the project has no `agents-paused` (else the PR backs off for `idle_backoff_s`; counts on the pick cap), then marks it ready for review (GraphQL `markPullRequestReadyForReview`); auto-merge and merge-policy take over |
 | nothing missing, some `failure` | logs `steward_needed` once per HEAD and leaves it to the Steward stage (DRO-77); the roles run again only on a new HEAD |
 | a verdict relayed by an earlier pass but not shown yet | waits; after `relay_wait_s` it relays the same verdict again, with no new session |
 
 Every missing role runs even after another failed, so the Steward gets all findings in one fix
 round. A Steward push or an update-branch makes a new HEAD without statuses, so the roles run
 again (merge-policy reads HEAD only). A role that ends without a valid verdict line is retried
-on the next pass; after `review_attempts` sessions on the same HEAD it is left for a human
-(`review_stuck`) while the other roles go on.
+on the next pass; after `review_attempts` such sessions on the same HEAD it is left for a human
+(`review_stuck`) while the other roles go on. A `SKIPPED` answer is not a failed try.
 
 **Each role session** is `claude -p --agent qa|reviewer|security` with the same locked
 settings as every conveyor session (sandbox, no hooks, no GitHub credential), in a fresh
@@ -178,15 +180,20 @@ so the bot posts the status, exactly as in Phase 1.
   Vercel's `success` status on HEAD and the preview link in Vercel's PR comment; QA's sandbox may
   then also reach that one preview host. Without a preview QA runs `make e2e` locally. QA
   commits its acceptance tests; the program pushes them only if they build on HEAD (no
-  rewritten history), add at most 20 commits, touch only test paths (`backend/tests/`,
-  `web/e2e/`, `scripts/*/tests/`, `web/src/**/*.test.ts(x)`) and add no symlink or submodule. It
+  rewritten history, no merge commit), add at most 20 commits, and every commit on its own
+  touches only test paths (`backend/tests/`, `web/e2e/`, `scripts/*/tests/`,
+  `web/src/**/*.test.ts(x)`; never `conftest.py`, `*.ini`, `*.toml`, `*.cfg`, `*.pth` or
+  `*.config.*`) and adds no symlink or submodule. It
   pushes by sha without force, so a branch that moved meanwhile rejects it. The later roles and
   every verdict then go on the new HEAD.
 - **Reviewer** and **Security** are read-only: `Read`, `Grep`, `Glob`, `git diff|log|show|status`
   and Linear reads plus `save_comment`. They never run `make` or the PR's code.
 
 The review stage has its own daily cap (`daily_review_cap`); a PR is reviewed only if all its
-missing roles fit. The kill switch is read again before each role and before each relay.
+missing roles fit. `AGENTS_PAUSED` is read again before each role and before every GitHub
+write: the `preview` label, QA's push, each relay and marking ready. Sessions' git runs with
+`gc.auto=0` and `maintenance.auto=false`, so no detached maintenance outlives a session and
+rewrites `.git` while the host scans it.
 
 ## Setup on WSL
 
@@ -245,7 +252,7 @@ seconds), `pick_answer` (`none|claim|invalid|skipped|paused`), `claimed`, `workt
 `needs_human_failed`. The review stage adds `preview_labelled`, `tests_pushed`,
 `tests_push_refused`, `verdict` (PR, HEAD, context, state, summary), `relay_failed`,
 `verdict_invalid`, `review_skipped`, `review_stuck`, `review_refused`,
-`review_worktree_failed`, `steward_needed`, `marked_ready` and `ready_failed`.
+`review_worktree_failed`, `steward_needed`, `ready_held`, `marked_ready` and `ready_failed`.
 Linear only ever gets fixed wording, never git or session output.
 
 ## Known limits

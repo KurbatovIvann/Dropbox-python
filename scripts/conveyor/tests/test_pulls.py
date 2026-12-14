@@ -76,9 +76,11 @@ def test_latest_status_per_context_wins() -> None:
 
 
 def pr_with(
-    statuses: dict[str, Verdict] | None = None, labels: frozenset[str] = frozenset()
+    statuses: dict[str, Verdict] | None = None,
+    labels: frozenset[str] = frozenset(),
+    files: tuple[str, ...] | None = ("backend/dbx/api/files.py",),
 ) -> AgentPull:
-    return AgentPull(1, "n", "dro-1-x", "DRO-1", SHA, True, labels, statuses or {})
+    return AgentPull(1, "n", "dro-1-x", "DRO-1", SHA, True, labels, statuses or {}, files)
 
 
 def policy(tier: str, creator: str = "github-actions[bot]") -> Verdict:
@@ -89,10 +91,32 @@ def test_tier_from_merge_policy_and_labels() -> None:
     assert tier_of(pr_with({"merge-policy": policy("medium")})) == "medium"
     raised = pr_with({"merge-policy": policy("low")}, frozenset({"risk:critical"}))
     assert tier_of(raised) == "critical"
+    assert tier_of(pr_with({"merge-policy": policy("low")}, frozenset({"high"}))) == "high"
     assert tier_of(pr_with({"merge-policy": policy("high")}, frozenset({"risk:low"}))) == "high"
-    assert tier_of(pr_with(labels=frozenset({"preview"}))) is None
     # A merge-policy status from anyone else does not count.
     assert tier_of(pr_with({"merge-policy": policy("low", "someone")})) is None
+
+
+@pytest.mark.parametrize(
+    ("statuses", "labels", "files"),
+    [
+        # No merge-policy status: a low label must not stand in for it (review of #48).
+        ({}, frozenset({"risk:low"}), ("a.py",)),
+        ({}, frozenset({"medium"}), ("a.py",)),
+        # The PR changes workflows: its own copy could post a low merge-policy status.
+        ({"merge-policy": policy("low")}, frozenset(), (".github/workflows/ci.yml", "a.py")),
+        # Changed files unknown.
+        ({"merge-policy": policy("low")}, frozenset(), None),
+        # Unparseable description.
+        ({"merge-policy": Verdict("pending", "github-actions[bot]", "Cannot evaluate")}, (), ()),
+    ],
+)
+def test_untrusted_tier_is_unknown(
+    statuses: dict[str, Verdict], labels: frozenset[str], files: tuple[str, ...] | None
+) -> None:
+    pr = pr_with(statuses, frozenset(labels), files)
+    assert tier_of(pr) is None
+    assert required_contexts(pr) == ("qa", "ai-review", "security-review")
 
 
 def test_unknown_tier_counts_as_high() -> None:

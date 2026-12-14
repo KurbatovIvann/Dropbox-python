@@ -54,6 +54,7 @@ VERCEL_BOT = "vercel[bot]"
 # File modes a review session may not push: symlinks and submodules (git diff --raw).
 FORBIDDEN_MODES = frozenset({"120000", "160000"})
 MAX_PUSHED_COMMITS = 20
+PAGE = 100
 MAX_DESCRIPTION = 140  # GitHub's limit for a commit status description
 # packed-refs is rewritten through a lock file at the .git top level, so ref deletes fail in
 # sessions; commits, resets and new branches work.
@@ -271,13 +272,19 @@ def session_env(
         SSH_ASKPASS="/bin/false",
         # An empty helper value resets any helper the repository's own config names, and every
         # push URL to GitHub is rewritten to nowhere; fetch still works (public repository).
-        GIT_CONFIG_COUNT="3",
+        GIT_CONFIG_COUNT="5",
         GIT_CONFIG_KEY_0="credential.helper",
         GIT_CONFIG_VALUE_0="",
         GIT_CONFIG_KEY_1="url.file:///dev/null.pushInsteadOf",
         GIT_CONFIG_VALUE_1="git@github.com:",
         GIT_CONFIG_KEY_2="url.file:///dev/null/.pushInsteadOf",
         GIT_CONFIG_VALUE_2="https://github.com/",
+        # No detached auto gc/maintenance after a session's commit: it would outlive the
+        # session (it daemonizes) and rewrite the shared .git while the host scans it.
+        GIT_CONFIG_KEY_3="gc.auto",
+        GIT_CONFIG_VALUE_3="0",
+        GIT_CONFIG_KEY_4="maintenance.auto",
+        GIT_CONFIG_VALUE_4="false",
     )
     return env
 
@@ -564,19 +571,37 @@ class LocalHost:
         except ValueError as exc:
             raise HostError("GitHub answered something that is not JSON") from exc
 
+    def _gh_pages(self, path: str, max_pages: int) -> list[object] | None:
+        """All items of a paged list endpoint (`per_page=100`), or None if it has more than
+        `max_pages` pages. Pages explicitly: `--paginate` can stop after the first page."""
+        items: list[object] = []
+        for page in range(1, max_pages + 1):
+            batch = self._gh_json(f"{path}{'&' if '?' in path else '?'}per_page=100&page={page}")
+            if not isinstance(batch, list):
+                raise HostError("GitHub answered something that is not a list")
+            items += batch
+            if len(batch) < PAGE:
+                return items
+        return None
+
     def agent_pulls(self) -> list[AgentPull]:
         """Open agent PRs (`dro-*` branches of this repository into main) with the latest
-        commit status per context on each HEAD. Read with the owner's `gh`."""
+        commit status per context on each HEAD and the changed paths. Read with the owner's
+        `gh`. Statuses are paged in full: re-posted verdicts pile up on one HEAD."""
         repo = self.cfg.repo
-        items = self._gh_json(f"repos/{repo}/pulls?state=open&base=main&per_page=100")
-        if not isinstance(items, list):
-            raise HostError("GitHub's pull request list is not a list")
+        items = self._gh_pages(f"repos/{repo}/pulls?state=open&base=main", 5) or []
         pulls = []
-        for pr in parse_pulls(items, repo):
-            statuses = self._gh_json(f"repos/{repo}/commits/{pr.sha}/statuses?per_page=100")
-            if not isinstance(statuses, list):
-                raise HostError("GitHub's status list is not a list")
-            pulls.append(replace(pr, statuses=latest_statuses(statuses)))
+        for pr in parse_pulls(items, repo):  # type: ignore[arg-type]
+            statuses = self._gh_pages(f"repos/{repo}/commits/{pr.sha}/statuses", 20)
+            if statuses is None:
+                raise HostError("too many statuses on a pull request head")
+            # GitHub lists at most 3000 files; more (or none listed) leaves them unknown.
+            files = self._gh_pages(f"repos/{repo}/pulls/{pr.number}/files", 29)
+            paths = None if files is None else tuple(
+                str(f.get("filename", "")) for f in files if isinstance(f, dict)
+            )  # fmt: skip
+            found = latest_statuses(statuses)  # type: ignore[arg-type]
+            pulls.append(replace(pr, statuses=found, files=paths))
         return pulls
 
     def _review_root(self) -> Path:
@@ -642,10 +667,26 @@ class LocalHost:
             self._run(*git, "merge-base", "--is-ancestor", base_sha, tip)
         except HostError as exc:
             raise HostError("the session's commits do not build on the PR's head") from exc
-        count = int(self._run(*git, "rev-list", "--count", f"{base_sha}..{tip}").strip() or 0)
-        if count > MAX_PUSHED_COMMITS:
+        commits = self._run(*git, "rev-list", "--parents", f"{base_sha}..{tip}").split("\n")
+        parents = [c.split() for c in commits if c.strip()]
+        if len(parents) > MAX_PUSHED_COMMITS:
             raise HostError(f"the session added more than {MAX_PUSHED_COMMITS} commits")
-        raw = self._run(*git, "diff", "--raw", "--no-renames", "-z", base_sha, tip)
+        if any(len(c) != len(("sha", "parent")) for c in parents):  # no merge commits
+            raise HostError("the session added a merge commit")
+        # Every commit on its own, so a change undone by a later commit is refused too.
+        for sha, parent in parents:
+            raw = self._run(*git, "diff-tree", "-r", "--raw", "--no-renames", "-z", parent, sha)
+            self._check_paths(raw, allowed)
+        self._run(
+            *git, "push", "--no-verify", "--quiet", self.push_url, f"{tip}:refs/heads/{branch}",
+            timeout=300,
+        )  # fmt: skip
+        return tip
+
+    @staticmethod
+    def _check_paths(raw: str, allowed: Callable[[str], bool]) -> None:
+        """`git diff-tree -r --raw -z` output: refuse symlinks, submodules and paths that
+        `allowed` rejects."""
         fields = raw.split("\0")
         for meta, path in zip(fields[0::2], fields[1::2], strict=False):
             if not meta:
@@ -655,11 +696,6 @@ class LocalHost:
                 raise HostError(f"the session added a symlink or submodule: {path[:120]}")
             if not allowed(path):
                 raise HostError(f"the session changed a path it may not change: {path[:120]}")
-        self._run(
-            *git, "push", "--no-verify", "--quiet", self.push_url, f"{tip}:refs/heads/{branch}",
-            timeout=300,
-        )  # fmt: skip
-        return tip
 
     def dispatch_status(self, sha: str, context: str, state: str, description: str) -> None:
         """Ask the agent-status relay to post a verdict as the bot (merge-policy reads it)."""
@@ -681,8 +717,8 @@ class LocalHost:
         )  # fmt: skip
 
     def _preview_ready(self, sha: str) -> bool:
-        statuses = self._gh_json(f"repos/{self.cfg.repo}/commits/{sha}/statuses?per_page=100")
-        vercel = latest_statuses(statuses if isinstance(statuses, list) else []).get("Vercel")
+        statuses = self._gh_pages(f"repos/{self.cfg.repo}/commits/{sha}/statuses", 20) or []
+        vercel = latest_statuses(statuses).get("Vercel")  # type: ignore[arg-type]
         return bool(vercel and vercel.creator == VERCEL_BOT and vercel.state == "success")
 
     def _preview_link(self, number: int) -> str | None:

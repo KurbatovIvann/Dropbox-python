@@ -25,7 +25,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 
-from conveyor.config import QA_TOOLS, REVIEW_READ_TOOLS, Config
+from conveyor.config import PICK_TOOLS, QA_TOOLS, REVIEW_READ_TOOLS, Config
 from conveyor.host import Host, HostError, Session, SessionResult
 from conveyor.pulls import AgentPull, review_state, tier_of
 from conveyor.state import RunLog
@@ -92,15 +92,37 @@ Your final line must be exactly SKIPPED, or exactly one JSON object and nothing 
 {{"verdict": "success", "summary": "..."}} or {{"verdict": "failure", "summary": "..."}}
 where summary is plain text of at most {limit} characters."""
 
+READY_CHECK_PROMPT = """You run headless for the conveyor (DRO-75). Read Linear only and change
+nothing. Pull request #{number} for issue {issue} passed QA, review and security, and the conveyor
+is about to mark it ready for review. Answer PAUSED if the Linear project Dropbox-python has the
+label agents-paused. Otherwise answer HOLD if {issue} has the label needs-human or is not In
+Review. Otherwise answer READY. Your final line must be READY, HOLD or PAUSED."""
+
+
+def _last_line(text: str) -> str:
+    lines = [line.strip().strip("`").strip() for line in text.splitlines()]
+    return next((line for line in reversed(lines) if line), "")
+
+
 TEST_PATH = re.compile(
     r"(?:backend/tests/|web/e2e/|scripts/[a-z_]+/tests/)[^\0]+"
     r"|web/src/[^\0]+\.test\.tsx?"
 )
 
 
+# Test-tree files that configure the runner or run code at collection rather than being tests
+# (review of #48): QA may not add or change them.
+TEST_CONFIG = re.compile(r"conftest\.py|.*\.(?:ini|toml|cfg|pth)|.*\.config\.[cm]?[jt]s")
+
+
 def is_test_path(path: str) -> bool:
     """Paths QA may change (its agent file: only test files and test fixtures)."""
-    return ".." not in path.split("/") and bool(TEST_PATH.fullmatch(path))
+    name = path.rsplit("/", 1)[-1]
+    return (
+        ".." not in path.split("/")
+        and bool(TEST_PATH.fullmatch(path))
+        and not TEST_CONFIG.fullmatch(name)
+    )
 
 
 class VerdictError(ValueError):
@@ -195,9 +217,9 @@ class ReviewStage:
         return bool(skips) and not self._older(skips[-1], self.cfg.idle_backoff_s)
 
     def _exhausted(self, pr: AgentPull, context: str) -> bool:
-        """Sessions of this role on this HEAD that ended without a relayed verdict."""
-        stage = next(r.stage for r in ROLES if r.context == context)
-        tries = self.log.find("session_start", stage=stage, sha=pr.sha)
+        """Sessions of this role on this HEAD that ended without a valid verdict line. A
+        SKIPPED answer (paused or not In Review) is not a failed try (review of #48)."""
+        tries = self.log.find("verdict_invalid", pr=pr.number, sha=pr.sha, context=context)
         if len(tries) >= self.cfg.review_attempts:
             if not self.log.find("review_stuck", pr=pr.number, sha=pr.sha, context=context):
                 self.log.write("review_stuck", pr=pr.number, sha=pr.sha, context=context)
@@ -215,9 +237,48 @@ class ReviewStage:
             return False
         return True
 
+    def _paused(self, pr: AgentPull, before: str) -> bool:
+        """The kill switch, re-read before every GitHub write (push, label, relay, ready)."""
+        if not self.host.paused_variable():
+            return False
+        self.out(f"paused before {before} on PR #{pr.number}; not done")
+        self.log.write("paused", pr=pr.number, reason=f"AGENTS_PAUSED before {before}")
+        return True
+
+    def _linear_allows_ready(self, pr: AgentPull) -> bool:
+        """A read-only session confirms in Linear that nothing stops the PR: no agents-paused
+        label, the issue In Review and without needs-human. Counts on the pick cap; a HOLD
+        backs off like an idle pick."""
+        held = self.log.find("ready_held", pr=pr.number, sha=pr.sha)
+        if held and not self._older(held[-1], self.cfg.idle_backoff_s):
+            return False
+        picks = self.log.sessions_today(("pick", "check"))
+        if picks >= self.cfg.daily_pick_cap:
+            self.out(f"daily pick cap reached ({picks}); PR #{pr.number} not marked ready")
+            return False
+        session = Session(
+            agent="implementer",
+            prompt=READY_CHECK_PROMPT.format(issue=pr.issue, number=pr.number),
+            cwd=self.cfg.repo_dir,
+            tools=PICK_TOOLS,
+            max_turns=self.cfg.pick_max_turns,
+            timeout_s=self.cfg.pick_timeout_s,
+        )
+        result = self.session("check", session, issue=pr.issue, pr=pr.number, sha=pr.sha)
+        answer = _last_line(result.text)
+        if answer == "READY":
+            return True
+        self.log.write("ready_held", pr=pr.number, sha=pr.sha, answer=answer[:20])
+        self.out(f"PR #{pr.number} ({pr.issue}): Linear says {answer[:20] or 'nothing'}; not ready")
+        return False
+
     def _ready(self, pr: AgentPull, dry_run: bool) -> None:
         if dry_run:
             self.out(f"would mark PR #{pr.number} ({pr.issue}) ready for review")
+            return
+        if self._paused(pr, "marking ready") or not self._linear_allows_ready(pr):
+            return
+        if self._paused(pr, "marking ready"):  # the check session can take minutes
             return
         try:
             self.host.mark_ready(pr)
@@ -236,9 +297,12 @@ class ReviewStage:
             if dry_run:
                 self.out(f"would relay {record['context']} again on PR #{pr.number}")
                 continue
+            if self._paused(pr, f"relaying {record['context']} again"):
+                return
             self._dispatch(pr, str(record["context"]), str(record["state"]), str(record["summary"]))
 
     def _dispatch(self, pr: AgentPull, context: str, state: str, summary: str) -> bool:
+        """Relay a verdict. Callers read the kill switch right before."""
         try:
             self.host.dispatch_status(pr.sha, context, state, summary)
         except (HostError, OSError) as exc:
@@ -256,9 +320,7 @@ class ReviewStage:
         review and which their verdicts go on. Every role runs even after a failure, so the
         Steward gets all findings in one fix round."""
         for role in roles:
-            if self.host.paused_variable():
-                self.out(f"paused before the {role.title} of PR #{pr.number}; nothing more")
-                self.log.write("paused", pr=pr.number, reason=f"AGENTS_PAUSED before {role.stage}")
+            if self._paused(pr, f"the {role.title}"):
                 return 0
             outcome = self._run_role(pr, role)
             if isinstance(outcome, int):
@@ -279,6 +341,9 @@ class ReviewStage:
 
     def _run_role(self, pr: AgentPull, role: Role) -> AgentPull | int:
         """One role session. The PR (maybe with a new HEAD) to go on with, or an exit code."""
+        needs_label = role.writes_tests and pr.draft and PREVIEW_LABEL not in pr.labels
+        if needs_label and self._paused(pr, "labelling"):
+            return 0
         url = self._preview(pr) if role.writes_tests else None
         task = role.task
         if role.writes_tests:
@@ -337,23 +402,31 @@ class ReviewStage:
             return 0
         state, summary = verdict
         if role.writes_tests:
-            try:
-                new = self.host.push_fast_forward(
-                    f"conveyor/{role.stage}/{pr.branch}", pr.branch, pr.sha, is_test_path
-                )
-            except (HostError, OSError) as exc:
-                self.out(f"PR #{pr.number}: QA's commits not pushed: {exc}")
-                self.log.write("tests_push_refused", pr=pr.number, sha=pr.sha, error=str(exc))
-                return 1
-            if new:
-                self.log.write("tests_pushed", pr=pr.number, sha=new, base=pr.sha)
-                pr = _with_head(pr, new)
-        if self.host.paused_variable():
-            self.out(f"paused before relaying {role.context} on PR #{pr.number}")
-            self.log.write("paused", pr=pr.number, reason=f"AGENTS_PAUSED before {role.context}")
+            pushed = self._push_tests(pr, role)
+            if isinstance(pushed, int):
+                return pushed
+            pr = pushed
+        if self._paused(pr, f"relaying {role.context}"):
             return 0
         self._dispatch(pr, role.context, state, summary)
         return pr
+
+    def _push_tests(self, pr: AgentPull, role: Role) -> AgentPull | int:
+        """Push QA's commits; the PR at its new HEAD (or unchanged), or an exit code."""
+        if self._paused(pr, "pushing QA's tests"):  # QA runs again on the next pass
+            return 0
+        try:
+            new = self.host.push_fast_forward(
+                f"conveyor/{role.stage}/{pr.branch}", pr.branch, pr.sha, is_test_path
+            )
+        except (HostError, OSError) as exc:
+            self.out(f"PR #{pr.number}: QA's commits not pushed: {exc}")
+            self.log.write("tests_push_refused", pr=pr.number, sha=pr.sha, error=str(exc))
+            return 1
+        if not new:
+            return pr
+        self.log.write("tests_pushed", pr=pr.number, sha=new, base=pr.sha)
+        return _with_head(pr, new)
 
 
 def _host(url: str) -> str:

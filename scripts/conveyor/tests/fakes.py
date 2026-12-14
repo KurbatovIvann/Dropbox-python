@@ -42,7 +42,10 @@ def pull(  # noqa: PLR0913 - a test builder
         statuses["merge-policy"] = Verdict(
             "pending", "github-actions[bot]", f"Tier {tier} (path x): waiting"
         )
-    return AgentPull(number, "PR_node", "dro-80-download", "DRO-80", sha, draft, labels, statuses)
+    files = ("backend/dbx/api/files.py",)
+    return AgentPull(
+        number, "PR_node", "dro-80-download", "DRO-80", sha, draft, labels, statuses, files
+    )
 
 
 @dataclass
@@ -70,6 +73,7 @@ class FakeHost:
     preview: str | None = "https://dropbox-python-git-dro-80-x.vercel.app"
     dispatched: list[tuple[str, str, str, str]] = field(default_factory=list)
     allowed_paths: list[Callable[[str], bool]] = field(default_factory=list)
+    ready_check: SessionResult = field(default_factory=lambda: ok("READY"))
 
     def paused_variable(self) -> bool:
         # One answer per check; the last one repeats.
@@ -93,8 +97,11 @@ class FakeHost:
         if self.push_error:
             raise self.push_error
 
-    def run_session(self, session: Session) -> SessionResult:
+    def run_session(self, session: Session) -> SessionResult:  # noqa: PLR0911 - one per stage
         self.sessions.append(session)
+        if "about to mark it ready" in session.prompt:
+            self.calls.append("ready_check")
+            return self.ready_check
         if "started by the conveyor (DRO-75)" in session.prompt:
             self.calls.append(f"role {session.agent}")
             return self.roles.get(session.agent, verdict())

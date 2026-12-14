@@ -21,6 +21,9 @@ TIERS = ("low", "medium", "high", "critical")
 # "Tier critical (path .github/CODEOWNERS): waiting for ai-review, qa, security-review".
 _POLICY_TIER = re.compile(r"Tier (low|medium|high|critical) \(")
 SHA = re.compile(r"[0-9a-f]{40}")
+# A PR that changes workflows runs its own copy of them on `pull_request`, and any of them can
+# post a `merge-policy` status as github-actions[bot] (review of #48): its tier is not trusted.
+WORKFLOW_PATHS = (".github/",)
 
 
 @dataclass(frozen=True)
@@ -40,6 +43,8 @@ class AgentPull:
     draft: bool
     labels: frozenset[str] = frozenset()
     statuses: Mapping[str, Verdict] = field(default_factory=dict)
+    # Changed paths as GitHub lists them; None while unknown (then the tier counts as high).
+    files: tuple[str, ...] | None = None
 
     def verdict(self, context: str, creators: Iterable[str]) -> str | None:
         """The latest state of `context` on HEAD if a trusted account posted it, else None."""
@@ -94,20 +99,35 @@ def parse_pulls(items: Iterable[Mapping[str, Any]], repo: str) -> list[AgentPull
     return sorted((p for p in found if p is not None), key=lambda p: p.number)
 
 
+def label_tier(labels: Iterable[str]) -> int | None:
+    """Highest tier named by a `risk:<tier>` or bare `<tier>` label (as merge-policy reads them)."""
+    found = [
+        TIERS.index(name)
+        for label in labels
+        if (name := label.lower().removeprefix("risk:").removeprefix("risk/").strip()) in TIERS
+    ]
+    return max(found) if found else None
+
+
 def tier_of(pr: AgentPull, policy_creators: Iterable[str] = ("github-actions[bot]",)) -> str | None:
-    """The higher of the PR's `risk:*` label and the tier in merge-policy's status on HEAD
-    (which also counts paths and the Linear risk label). None if neither is known: callers
-    treat that as `high`, so Security runs when in doubt (an agent may raise a tier only)."""
-    found: list[int] = []
-    for label in pr.labels:
-        name = label.lower().removeprefix("risk:").strip()
-        if label.lower().startswith("risk:") and name in TIERS:
-            found.append(TIERS.index(name))
+    """The tier the review stage trusts, or None (callers treat None as high).
+
+    The base is merge-policy's own status on HEAD (`Tier <x> (...)`), which counts paths and the
+    Linear risk label. It is trusted only if github-actions[bot] posted it AND the PR changes no
+    workflow (else the PR's own workflows could post a lower one) AND the changed files are
+    known. Labels only raise a known tier; they never replace an unknown one."""
     policy = pr.statuses.get(MERGE_POLICY)
-    trusted = policy is not None and policy.creator in set(policy_creators)
-    if trusted and policy and (m := _POLICY_TIER.match(policy.description)):
-        found.append(TIERS.index(m.group(1)))
-    return TIERS[max(found)] if found else None
+    if (
+        policy is None
+        or policy.creator not in set(policy_creators)
+        or pr.files is None
+        or any(f.startswith(WORKFLOW_PATHS) for f in pr.files)
+        or not (m := _POLICY_TIER.match(policy.description))
+    ):
+        return None
+    base = TIERS.index(m.group(1))
+    raised = label_tier(pr.labels)
+    return TIERS[max(base, raised if raised is not None else base)]
 
 
 def at_least(tier: str | None, floor: str) -> bool:
