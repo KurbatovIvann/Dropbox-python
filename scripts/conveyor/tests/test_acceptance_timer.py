@@ -119,6 +119,7 @@ esac
 exit 0""",
     "sudo": """echo "sudo $*" >> "$LOG"
 [ "$FAKE_LINEAR" = 1 ] && echo "linear: https://mcp.linear.app/mcp (HTTP) - ✓ Connected"
+[ -n "$FAKE_MCP_LINE" ] && echo "$FAKE_MCP_LINE"
 exit 0""",
     # Records which unit files exist at the moment the smoke test runs.
     "make": """echo "make $*" >> "$LOG"
@@ -411,3 +412,199 @@ def test_clean_waits_for_a_running_pass(
     assert host.calls == []
     assert cli.main(["--clean"]) == 0
     assert host.calls == ["clean dro-4-done"]
+
+
+# ---------------------------------------------------------------- round 2 (security review fixes)
+# Given an earlier install whose timers run, When a re-install fails any check, Then the old
+# timers stay stopped. Given a checkout that is not a clean, pulled main, When the timer fires,
+# Then the pass is refused before `make` runs. Given AGENTS_PAUSED is missing, When the smoke
+# test fails, Then the variable is not created.
+
+
+def _git(repo: Path, *args: str) -> None:
+    ident = ["-c", "user.name=t", "-c", "user.email=t@example.test"]
+    subprocess.run(["git", *ident, *args], check=True, capture_output=True, cwd=repo)  # noqa: S603, S607
+
+
+def _dirty(repo: Path) -> None:
+    (repo / "README").write_text("changed\n")
+
+
+def _staged(repo: Path) -> None:
+    (repo / "README").write_text("staged\n")
+    _git(repo, "add", "README")
+
+
+def _off_main(repo: Path) -> None:
+    _git(repo, "checkout", "-q", "-b", "pr-123")
+
+
+def _detached(repo: Path) -> None:
+    _git(repo, "checkout", "-q", "--detach")
+
+
+def _ahead(repo: Path) -> None:
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "local, unmerged")
+
+
+def _never_fetched(repo: Path) -> None:
+    _git(repo, "update-ref", "-d", "refs/remotes/origin/main")
+
+
+_BAD_CHECKOUTS = {
+    "dirty": _dirty,
+    "staged": _staged,
+    "off-main": _off_main,
+    "detached": _detached,
+    "ahead": _ahead,
+    "never-fetched": _never_fetched,
+}
+
+
+def _first(calls: str, pattern: str) -> int:
+    match = re.search(pattern, calls, re.M)
+    assert match, (pattern, calls)
+    return match.start()
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        "dirty",
+        "off-main",
+        "detached",
+        "ahead",
+        {"FAKE_GH_AUTH_RC": "1"},
+        {"FAKE_LINEAR": "0"},
+        {"FAKE_API_ERROR": "Server Error (HTTP 502)"},
+        {"FAKE_SMOKE_RC": "2"},
+    ],
+    ids=lambda f: f if isinstance(f, str) else next(iter(f)),
+)
+def test_a_failed_reinstall_leaves_the_old_timers_stopped(
+    tmp_path: Path, failure: str | dict[str, str]
+) -> None:
+    code, out, _ = _install(tmp_path, **_GOOD)
+    assert code == 0, out
+    (tmp_path / "calls.log").write_text("")
+    env = dict(_GOOD)
+    if isinstance(failure, str):
+        _BAD_CHECKOUTS[failure](tmp_path / "checkout")
+    else:
+        env.update(failure)
+    code, out, calls = _install(tmp_path, **env)
+    assert code != 0, out
+    assert "existing timers stopped until all checks pass" in out
+    assert "NOT enabled" in out
+    stop_timers = _first(
+        calls, r"^systemctl --user disable --now dbx-conveyor\.timer dbx-conveyor-clean\.timer$"
+    )
+    stop_services = _first(
+        calls, r"^systemctl --user stop dbx-conveyor\.service dbx-conveyor-clean\.service$"
+    )
+    # Both happen before any check that talks to gh, the session user or make.
+    first_check = re.search(r"^(gh |sudo |make )", calls, re.M)
+    if first_check:
+        assert stop_timers < first_check.start() and stop_services < first_check.start()
+    assert not _enabled_anything(calls), calls
+
+
+def _installed_service(tmp_path: Path, name: str) -> dict[str, list[str]]:
+    text = (tmp_path / "config" / "systemd" / "user" / name).read_text()
+    return _section(text, "Service")
+
+
+@pytest.mark.parametrize("unit", ["dbx-conveyor.service", "dbx-conveyor-clean.service"])
+def test_every_pass_is_gated_by_the_installed_preflight(tmp_path: Path, unit: str) -> None:
+    code, out, _ = _install(tmp_path, **_GOOD)
+    assert code == 0, out
+    service = _installed_service(tmp_path, unit)
+    repo = tmp_path / "checkout"
+    preflight = tmp_path / ".local" / "libexec" / "dbx-conveyor" / "preflight.sh"
+    # Exactly one ExecStartPre, without the `-` prefix: systemd then runs no ExecStart when
+    # it exits non-zero. It is the copy outside the checkout, so a branch cannot change it.
+    assert service["ExecStartPre"] == [f"{preflight} {repo}"]
+    assert not str(preflight).startswith(str(repo) + "/")
+    assert preflight.read_bytes() == (SYSTEMD / "preflight.sh").read_bytes()
+    assert len(service["ExecStart"]) == 1 and "make" in service["ExecStart"][0]
+
+
+@pytest.mark.parametrize("bad", sorted(_BAD_CHECKOUTS))
+def test_the_installed_preflight_refuses_each_unsafe_checkout(tmp_path: Path, bad: str) -> None:
+    code, out, _ = _install(tmp_path, **_GOOD)
+    assert code == 0, out
+    repo = tmp_path / "checkout"
+    pre = _installed_service(tmp_path, "dbx-conveyor.service")["ExecStartPre"][0].split()
+
+    def run() -> subprocess.CompletedProcess[str]:
+        return subprocess.run(pre, check=False, capture_output=True, text=True)  # noqa: S603
+
+    assert run().returncode == 0
+    _BAD_CHECKOUTS[bad](repo)
+    refused = run()
+    assert refused.returncode != 0, bad
+    assert "dbx-conveyor: not starting" in refused.stderr
+
+
+@pytest.mark.parametrize("bad", sorted(_BAD_CHECKOUTS))
+def test_install_refuses_each_unsafe_checkout_before_the_smoke_test(
+    tmp_path: Path, bad: str
+) -> None:
+    _BAD_CHECKOUTS[bad](main_checkout(tmp_path))
+    code, out, calls = _install(tmp_path, **_GOOD)
+    assert code != 0 and "NOT enabled" in out, out
+    assert "conveyor-smoke" not in calls
+    assert _units(tmp_path) == [] and not _enabled_anything(calls)
+
+
+@pytest.mark.parametrize(
+    "env",
+    [
+        {"FAKE_SMOKE_RC": "2"},
+        {"FAKE_LINEAR": "0"},
+        {"FAKE_GH_AUTH_RC": "1"},
+    ],
+    ids=lambda e: next(iter(e)),
+)
+def test_a_missing_kill_switch_is_not_created_when_install_fails(
+    tmp_path: Path, env: dict[str, str]
+) -> None:
+    code, out, calls = _install(tmp_path, **{"FAKE_LINEAR": "1", **env})  # gh api: 404
+    assert code != 0, out
+    assert "gh variable set" not in calls
+    assert "created the repository variable" not in out
+
+
+def test_a_kill_switch_read_error_stops_install_before_the_smoke_test(tmp_path: Path) -> None:
+    code, out, calls = _install(tmp_path, FAKE_LINEAR="1", FAKE_API_ERROR="Server Error (HTTP 502)")
+    assert code != 0 and "NOT enabled" in out, out
+    assert "conveyor-smoke" not in calls and "gh variable set" not in calls
+    assert _units(tmp_path) == []
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "linear: https://mcp.linear.app/mcp (HTTP) - ✗ Failed to connect",
+        "linear: https://mcp.linear.app/mcp (HTTP) - ⚠ Needs authentication (not connected)",
+        "not-linear: https://example.test/mcp (HTTP) - ✓ Connected",
+    ],
+)
+def test_only_a_connected_linear_mcp_passes(tmp_path: Path, line: str) -> None:
+    code, out, calls = _install(tmp_path, FAKE_LINEAR="0", FAKE_PAUSED="false", FAKE_MCP_LINE=line)
+    assert code != 0 and "Linear" in out, out
+    assert "conveyor-smoke" not in calls and _units(tmp_path) == []
+
+
+def test_uninstall_stops_a_running_pass_and_removes_the_preflight(tmp_path: Path) -> None:
+    code, out, _ = _install(tmp_path, **_GOOD)
+    assert code == 0, out
+    (tmp_path / "calls.log").write_text("")
+    code, out, calls = _install(tmp_path, "--uninstall")
+    assert code == 0, out
+    assert re.search(
+        r"^systemctl --user stop dbx-conveyor\.service dbx-conveyor-clean\.service$", calls, re.M
+    )
+    assert _units(tmp_path) == []
+    assert not (tmp_path / ".local" / "libexec" / "dbx-conveyor" / "preflight.sh").exists()
+    assert (tmp_path / "checkout").is_dir()  # the checkout itself is untouched
