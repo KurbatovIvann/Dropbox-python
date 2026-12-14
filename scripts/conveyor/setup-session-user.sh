@@ -119,9 +119,11 @@ else
 fi
 
 say "6/6 tools and clone for $AGENT"
+# Start in the agent home: the inherited cwd is the checkout under /home/kurba (mode 750),
+# where uv fails with EACCES while looking for uv.toml in parent directories.
 as_agent() { sudo -u "$AGENT" -H env -i HOME="$AGENT_HOME" USER="$AGENT" \
   PATH="$AGENT_HOME/.local/bin:$AGENT_HOME/.local/node/bin:/usr/local/bin:/usr/bin:/bin" \
-  LANG=C.UTF-8 bash -euo pipefail -c "$1"; }
+  LANG=C.UTF-8 bash -euo pipefail -c "cd ~ && $1"; }
 
 as_agent 'mkdir -p ~/.local/bin ~/conveyor/worktrees ~/conveyor/session/{uv-cache,pnpm-store,corepack,cache}'
 as_agent 'command -v uv >/dev/null || curl -LsSf https://astral.sh/uv/install.sh | env UV_NO_MODIFY_PATH=1 sh'
