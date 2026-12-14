@@ -4,7 +4,8 @@
     python -m deploy.release publish   # deploy.yml job `tag`, after a successful release
 
 `check` lists the pull requests merged into main since the last release tag `vX.Y.Z` (all merged
-PRs when there is no tag yet) and fails if any of them is tier critical without a Code Owner
+PRs when there is no tag yet; only tags whose GitHub Release this workflow published count, so a
+hand-made tag cannot skip PRs) and fails if any of them is tier critical without a Code Owner
 approval on its merged HEAD. Before DRO-3 agents open PRs under the code owner's own account and
 GitHub does not let an author approve their own PR, so a critical PR merged by a code owner also
 passes: the human merge is the gate (ADR-003, H2). The tier comes from `scripts/merge_policy`
@@ -53,6 +54,8 @@ RELEASE_TAG = re.compile(r"^v(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5}
 CONVENTIONAL = re.compile(r"^\s*(?P<type>[A-Za-z]+)(?:\([^)]*\))?(?P<bang>!)?:")
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 FIRST_VERSION = (0, 1, 0)
+# The identity behind `github.token` in deploy.yml's `tag release` job.
+RELEASE_AUTHOR = "github-actions[bot]"
 COMPARE_PAGE = 100
 MAX_COMPARE_PAGES = 30
 
@@ -90,10 +93,28 @@ def parse_tag(name: str) -> Version | None:
     return (int(m[1]), int(m[2]), int(m[3])) if m else None
 
 
-def latest_release(tags: Iterable[dict[str, Any]]) -> tuple[str, str] | None:
-    """(name, commit sha) of the highest `vX.Y.Z` tag; other tags are ignored."""
+def release_tags(releases: Iterable[dict[str, Any]]) -> frozenset[str]:
+    """Tags of the GitHub Releases this workflow published (`publish`, as RELEASE_AUTHOR).
+
+    Anyone with contents write can push a `vX.Y.Z` tag, including agents acting under the owner's
+    account, and the newest tag is the gate's lower bound: a hand-made tag would skip every PR
+    before it. So only a tag whose Release the workflow itself created counts as a release.
+    """
+    return frozenset(
+        str(r["tag_name"])
+        for r in releases
+        if (r.get("author") or {}).get("login") == RELEASE_AUTHOR and not r.get("draft")
+    )
+
+
+def latest_release(
+    tags: Iterable[dict[str, Any]], trusted: frozenset[str]
+) -> tuple[str, str] | None:
+    """(name, commit sha) of the highest `vX.Y.Z` tag in `trusted`; other tags are ignored."""
     best: tuple[Version, str, str] | None = None
     for tag in tags:
+        if tag["name"] not in trusted:
+            continue
         version = parse_tag(tag["name"])
         if version is not None and (best is None or version > best[0]):
             best = (version, tag["name"], tag["commit"]["sha"])
@@ -144,12 +165,23 @@ def compare_commits(gh: GitHub, base: str, head: str) -> list[str]:
     raise ReleaseError(f"more than {MAX_COMPARE_PAGES * COMPARE_PAGE} commits since the last tag")
 
 
-def pr_of_commit(gh: GitHub, sha: str) -> int:
-    """The PR into main whose merge commit is `sha`; a commit without one fails closed."""
+def pr_of_commit(gh: GitHub, sha: str, in_range: frozenset[str]) -> int:
+    """The PR into main that brought `sha`; a commit without one fails closed.
+
+    A squash or merge commit is the PR's `merge_commit_sha`. A rebase merge puts every commit of
+    the PR on main, but `merge_commit_sha` names only the last one, so a commit also counts when
+    its merged PR's `merge_commit_sha` is in the same release range (`in_range`).
+    """
     for pr in gh.get(f"commits/{sha}/pulls"):
-        if pr.get("merged_at") and pr["base"]["ref"] == "main" and pr["merge_commit_sha"] == sha:
+        if (
+            pr.get("merged_at")
+            and pr["base"]["ref"] == "main"
+            and pr["merge_commit_sha"] in in_range
+        ):
             return int(pr["number"])
-    raise ReleaseError(f"commit {sha[:12]} on main was not merged through a pull request")
+    raise ReleaseError(
+        f"commit {sha[:12]} on main was not merged through a pull request in this release"
+    )
 
 
 def merged_since(gh: GitHub, base: str | None, head: str) -> list[dict[str, Any]]:
@@ -158,7 +190,9 @@ def merged_since(gh: GitHub, base: str | None, head: str) -> list[dict[str, Any]
         closed = gh.get_all("pulls?state=closed&base=main&sort=created&direction=asc")
         numbers = [int(p["number"]) for p in closed if p.get("merged_at")]
     else:
-        numbers = [pr_of_commit(gh, sha) for sha in compare_commits(gh, base, head)]
+        shas = compare_commits(gh, base, head)
+        in_range = frozenset(shas)
+        numbers = [pr_of_commit(gh, sha, in_range) for sha in shas]
     return [gh.get(f"pulls/{n}") for n in sorted(set(numbers))]
 
 
@@ -198,7 +232,7 @@ class GateResult:
 def gate(
     gh: GitHub, policy: Policy, owners: frozenset[str], head: str, linear_key: str
 ) -> GateResult:
-    last = latest_release(gh.get_all("tags"))
+    last = latest_release(gh.get_all("tags"), release_tags(gh.get_all("releases")))
     raw = merged_since(gh, last[1] if last else None, head)
     prs, lines, violations = [], [], []
     for item in raw:
@@ -240,11 +274,12 @@ def publish(gh: GitHub, version: str, sha: str, prs: list[MergedPR]) -> str:
     for tag in tags:
         if tag["name"] == version and tag["commit"]["sha"] != sha:
             raise ReleaseError(f"{version} already exists on another commit")
-    last = latest_release(tags)
+    releases = gh.get_all("releases")
+    last = latest_release(tags, release_tags(releases))
     newest = parse_tag(last[0]) if last else None
     if last and newest is not None and last[0] != version and newest >= wanted:
         raise ReleaseError(f"{version} is not newer than the latest release {last[0]}")
-    if any(r.get("tag_name") == version for r in gh.get_all("releases")):
+    if version in release_tags(releases):
         return f"{version} is already released; nothing to do"
     gh.post(
         "releases",

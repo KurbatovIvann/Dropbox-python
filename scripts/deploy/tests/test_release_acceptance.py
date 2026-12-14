@@ -75,7 +75,11 @@ def repo(
     commits = [pr["merge_commit_sha"] for pr, _, _ in prs]
     routes: dict[str, Any] = {
         "tags": tags,
-        "releases": [],
+        # Only tags whose Release the workflow published count as releases (review of 3efbec7).
+        "releases": [
+            {"tag_name": t["name"], "author": {"login": "github-actions[bot]"}, "draft": False}
+            for t in tags
+        ],
         f"compare/{TAG_SHA}...{HEAD}?per_page=100&page=1": {
             "status": "ahead",
             "total_commits": len(commits),

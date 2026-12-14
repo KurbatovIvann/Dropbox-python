@@ -44,6 +44,11 @@ def tag(name: str, sha: str) -> dict[str, Any]:
     return {"name": name, "commit": {"sha": sha}}
 
 
+def rel(name: str, author: str = "github-actions[bot]") -> dict[str, Any]:
+    """A GitHub Release; the workflow's own are authored by github-actions[bot]."""
+    return {"tag_name": name, "author": {"login": author}, "draft": False}
+
+
 class FakeGitHub(GitHub):
     def __init__(self, routes: dict[str, Any]) -> None:
         super().__init__("KurbatovIvann/Dropbox-python", "t")
@@ -74,6 +79,7 @@ def routes_since_tag(pr42: dict[str, Any] | None = None) -> dict[str, Any]:
     compare = load("compare")
     routes: dict[str, Any] = {
         "tags": [tag("v0.1.0", BASE), tag("nightly", HEAD)],
+        "releases": [rel("v0.1.0")],
         f"compare/{BASE}...{HEAD}?per_page=100&page=1": compare,
         f"commits/{HEAD}/pulls": load("commit-42-pulls"),
         "pulls/42": pr42 or load("pull-42"),
@@ -120,8 +126,57 @@ def test_bump(titles: list[str], expected: tuple[int, int, int]) -> None:
 
 def test_latest_release_ignores_other_tags_and_compares_numerically() -> None:
     tags = [tag("v0.9.0", "a"), tag("v0.10.0", "b"), tag("nightly", "c"), tag("v1.0", "d")]
-    assert latest_release(tags) == ("v0.10.0", "b")
-    assert latest_release([tag("v01.0.0", "x")]) is None
+    trusted = frozenset({"v0.9.0", "v0.10.0", "nightly", "v1.0"})
+    assert latest_release(tags, trusted) == ("v0.10.0", "b")
+    assert latest_release([tag("v01.0.0", "x")], frozenset({"v01.0.0"})) is None
+
+
+def test_only_releases_published_by_the_workflow_count() -> None:
+    releases = [rel("v0.1.0"), rel("v9.9.9", "KurbatovIvann"), rel("v0.3.0") | {"draft": True}]
+    assert release.release_tags(releases) == frozenset({"v0.1.0"})
+
+
+def test_a_hand_made_tag_does_not_move_the_baseline() -> None:
+    """A writer pushes v9.9.9 onto HEAD: the gate still checks every PR since v0.1.0."""
+    routes = routes_since_tag()
+    routes["tags"] = [tag("v9.9.9", HEAD), tag("v0.1.0", BASE)]
+    routes["releases"] = [rel("v0.1.0")]
+    result = gate(FakeGitHub(routes), POLICY, OWNERS, HEAD, "key")
+    assert result.previous == "v0.1.0"
+    assert [p.number for p in result.prs] == [36, 42]
+
+
+def test_rebase_merged_pr_commits_belong_to_the_pr() -> None:
+    """A rebase merge puts each commit on main; merge_commit_sha names only the last one."""
+    first, last = "1" * 40, "2" * 40
+    pr = {"number": 50, "merged_at": "x", "merge_commit_sha": last, "base": {"ref": "main"}}
+    full = load("pull-36") | {"number": 50, "merge_commit_sha": last}
+    routes = {
+        "tags": [tag("v0.1.0", BASE)],
+        "releases": [rel("v0.1.0")],
+        f"compare/{BASE}...{last}?per_page=100&page=1": {
+            "status": "ahead",
+            "total_commits": 2,
+            "commits": [{"sha": first}, {"sha": last}],
+        },
+        f"commits/{first}/pulls": [pr],
+        f"commits/{last}/pulls": [pr],
+        "pulls/50": full,
+        "pulls/50/files": load("pull-36-files"),
+    }
+    result = gate(FakeGitHub(routes), POLICY, OWNERS, last, "key")
+    assert [p.number for p in result.prs] == [50]
+    assert result.violations == []
+
+
+def test_a_pr_merged_outside_the_range_does_not_cover_a_commit() -> None:
+    """A commit whose PR merged in an earlier release (cherry-pick, direct push) fails closed."""
+    routes = routes_since_tag()
+    routes[f"commits/{HEAD}/pulls"] = [
+        {"number": 7, "merged_at": "x", "merge_commit_sha": "f" * 40, "base": {"ref": "main"}}
+    ]
+    with pytest.raises(ReleaseError, match="not merged through a pull request"):
+        gate(FakeGitHub(routes), POLICY, OWNERS, HEAD, "key")
 
 
 # ---------------------------------------------------------------- the gate
@@ -190,6 +245,7 @@ def test_commit_without_a_pull_request_fails_closed() -> None:
 def test_rerun_of_a_released_commit_needs_no_tag() -> None:
     routes = {
         "tags": [tag("v0.1.0", HEAD)],
+        "releases": [rel("v0.1.0")],
         f"compare/{HEAD}...{HEAD}?per_page=100&page=1": {"status": "identical", "commits": []},
     }
     result = gate(FakeGitHub(routes), POLICY, OWNERS, HEAD, "key")
@@ -199,6 +255,7 @@ def test_rerun_of_a_released_commit_needs_no_tag() -> None:
 def test_tag_not_on_main_fails_closed() -> None:
     routes = {
         "tags": [tag("v0.1.0", BASE)],
+        "releases": [rel("v0.1.0")],
         f"compare/{BASE}...{HEAD}?per_page=100&page=1": {"status": "diverged", "commits": []},
     }
     with pytest.raises(ReleaseError, match="not an ancestor"):
@@ -219,7 +276,8 @@ def test_compare_is_paged() -> None:
 
 def test_first_release_checks_every_merged_pr() -> None:
     routes = {
-        "tags": [],
+        "tags": [tag("v0.5.0", BASE)],  # hand-made: no Release by the workflow
+        "releases": [],
         "pulls?state=closed&base=main&sort=created&direction=asc": [
             {"number": 42, "merged_at": "2026-12-14T12:19:05Z"},
             {"number": 15, "merged_at": None},  # closed without merge: not shipped
@@ -242,7 +300,7 @@ PRS = [MergedPR(42, "ci(infra): run the upload sweep [DRO-41]", BOT, "KurbatovIv
 
 
 def test_publish_creates_the_tag_and_release_on_the_deployed_commit() -> None:
-    gh = FakeGitHub({"tags": [tag("v0.1.0", BASE)], "releases": []})
+    gh = FakeGitHub({"tags": [tag("v0.1.0", BASE)], "releases": [rel("v0.1.0")]})
     assert "tagged" in publish(gh, "v0.2.0", HEAD, PRS)
     [(path, body)] = gh.posts
     assert path == "releases"
@@ -253,7 +311,7 @@ def test_publish_creates_the_tag_and_release_on_the_deployed_commit() -> None:
 
 
 def test_publish_is_idempotent() -> None:
-    gh = FakeGitHub({"tags": [tag("v0.2.0", HEAD)], "releases": [{"tag_name": "v0.2.0"}]})
+    gh = FakeGitHub({"tags": [tag("v0.2.0", HEAD)], "releases": [rel("v0.2.0")]})
     assert "already released" in publish(gh, "v0.2.0", HEAD, PRS)
     assert gh.posts == []
 
@@ -267,10 +325,15 @@ def test_publish_is_idempotent() -> None:
     ],
 )
 def test_publish_refuses(version: str, tags: list[dict[str, Any]], match: str) -> None:
-    gh = FakeGitHub({"tags": tags, "releases": []})
+    gh = FakeGitHub({"tags": tags, "releases": [rel(t["name"]) for t in tags]})
     with pytest.raises(ReleaseError, match=match):
         publish(gh, version, HEAD, PRS)
     assert gh.posts == []
+
+
+def test_publish_ignores_a_higher_hand_made_tag() -> None:
+    gh = FakeGitHub({"tags": [tag("v9.9.9", BASE)], "releases": [rel("v9.9.9", "someone")]})
+    assert "tagged" in publish(gh, "v0.1.0", HEAD, PRS)
 
 
 def test_publish_needs_a_full_sha() -> None:

@@ -21,10 +21,15 @@ owner approved its merged HEAD, or, until DRO-3, if a code owner merged it.
 
 | Annotation (`release gate`) | Meaning | What to do |
 | -- | -- | -- |
-| `PR #N is tier critical (…) but has no Code Owner approval …` | A critical change reached main without the human gate. Nothing was migrated or deployed. | A code owner reviews PR #N. If it is sound, approve its HEAD commit (`gh api -X POST repos/KurbatovIvann/Dropbox-python/pulls/N/reviews -f event=APPROVE -f commit_id=<head sha>`) and re-run. If GitHub refuses a review on a merged PR, the code owner tags its merge commit with the next `vX.Y.Z` by hand, so the next run starts past it. Otherwise revert it through a new PR. |
-| `commit … on main was not merged through a pull request` | Someone pushed to main directly. | Find out how (the ruleset should forbid it); review the commit like a critical PR, then tag past it by hand or revert it. |
-| `the last release tag is not an ancestor of …` | The newest `vX.Y.Z` tag is not on main. | Delete the stray tag (a human; tags are history), then re-run. |
+| `PR #N is tier critical (…) but has no Code Owner approval …` | A critical change reached main without the human gate. Nothing was migrated or deployed. | A code owner reviews PR #N. If it is sound, approve its HEAD commit (`gh api -X POST repos/KurbatovIvann/Dropbox-python/pulls/N/reviews -f event=APPROVE -f commit_id=<head sha>`) and re-run. If it is not, revert it through a new PR; the gate keeps failing until PR #N is approved, so a human decides there. |
+| `commit … on main was not merged through a pull request in this release` | A commit on main belongs to no PR merged in this range (a direct push, or a cherry-pick of an old PR). Rebase merges are fine: every commit of the PR is matched to it. | Find out how it got there (the ruleset should forbid direct pushes) and treat it like an unapproved critical change. |
+| `the last release tag is not an ancestor of …` | The newest release is not on main. | A human looks at that release and its tag; re-run after fixing. |
 | `LINEAR_API_KEY is not set …` / an HTTP error | A fact could not be read; the gate fails closed. | Fix the secret or wait for the API, then re-run. |
+
+Only a tag whose GitHub Release was published by this workflow (`github-actions[bot]`) counts as a
+release. A `vX.Y.Z` tag pushed by hand is ignored by the gate and the versioning, so it cannot skip
+PRs; never tag by hand to get past the gate. A tag ruleset on `refs/tags/v*` (repository settings,
+a human) additionally stops anyone else from creating, moving or deleting release tags.
 
 Versions: the first release is `v0.1.0`. After that, a minor bump if any PR title is a `feat` (or
 marks a breaking change `type!:`), otherwise a patch bump. A re-run of a commit that is already
