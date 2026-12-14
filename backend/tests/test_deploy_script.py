@@ -28,7 +28,25 @@ POOLED = "postgresql://dbx_migrator:s3cret@ep-x-pooler.eu-central-1.aws.neon.tec
 DOMAIN = "dropbox-python.vercel.app"
 STAGED = "dbx-new.vercel.app"
 
-FAKE_VERCEL = r"""#!/usr/bin/env bash
+# What /readyz answers: the app's 200 body, and its 503 problem body (fakes print the latter
+# only to a request without --fail, as curl does). FAKE_READYZ_REASON overrides the storage reason.
+READYZ = r"""
+READY='{"status":"ok","checks":[{"name":"postgres","ok":true,"reason":null},'
+READY+='{"name":"storage","ok":true,"reason":null}]}'
+NOT_READY=${FAKE_NOT_READY_BODY:-}
+[[ -n "$NOT_READY" ]] || NOT_READY=$(jq -cn --arg r "${FAKE_READYZ_REASON:-HTTP 403}" '{
+  type: "about:blank", title: "Service not ready", status: 503,
+  checks: [{name: "postgres", ok: true, reason: null},
+  {name: "storage", ok: false, reason: $r}]}')
+# The smoke user's credentials must never reach this tool.
+[[ -n "${SMOKE_USER_EMAIL:-}${SMOKE_USER_PASSWORD:-}" ]] && echo "${0##*/}" >> "$STATE/leaks"
+"""
+
+FAKE_VERCEL = (
+    r"""#!/usr/bin/env bash
+"""
+    + READYZ
+    + r"""
 [[ "$1" == --token ]] && shift 2
 case "$1" in
   pull) mkdir -p .vercel && echo 'DBX_SECRET=x' > .vercel/.env.production.local ;;
@@ -49,7 +67,11 @@ case "$1" in
       /api/v1/healthz) ok='{"status":"ok"}'; echo "${FAKE_STAGED_HEALTH:-$ok}" ;;
       /api/v1/readyz)
         echo readyz >> "$STATE/events"
-        [[ -n "${FAKE_STAGED_NOT_READY:-}" ]] && exit 22; echo '{"status":"ready"}' ;;
+        if [[ -n "${FAKE_STAGED_NOT_READY:-}" ]]; then
+          [[ " $* " == *" --fail "* ]] && exit 22
+          echo "$NOT_READY"; exit 0
+        fi
+        echo "$READY" ;;
     esac ;;
   promote)
     echo "$2" >> "$STATE/promotes"
@@ -59,8 +81,13 @@ case "$1" in
   *) exit 3 ;;
 esac
 """
+)
 
-FAKE_CURL = r"""#!/usr/bin/env bash
+FAKE_CURL = (
+    r"""#!/usr/bin/env bash
+"""
+    + READYZ
+    + r"""
 url="${*: -1}"
 serving=$(cat "$STATE/serving")
 case "$url" in
@@ -73,7 +100,11 @@ case "$url" in
   https://dbx-new.vercel.app/api/v1/healthz) echo '{"status":"ok"}' ;;
   https://dbx-new.vercel.app/api/v1/readyz)
     echo readyz >> "$STATE/events"
-    [[ -n "${FAKE_STAGED_NOT_READY:-}" ]] && exit 22; echo '{"status":"ready"}' ;;
+    if [[ -n "${FAKE_STAGED_NOT_READY:-}" ]]; then
+      [[ "$1" == -f* ]] && exit 22
+      echo "$NOT_READY"; exit 0
+    fi
+    echo "$READY" ;;
   *"/v13/deployments/dpl_"*)
     id=${url#*/v13/deployments/}; id=${id%%\?*}
     echo "$id" >> "$STATE/lookups"
@@ -88,8 +119,10 @@ case "$url" in
   *) exit 6 ;;
 esac
 """
+)
 
 FAKE_GH = r"""#!/usr/bin/env bash
+[[ -n "${SMOKE_USER_EMAIL:-}${SMOKE_USER_PASSWORD:-}" ]] && echo gh >> "$STATE/leaks"
 shift  # api
 path=$1; shift
 jqexpr=""; write=""; fields=()
@@ -428,12 +461,58 @@ def test_github_actions_without_the_bypass_secret_never_promotes(tmp_path: Path)
     assert "VERCEL_AUTOMATION_BYPASS_SECRET is not set" in result.stdout
 
 
-def test_staged_readyz_not_ready_never_promotes(tmp_path: Path) -> None:
-    result = run(tmp_path, "release", FAKE_STAGED_NOT_READY="1", **SMOKE_USER)
+@pytest.mark.parametrize("bypass", [BYPASS, ""])
+def test_staged_readyz_not_ready_never_promotes_and_names_the_failing_check(
+    tmp_path: Path, bypass: str
+) -> None:
+    env = SMOKE_USER | {"VERCEL_AUTOMATION_BYPASS_SECRET": bypass}
+    result = run(tmp_path, "release", FAKE_STAGED_NOT_READY="1", **env)
     assert result.returncode == 1
     assert lines(tmp_path, "promotes") == []
     assert smokes(tmp_path) == []
     assert "/api/v1/readyz is not ready" in result.stdout
+    # Check names and reasons reach the annotation and the summary.
+    want = "(postgres=ok, storage=HTTP 403)"
+    assert f"::error title=deploy::smoke: /api/v1/readyz is not ready on staged dpl_new {want}" in (
+        result.stdout
+    )
+    assert want in (tmp_path / "summary.md").read_text()
+
+
+def test_staged_readyz_ready_lists_its_checks(tmp_path: Path) -> None:
+    result = run(tmp_path, "release", **SMOKE_USER)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "staged /readyz: ready (postgres=ok, storage=ok)" in result.stdout
+
+
+def test_readyz_reasons_cannot_inject_workflow_commands(tmp_path: Path) -> None:
+    reason = "HTTP 403\n::warning::x %0A $(id) `id` <b>" + "A" * 300
+    result = run(
+        tmp_path, "release", FAKE_STAGED_NOT_READY="1", FAKE_READYZ_REASON=reason, **SMOKE_USER
+    )
+    assert result.returncode == 1
+    error = next(line for line in result.stdout.splitlines() if "readyz is not ready" in line)
+    assert "::warning::" not in result.stdout
+    assert "$(" not in error and "`" not in error and "<" not in error and "%" not in error
+    assert "storage=HTTP 403" in error
+    assert len(error) < 400
+
+
+def test_readyz_without_checks_says_so(tmp_path: Path) -> None:
+    body = "<html>Authentication Required</html>"
+    result = run(
+        tmp_path, "release", FAKE_STAGED_NOT_READY="1", FAKE_NOT_READY_BODY=body, **SMOKE_USER
+    )
+    assert result.returncode == 1
+    assert "not ready on staged dpl_new (no checks in the response)" in result.stdout
+
+
+@pytest.mark.parametrize("fail", ["", "fe-smoke", "fe-smoke-user"])
+def test_only_the_signed_in_smoke_gets_the_smoke_user(tmp_path: Path, fail: str) -> None:
+    result = run(tmp_path, "release", FAKE_SMOKE_FAIL=fail, **SMOKE_USER)
+    assert lines(tmp_path, "leaks") == [], result.stdout
+    for smoke in smokes(tmp_path):
+        assert smoke[3] == ("user=yes" if smoke[0] == "fe-smoke-user" else "user=no")
 
 
 @pytest.mark.parametrize("fail", ["", "fe-smoke", "fe-smoke-user"])
