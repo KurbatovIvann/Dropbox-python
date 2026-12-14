@@ -14,8 +14,11 @@ credentials: to read `AGENTS_PAUSED`, push the claimed branch and look up its PR
 also gets `--settings` (command-line settings outrank user and project files) that:
 
 - disable bypass and auto mode;
+- disable all hooks (`disableAllHooks`): command hooks run outside the sandbox, and the
+  repository's own hooks run `make`, whose Makefile the session can edit. The Implementer runs
+  `make format` and `make check` itself, inside the sandbox;
 - keep the file tools inside the working directory and deny `Read` of `~/.config/gh`, `~/.ssh`,
-  `~/.git-credentials`, `~/.claude`, `~/.aws`, the conveyor state and the checkout's
+  `~/.git-credentials`, `~/.claude`, `~/.claude.json`, `~/.aws`, the conveyor state and the checkout's
   `scripts/` and `Makefile`;
 - run Bash in the Claude Code sandbox with `failIfUnavailable` and no unsandboxed fallback:
   the same paths are unreadable, writes are allowed only in the worktree, the shared `.git`
@@ -132,6 +135,13 @@ not a hard boundary. A sandbox escape, or a path the deny lists miss, reaches Iv
 token (admin on this repository) and his Claude sign-in. Closing this needs a separate Linux
 user (or container) without those files; Ivan decides whether that is done before the timer
 (DRO-76) is enabled.
+
+**Shared object store.** Sessions write commits into the checkout's `.git`, so they can add
+objects and refs there. Host git runs with `GIT_NO_REPLACE_OBJECTS=1`, so `refs/replace/*`
+cannot change what the trailer check reads; the pushed content is reviewed anyway.
+
+**Linear as an outlet.** Linear tools run in the CLI process, outside the sandbox: anything a
+session can read (its worktree and home files not on the deny lists) could be posted to Linear.
 
 ## When something goes wrong
 

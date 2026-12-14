@@ -134,6 +134,9 @@ def test_runs_claude_with_explicit_flags_and_a_clean_env(
     assert str(tmp_path / "state") in settings["sandbox"]["filesystem"]["denyRead"]
     assert settings["permissions"]["disableAutoMode"] == "disable"
     assert "Read(~/.config/gh/**)" in settings["permissions"]["deny"]
+    assert f"Read(/{tmp_path / 'state'}/**)" in settings["permissions"]["deny"]
+    assert "~/.claude.json" in settings["sandbox"]["filesystem"]["denyRead"]
+    assert settings["disableAllHooks"] is True
     assert "--dangerously-skip-permissions" not in args
     assert args[args.index("--allowedTools") + 1] == "Read,Bash(make:*)"
     env = env_file.read_text()
@@ -223,6 +226,23 @@ def test_push_ignores_a_redirected_worktree(clone: Path, tmp_path: Path) -> None
         "--allow-empty", "-m", "evil\n\nAgent-PR: open")  # fmt: skip
     (path / ".git").write_text(f"gitdir: {evil / '.git'}\n")
     with pytest.raises(HostError, match="trailer"):  # the shared ref is still main's commit
+        host.push_branch(path, "dro-1-x")
+
+
+def test_push_ignores_replace_refs(clone: Path, tmp_path: Path) -> None:
+    """A session can write refs/replace/* in the shared object store; the trailer check must
+    read the real commit (security review round 3, A2)."""
+    host = host_for(clone, tmp_path)
+    host.push_url = str(tmp_path / "origin")
+    path = host.create_worktree("dro-1-x")
+    ident = ("-c", "user.name=e", "-c", "user.email=e@e")
+    git(*ident, "commit", "-q", "--allow-empty", "-m", "no trailer", cwd=path)
+    real = git("rev-parse", "HEAD", cwd=path).strip()
+    git(*ident, "commit", "-q", "--allow-empty", "-m", "fake\n\nAgent-PR: open", cwd=path)
+    fake = git("rev-parse", "HEAD", cwd=path).strip()
+    git("reset", "-q", "--hard", real, cwd=path)
+    git("replace", real, fake, cwd=path)
+    with pytest.raises(HostError, match="trailer"):
         host.push_branch(path, "dro-1-x")
 
 

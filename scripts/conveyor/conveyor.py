@@ -59,6 +59,8 @@ and stop. Your working directory is a fresh git worktree on branch
 access and do not push. Commit your work on {branch}; the last commit must carry the trailer
 line `Agent-PR: open`. When you end, the conveyor pushes {branch} and the agent-pr relay opens
 the draft PR. In your handoff, name the branch instead of the PR link.
+Hooks are off in this session, so nothing formats or checks your edits for you: run
+`make format` and then `make check` yourself, and commit only when `make check` passes.
 If you cannot finish, add `needs-human` to {issue} with one concrete question and stop."""
 
 REPORT_PROMPT = """You run headless for the conveyor (DRO-74). Work on Linear issue {issue}

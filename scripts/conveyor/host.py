@@ -34,13 +34,22 @@ SANDBOX_DOMAINS = (
     "files.pythonhosted.org",
     "registry.npmjs.org",
 )
-CREDENTIAL_PATHS = ("~/.config/gh", "~/.ssh", "~/.git-credentials", "~/.claude", "~/.aws")
+CREDENTIAL_PATHS = (
+    "~/.config/gh",
+    "~/.ssh",
+    "~/.git-credentials",
+    "~/.claude",
+    "~/.claude.json",
+    "~/.aws",
+)
 
 
 def locked_settings(repo_dir: Path, state_dir: Path) -> str:
     """`--settings` for every session; command-line settings outrank user and project files.
 
     - no bypass or auto mode;
+    - no hooks at all: command hooks run outside the sandbox, and the worktree's project hooks
+      run `make`, whose Makefile the session can edit;
     - file tools stay inside the working directory, and credential files are denied by name;
     - Bash runs in the Claude Code sandbox, with no unsandboxed fallback, refusing to start
       without it: no reads of credentials, the conveyor state or its code; writes only in the
@@ -53,14 +62,17 @@ def locked_settings(repo_dir: Path, state_dir: Path) -> str:
         str(repo_dir / "scripts"),
         str(repo_dir / "Makefile"),
     ]
+    # In permission rules `/x` is relative to the working directory; `//x` is absolute.
+    rules = [p if p.startswith("~") else "/" + p for p in hidden]
     return json.dumps(
         {
+            "disableAllHooks": True,
             "permissions": {
                 "disableBypassPermissionsMode": "disable",
                 "disableAutoMode": "disable",
                 "blockReadsOutsideWorkingDirectories": True,
                 "blockWritesOutsideWorkingDirectories": True,
-                "deny": [f"Read({p})" for p in hidden] + [f"Read({p}/**)" for p in hidden],
+                "deny": [f"Read({p})" for p in rules] + [f"Read({p}/**)" for p in rules],
             },
             "sandbox": {
                 "enabled": True,
@@ -210,6 +222,9 @@ class LocalHost:
                 args,
                 check=False,
                 cwd=cwd or self.cfg.repo_dir,
+                # Sessions can write the shared object store; replace refs must not change
+                # what the host reads (for example the trailer check).
+                env={**os.environ, "GIT_NO_REPLACE_OBJECTS": "1"},
                 capture_output=True,
                 text=True,
                 timeout=timeout,
