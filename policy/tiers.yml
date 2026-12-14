@@ -68,6 +68,8 @@ rules:
     - "scripts/merge_policy/**"
     # Deploy and production infrastructure.
     - "scripts/deploy/**"
+    # The local agent pipeline: caps, kill switch, permission modes, tool allowlists (DRO-74).
+    - "scripts/conveyor/**"
     - "Makefile"
     - "vercel.json"
     # Destructive migrations (expand → migrate → contract).
