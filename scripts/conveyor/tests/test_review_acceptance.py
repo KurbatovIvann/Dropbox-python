@@ -409,6 +409,77 @@ def test_c6_kill_switch_does_not_mark_ready(cfg: Config, tmp_path: Path) -> None
     assert "ready #7" not in host.calls
 
 
+class PausesWhen(FakeHost):
+    """The kill switch turns on once `trigger` appears in the recorded calls: the switch is tied
+    to an event, not to how many times the conveyor reads it."""
+
+    trigger: str = ""
+
+    def paused_variable(self) -> bool:
+        return any(c.startswith(self.trigger) for c in self.calls)
+
+
+def paused_when(tmp_path: Path, trigger: str, **kw: object) -> PausesWhen:
+    host = PausesWhen(tmp_path, **kw)  # type: ignore[arg-type]
+    host.trigger = trigger
+    return host
+
+
+def test_c6_kill_switch_turned_on_during_qa_pushes_and_relays_nothing(
+    cfg: Config, tmp_path: Path
+) -> None:
+    host = paused_when(tmp_path, "role qa", pulls=[pull()], pushed_sha=NEW_SHA)
+    run(cfg, host)
+    assert roles(host) == ["role qa"]
+    assert not any(c.startswith("ff ") for c in host.calls)  # QA's tests not pushed
+    assert host.dispatched == []
+
+
+def test_c6_kill_switch_turned_on_during_the_ready_check_does_not_mark_ready(
+    cfg: Config, tmp_path: Path
+) -> None:
+    pr = pull(draft=True, qa="success", ai_review="success", security_review="success")
+    host = paused_when(tmp_path, "ready_check", pulls=[pr])
+    run(cfg, host)
+    assert "ready_check" in host.calls
+    assert "ready #7" not in host.calls
+
+
+@pytest.mark.parametrize("answer", ["PAUSED", "HOLD", "", "READY?"])
+def test_c6_linear_paused_or_held_does_not_mark_ready(
+    cfg: Config, tmp_path: Path, answer: str
+) -> None:
+    """`agents-paused` on the project (or needs-human / not In Review) is read in Linear."""
+    pr = pull(draft=True, qa="success", ai_review="success", security_review="success")
+    host = FakeHost(tmp_path, pulls=[pr], ready_check=ok(f"Checked.\n{answer}"))
+    run(cfg, host)
+    assert "ready #7" not in host.calls
+
+
+def test_c6_ready_check_session_is_read_only(cfg: Config, tmp_path: Path) -> None:
+    pr = pull(draft=True, qa="success", ai_review="success", security_review="success")
+    host = FakeHost(tmp_path, pulls=[pr])
+    run(cfg, host)
+    check = next(s for s in host.sessions if "about to mark it ready" in s.prompt)
+    writes = {"Edit", "Write", "NotebookEdit"}
+    assert not writes & {t.split("(")[0] for t in check.tools}
+    assert not any("save_" in t or "create_" in t or "delete_" in t for t in check.tools)
+
+
+def test_c6_kill_switch_stops_relaying_a_lost_verdict_again(cfg: Config, tmp_path: Path) -> None:
+    fast = Config(
+        state_dir=cfg.state_dir, worktree_dir=cfg.worktree_dir, repo_dir=cfg.repo_dir,
+        relay_wait_s=0,
+    )  # fmt: skip
+    host = FakeHost(tmp_path, pulls=[pull()])
+    run(fast, host)  # three verdicts relayed, GitHub shows none of them
+    relayed = len(host.dispatched)
+    assert relayed == 3
+    host.paused = [True]
+    run(fast, host)
+    assert len(host.dispatched) == relayed
+
+
 def test_c6_skipped_in_linear_relays_nothing(cfg: Config, tmp_path: Path) -> None:
     """`agents-paused` / needs-human / not In Review is read by the session: SKIPPED."""
     host = FakeHost(tmp_path, pulls=[pull()], roles={"qa": ok("SKIPPED")})
