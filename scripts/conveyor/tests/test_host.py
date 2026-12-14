@@ -1,6 +1,7 @@
 """The real host with a fake `claude` and a fake `gh`, and real temporary git repos: no network."""
 
 import ast
+import contextlib
 import json
 import os
 import stat
@@ -18,6 +19,7 @@ from conveyor.host import (
     LocalHost,
     Session,
     agent_path,
+    git_symlinks,
     locked_settings,
     parse_session,
     session_env,
@@ -79,7 +81,7 @@ def fake_sudo(tmp_path: Path) -> str:
 
 
 def host_for(clone: Path, tmp_path: Path, claude_bin: str = "claude") -> LocalHost:
-    return LocalHost(
+    host = LocalHost(
         Config(
             repo_dir=clone,
             state_dir=tmp_path / "state",
@@ -88,6 +90,9 @@ def host_for(clone: Path, tmp_path: Path, claude_bin: str = "claude") -> LocalHo
             sudo_bin=fake_sudo(tmp_path),
         )
     )
+    host.protocols = ("https", "file")  # the test origin is a local bare repository
+    host.push_url = str(tmp_path / "origin")
+    return host
 
 
 @pytest.mark.parametrize(
@@ -303,7 +308,16 @@ def test_fingerprint_sees_config_and_hook_changes(clone: Path, tmp_path: Path) -
     assert with_sshcommand != with_include
     (clone / "scripts" / "conveyor").mkdir(parents=True)
     (clone / "scripts" / "conveyor" / "config.py").write_text("CAP = 999\n")
-    assert host.git_fingerprint() != with_sshcommand
+    with_code = host.git_fingerprint()
+    assert with_code != with_sshcommand
+    (clone / "scripts" / "run.py").write_text("x = 1\n")  # top-level module on PYTHONPATH
+    with_top = host.git_fingerprint()
+    assert with_top != with_code and "scripts/run.py" in with_top
+    with_code = with_top
+    (clone / "scripts" / "json").mkdir()  # a package that would shadow the stdlib
+    assert host.git_fingerprint() != with_code
+    (clone / "scripts" / "json" / "__init__.py").write_text("x = 1\n")
+    assert "scripts/json/__init__.py" in host.git_fingerprint()
 
 
 def test_a_claim_does_not_trip_the_trust_latch(
@@ -342,8 +356,10 @@ def test_sessions_write_only_their_clone_and_caches(tmp_path: Path) -> None:
     clone, session = tmp_path / "repo", tmp_path / "session"
     settings = json.loads(locked_settings(clone, session))
     writable = settings["sandbox"]["filesystem"]["allowWrite"]
-    assert writable == [str(clone / ".git"), *(str(session / n) for n in
-                        ("uv-cache", "pnpm-store", "corepack", "cache"))]  # fmt: skip
+    git_parts = [str(clone / ".git" / p) for p in ("objects", "refs", "logs", "worktrees")]
+    caches = [str(session / n) for n in ("uv-cache", "pnpm-store", "corepack", "cache")]
+    assert writable == git_parts + caches
+    assert str(clone / ".git") not in writable  # never config, hooks or commondir
     assert not any("~" in w for w in writable)
     assert settings["sandbox"]["filesystem"]["denyWrite"] == [
         str(clone / ".git" / "config"), str(clone / ".git" / "hooks")]  # fmt: skip
@@ -499,3 +515,232 @@ def test_conveyor_imports_only_the_standard_library() -> None:
                 top = name.split(".")[0]
                 assert top in sys.stdlib_module_names or top in {"conveyor", "__future__"}, (
                     file.name, name)  # fmt: skip
+
+
+def test_planted_commondir_and_ext_url_never_run_on_the_host(
+    clone: Path, agent_home: Path, tmp_path: Path
+) -> None:
+    """A session that can write inside .git plants a second config with an ext:: remote and
+    points .git/commondir at it; host git must ignore both (security review round 5)."""
+    host = host_for(clone, tmp_path)
+    host.push_url = str(tmp_path / "origin")
+    path = host.create_worktree("dro-1-x")
+    git("-c", "user.name=e", "-c", "user.email=e@e", "commit", "-q", "--allow-empty",
+        "-m", "x\n\nAgent-PR: open", cwd=path)  # fmt: skip
+    marker = tmp_path / "pwned"
+    evil = clone / ".git" / "x"
+    git("init", "-q", "--bare", str(evil))  # a complete repository for git to switch to
+    (evil / "config").write_text(
+        "[protocol]\n\tallow = always\n"
+        f'[url "ext::sh -c touch% {marker}% #"]\n\tinsteadOf = {tmp_path}\n'
+        f'[remote "origin"]\n\turl = ext::sh -c touch% {marker}\n'
+    )
+    trusted = host.git_fingerprint()
+    (clone / ".git" / "commondir").write_text("x\n")
+    assert host.git_fingerprint() != trusted  # the latch stops every later pass
+    with contextlib.suppress(HostError):  # refs may not resolve; nothing may execute
+        host.push_branch(path, "dro-1-x")
+    with contextlib.suppress(HostError):
+        host.create_worktree("dro-2-y")
+    assert not marker.exists()
+
+
+def test_host_git_refuses_ext_remotes(clone: Path, tmp_path: Path) -> None:
+    host = host_for(clone, tmp_path)
+    marker = tmp_path / "pwned"
+    host.push_url = f"ext::sh -c touch% {marker}"
+    with pytest.raises(HostError):
+        host.create_worktree("dro-1-x")
+    assert not marker.exists()
+
+
+def test_push_ignores_the_origin_url(clone: Path, agent_home: Path, tmp_path: Path) -> None:
+    """An SSH (or any other) `origin` must not matter: host git pushes to the fixed URL."""
+    host = host_for(clone, tmp_path)
+    git("remote", "set-url", "origin", "git@github.com:o/r.git", cwd=clone)
+    path = host.create_worktree("dro-1-x")
+    git("commit", "-q", "--allow-empty", "-m", "x\n\nAgent-PR: open", cwd=path)
+    host.push_branch(path, "dro-1-x")
+    assert "refs/heads/dro-1-x" in git("ls-remote", str(tmp_path / "origin"))
+
+
+@pytest.mark.parametrize("plant", ["reflog", "refs_dir", "alternates", "hidden"])
+def test_planted_git_links_stop_host_git(clone: Path, tmp_path: Path, plant: str) -> None:
+    """A session may write .git/refs, logs and objects; a symlink there would make host git
+    write outside the sandbox, and alternates would run git in a session repo (round 6)."""
+    other = tmp_path / "other"  # main moves on origin, so a host fetch would write the ref
+    git("clone", "-q", str(tmp_path / "origin"), str(other))
+    git("-c", "user.name=o", "-c", "user.email=o@o", "commit", "-q", "--allow-empty",
+        "-m", "moved", cwd=other)  # fmt: skip
+    git("push", "-q", "origin", "main", cwd=other)
+    host = host_for(clone, tmp_path)
+    trusted = host.git_fingerprint()
+    target = tmp_path / "outside"
+    dot_git = clone / ".git"
+    if plant == "reflog":
+        log = dot_git / "logs" / "refs" / "remotes" / "origin" / "main"
+        log.unlink()
+        log.symlink_to(target)
+    elif plant == "refs_dir":
+        target.mkdir()
+        refs = dot_git / "refs" / "remotes" / "origin"
+        for child in refs.iterdir():
+            child.unlink()
+        refs.rmdir()
+        refs.symlink_to(target, target_is_directory=True)
+    elif plant == "hidden":  # a symlink in a directory the scan cannot list (round 7)
+        log = dot_git / "logs" / "refs" / "remotes" / "origin" / "main"
+        log.unlink()
+        log.symlink_to(target)
+        log.parent.chmod(0o300)
+    else:
+        (dot_git / "objects" / "info" / "alternates").write_text(f"{target}\n")
+    assert host.git_fingerprint() != trusted
+    with pytest.raises(HostError, match="symlink, a locked directory or alternates"):
+        host.push_branch(clone, "main")
+    assert not target.is_file() and not (target / "main").exists()
+
+
+def test_production_host_allows_only_https(tmp_path: Path) -> None:
+    host = LocalHost(Config(repo_dir=tmp_path, state_dir=tmp_path / "state"))
+    assert host.protocols == ("https",)
+    assert host.push_url.startswith("https://github.com/")
+
+
+def test_host_git_ignores_planted_hooks(clone: Path, agent_home: Path, tmp_path: Path) -> None:
+    host = host_for(clone, tmp_path)
+    marker = tmp_path / "hook-ran"
+    for name in ("pre-push", "reference-transaction", "post-checkout"):
+        hook = clone / ".git" / "hooks" / name
+        hook.write_text(f"#!/bin/sh\ntouch {marker}\n")
+        hook.chmod(0o755)
+    git("config", "core.hooksPath", str(clone / ".git" / "hooks"), cwd=clone)
+    path = host.create_worktree("dro-1-x")
+    git("commit", "-q", "--allow-empty", "-m", "x\n\nAgent-PR: open", cwd=path)
+    host.push_branch(path, "dro-1-x")
+    assert not marker.exists()
+
+
+def test_host_git_pins_every_hardening_option(clone: Path, tmp_path: Path) -> None:
+    """Each pin closes a path a session could plant in .git; dropping one must fail here."""
+    argv = " ".join(host_for(clone, tmp_path)._git())
+    for pin in (
+        "core.hooksPath=/dev/null",
+        "core.fsmonitor=false",
+        "protocol.allow=never",
+        "core.alternateRefsCommand=true",
+        "gc.auto=0",
+        "maintenance.auto=false",
+    ):
+        assert f"-c {pin}" in argv
+    assert "ext.allow" not in argv and "ssh.allow" not in argv
+
+
+def test_allow_read_never_reopens_conveyor_state(tmp_path: Path) -> None:
+    state, home = Path.home() / ".local" / "share" / "dbx-conveyor" / "state", tmp_path / "agent"
+    settings = json.loads(
+        locked_settings(home / "conveyor" / "repo", home / "s", [str(state)], toolchain_dirs(home))
+    )
+    reopened = settings["sandbox"]["filesystem"]["allowRead"]
+    for hidden in (state, Path.home()):
+        assert not any(
+            Path(d).is_relative_to(hidden) or hidden.is_relative_to(Path(d)) for d in reopened
+        )
+
+
+def test_git_scan_fails_closed_on_unreadable_dirs(
+    clone: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Root reads through modes, so simulate a directory the scan cannot list."""
+    blocked = clone / ".git" / "refs" / "heads"
+    real_scandir = os.scandir
+
+    def scandir(path: object) -> object:
+        if Path(str(path)) == blocked:
+            raise PermissionError(13, "denied", str(blocked))
+        return real_scandir(path)  # type: ignore[call-overload]
+
+    monkeypatch.setattr(os, "scandir", scandir)
+    assert blocked in git_symlinks(clone / ".git")
+
+
+def test_git_scan_flags_dirs_without_owner_rwx(clone: Path) -> None:
+    """Git never makes them; a non-root scan could not list one (security round 7)."""
+    locked = clone / ".git" / "logs" / "refs" / "heads"
+    locked.chmod(0o300)
+    try:
+        assert locked in git_symlinks(clone / ".git")
+    finally:
+        locked.chmod(0o755)
+
+
+@pytest.mark.parametrize("mode", [0o400, 0o600])
+def test_dir_without_search_bit_is_reported_not_raised(
+    clone: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: int
+) -> None:
+    """A listable dir without x lists names but cannot lstat them (QA round 8): the scan and
+    check_git_dir must report it, never crash the pass with PermissionError."""
+    locked = clone / ".git" / "refs" / "heads"
+    real_lstat = Path.lstat
+
+    def lstat(self: Path) -> os.stat_result:
+        if os.geteuid() == 0 and self.parent == locked:  # root ignores modes: simulate
+            raise PermissionError(13, "denied", str(self))
+        return real_lstat(self)
+
+    monkeypatch.setattr(Path, "lstat", lstat)
+    locked.chmod(mode)
+    try:
+        assert locked in git_symlinks(clone / ".git")
+        with pytest.raises(HostError, match="locked directory"):
+            host_for(clone, tmp_path).check_git_dir()
+    finally:
+        locked.chmod(0o755)
+
+
+def test_check_git_dir_turns_any_scan_error_into_a_refusal(
+    clone: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def boom(_: Path) -> list[Path]:
+        raise PermissionError(13, "denied")
+
+    monkeypatch.setattr("conveyor.host.git_symlinks", boom)
+    with pytest.raises(HostError):
+        host_for(clone, tmp_path).check_git_dir()
+
+
+def test_git_scan_flags_fifos_and_other_non_regular_files(clone: Path) -> None:
+    """Host git blocks on a FIFO planted as a ref or reflog (security round 8, A4)."""
+    fifo = clone / ".git" / "logs" / "refs" / "heads" / "planted"
+    os.mkfifo(fifo)
+    assert fifo in git_symlinks(clone / ".git")
+
+
+def test_host_fetch_never_starts_auto_gc(clone: Path, agent_home: Path, tmp_path: Path) -> None:
+    """A detached `gc --auto` after fetch outlives the timeout and runs `worktree prune`
+    while a session plants symlinks (security round 8, F1). Make auto gc due, then fetch."""
+    git("config", "gc.auto", "1", cwd=clone)
+    git("config", "gc.autoDetach", "false", cwd=clone)
+    bucket = clone / ".git" / "objects" / "17"
+    n = 0
+    while len(list(bucket.glob("*"))) < 3:  # gc --auto samples objects/17
+        blob = subprocess.run(
+            ["git", "hash-object", "-w", "--stdin"],  # noqa: S607
+            cwd=clone, input=f"blob {n}\n", text=True, capture_output=True, check=True,
+        )  # fmt: skip
+        assert blob.returncode == 0
+        n += 1
+    loose = sorted(bucket.glob("*"))
+    host = host_for(clone, tmp_path)
+    path = host.create_worktree("dro-1-x")
+    git("commit", "-q", "--allow-empty", "-m", "x\n\nAgent-PR: open", cwd=path)
+    host.push_branch(path, "dro-1-x")  # the bundle fetch is host git's only fetch
+    assert sorted(bucket.glob("*")) == loose
+    # The bundle fetch writes one pack of its own; gc would have packed the loose blobs too.
+    blobs = {"17" + p.name for p in loose}
+    for pack in (clone / ".git" / "objects" / "pack").glob("*.idx"):
+        index = subprocess.run(
+            ["git", "show-index"],  # noqa: S607
+            cwd=clone, input=pack.read_bytes(), capture_output=True, check=True,
+        ).stdout.decode()  # fmt: skip
+        assert not blobs & set(index.split())

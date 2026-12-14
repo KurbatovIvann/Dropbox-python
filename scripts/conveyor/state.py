@@ -71,9 +71,10 @@ class RunLog:
         return count
 
     def last_idle_pick(self) -> datetime | None:
-        """When the latest pick answered NONE, if the latest pick did."""
+        """When the latest pick (or resume check) found nothing to do: NONE, a SKIPPED claim,
+        or a pause on the Linear label."""
         picks = [r for r in self.records() if r["event"] == "pick_answer"]
-        if not picks or picks[-1].get("answer") not in {"none", "skipped"}:
+        if not picks or picks[-1].get("answer") not in {"none", "skipped", "paused"}:
             return None
         try:
             return datetime.fromisoformat(str(picks[-1]["at"]))

@@ -18,6 +18,7 @@ import os
 import pwd
 import re
 import signal
+import stat
 import subprocess
 import tempfile
 import time
@@ -46,6 +47,9 @@ CREDENTIAL_PATHS = (
     "~/.claude.json",
     "~/.aws",
 )
+# packed-refs is rewritten through a lock file at the .git top level, so ref deletes fail in
+# sessions; commits, resets and new branches work.
+GIT_WRITABLE = ("objects", "refs", "logs", "worktrees")
 MAX_BUNDLE_BYTES = 512 * 1024 * 1024
 WSL_INTEROP = Path("/proc/sys/fs/binfmt_misc/WSLInterop")
 # Exit code of coreutils `timeout` when the limit is hit (137 after its follow-up SIGKILL).
@@ -140,9 +144,10 @@ def locked_settings(
                     "denyRead": denied,
                     # The read block hides the home dir; the toolchain must stay readable.
                     "allowRead": list(read_dirs),
-                    # Commits write objects and refs to the clone, never its config or hooks.
+                    # Commits write objects and refs to the clone, never its config or hooks:
+                    # in .git only what a commit in a linked worktree writes.
                     "allowWrite": [
-                        str(git_dir),
+                        *(str(git_dir / p) for p in GIT_WRITABLE),
                         *(str(d) for d in session_caches(session_dir).values()),
                     ],
                     "denyWrite": [str(git_dir / "config"), str(git_dir / "hooks")],
@@ -191,6 +196,7 @@ class Host(Protocol):
     def prepare_sessions(self) -> list[str]: ...
     def create_worktree(self, branch: str) -> Path: ...
     def git_fingerprint(self) -> str: ...
+    def check_git_dir(self) -> None: ...
     def run_session(self, session: Session) -> SessionResult: ...
     def push_branch(self, worktree: Path, branch: str) -> None: ...
     def pull_request_url(self, branch: str) -> str | None: ...
@@ -290,6 +296,39 @@ def _included(configs: list[Path]) -> list[Path]:
     return found
 
 
+def git_symlinks(git_dir: Path) -> list[Path]:
+    """Paths in the parts of `.git` sessions may write that host git must not touch: symlinks
+    (host git would follow one and write a ref or reflog outside the sandbox, security round
+    6), FIFOs, sockets and other non-regular files (git blocks on a FIFO, round 8),
+    directories that are not rwx for the owner (they could hide a symlink from the scan,
+    round 7) and anything the scan could not read. Git creates none of these. Fails closed."""
+    found: list[Path] = []
+
+    def unreadable(err: OSError) -> None:
+        found.append(Path(err.filename) if err.filename else git_dir)
+
+    for part in GIT_WRITABLE:
+        top = git_dir / part
+        if top.is_symlink():
+            found.append(top)
+            continue
+        if not top.exists():
+            continue
+        for root, dirs, files in os.walk(top, onerror=unreadable):
+            here = Path(root)
+            # A directory without x lists its names but cannot lstat them (PermissionError,
+            # QA round 8); a racing prune removes one. Either way: report, never raise.
+            try:
+                if stat.S_IMODE(here.lstat().st_mode) & stat.S_IRWXU != stat.S_IRWXU:
+                    found.append(here)
+                    continue
+                found += [here / n for n in dirs if (here / n).is_symlink()]
+                found += [here / n for n in files if not stat.S_ISREG((here / n).lstat().st_mode)]
+            except OSError:
+                found.append(here)
+    return sorted(set(found))
+
+
 def _stop_group(proc: subprocess.Popen[str] | subprocess.Popen[bytes], grace_s: float = 10) -> None:
     """SIGTERM the session's process group, SIGKILL it after `grace_s`, and never wait forever
     on a pipe that an escaped descendant still holds."""
@@ -306,7 +345,24 @@ def _stop_group(proc: subprocess.Popen[str] | subprocess.Popen[bytes], grace_s: 
 class LocalHost:
     def __init__(self, cfg: Config) -> None:
         self.cfg = cfg
-        self.push_url = f"https://github.com/{cfg.repo}.git"  # fixed; tests point it at a file
+        # Fixed URL for fetch and push, whatever `origin` says (it may be an SSH URL, which
+        # host git does not allow). Tests point it at a local bare repository.
+        self.push_url = f"https://github.com/{cfg.repo}.git"
+        # Transports host git may use: no ext::, ssh or file remotes a session could plant.
+        self.protocols: tuple[str, ...] = ("https",)
+
+    def _git(self) -> tuple[str, ...]:
+        """Host git: no hooks, no fsmonitor, only the allowed transports."""
+        allow = [a for p in self.protocols for a in ("-c", f"protocol.{p}.allow=always")]
+        return (
+            "git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
+            "-c", "protocol.allow=never", *allow,
+            "-c", "core.alternateRefsCommand=true",
+            # No auto gc/maintenance: `fetch` would start a detached `gc --auto` that outlives
+            # the timeout and runs `worktree prune`/`prune` while a session plants symlinks
+            # (security round 8).
+            "-c", "gc.auto=0", "-c", "maintenance.auto=false",
+        )  # fmt: skip
 
     def _run(self, *args: str, cwd: Path | None = None, timeout: int = 120) -> str:
         """Run a command as the owner, in the checkout."""
@@ -316,7 +372,14 @@ class LocalHost:
                 args,
                 check=False,
                 cwd=cwd or self.cfg.repo_dir,
-                env={**os.environ, "GIT_NO_REPLACE_OBJECTS": "1"},
+                # GIT_DIR/GIT_COMMON_DIR pin the repository: nothing planted in .git (a
+                # `commondir` file) may redirect host git.
+                env={
+                    **os.environ,
+                    "GIT_NO_REPLACE_OBJECTS": "1",
+                    "GIT_DIR": str(self.cfg.repo_dir / ".git"),
+                    "GIT_COMMON_DIR": str(self.cfg.repo_dir / ".git"),
+                },
                 capture_output=True,
                 text=True,
                 timeout=timeout,
@@ -434,26 +497,56 @@ class LocalHost:
         return path
 
     def git_fingerprint(self) -> str:
-        """A hash of what the program trusts: every git config and hook file a host git command
-        reads, and the conveyor's own code. Computed without running git. Checked after each
-        session and, saved, at the start of the next pass. The session user cannot write any of
-        these (DRO-87); the latch stays as a second line."""
+        """A hash of what the program trusts and a session could change: every git config and
+        hook file a host git command reads, and the conveyor's own code. Computed without
+        running git. Checked after each session and, saved, at the start of the next pass."""
         common = self.cfg.repo_dir / ".git"
         home = Path.home()
         xdg = Path(os.environ.get("XDG_CONFIG_HOME") or home / ".config")
         files = [common / "config", home / ".gitconfig", xdg / "git" / "config"]
+        # Must stay absent: it would redirect the repository (host git also pins GIT_DIR).
+        files.append(common / "commondir")
+        # Must stay absent too: alternates make host fetch run git in a session-chosen repo.
+        files.append(common / "objects" / "info" / "alternates")
         for folder in (common / "hooks", self.cfg.repo_dir / "scripts" / "conveyor"):
             if folder.is_dir():
                 files += sorted(p for p in folder.rglob("*") if "__pycache__" not in p.parts)
         files += sorted(common.glob("worktrees/*/config.worktree"))
         files.append(self.cfg.repo_dir / "Makefile")
+        # Modules that `PYTHONPATH=scripts` puts ahead of the standard library (json.py,
+        # sitecustomize.py, ...) in the host process.
+        scripts = self.cfg.repo_dir / "scripts"
+        if scripts.is_dir():
+            files += sorted(p for p in scripts.glob("*") if p.is_file())
+            files += sorted(scripts.glob("*/__init__.py"))  # packages shadow modules too
         files += _included(files[:3])
         # One line per file, so a tripped latch can name what changed.
         lines = []
         for f in files:
             body = f.read_bytes() if f.is_file() else b"<absent>"
             lines.append(f"{hashlib.sha256(body).hexdigest()}  {f}")
+        lines += [f"symlink  {link}" for link in git_symlinks(common)]
+        if scripts.is_dir():  # a new package or module next to conveyor changes the import path
+            names = ",".join(sorted(p.name for p in scripts.iterdir() if p.name != "__pycache__"))
+            lines.append(f"{hashlib.sha256(names.encode()).hexdigest()}  {scripts}/*")
         return "\n".join(lines)
+
+    def check_git_dir(self) -> None:
+        """Raise HostError if .git holds what host git must not touch (symlinks, locked
+        directories, alternates). Checked before trusting, before a pass picks anything, and
+        right before host git writes refs."""
+        common = self.cfg.repo_dir / ".git"
+        try:
+            planted = bool(git_symlinks(common)) or os.path.lexists(
+                common / "objects" / "info" / "alternates"
+            )
+        except OSError:
+            planted = True
+        if planted:
+            raise HostError(
+                "the repository's .git holds a symlink, a locked directory or alternates;"
+                " not touching it"
+            )
 
     def _author(self) -> tuple[str, str]:
         """The checkout's git author, for the session's commits (the relay keys on the pusher)."""
@@ -536,7 +629,8 @@ class LocalHost:
         of the checkout with object checks, verify the relay trailer on its tip and push that
         sha to the fixed URL and refspec, never main; no hooks, no fsmonitor."""
         del worktree  # deliberately unused: only the branch ref counts
-        git = ("git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false")
+        self.check_git_dir()
+        git = self._git()
         ref, private = f"refs/heads/{branch}", f"refs/conveyor/{branch}"
         self.cfg.state_dir.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=self.cfg.state_dir) as tmp:
@@ -544,8 +638,11 @@ class LocalHost:
             self._export_bundle(branch, bundle)
             try:
                 self._run(
-                    *git, "-c", "fetch.fsckObjects=true", "-c", "transfer.fsckObjects=true",
-                    "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", str(bundle),
+                    # The bundle is the program's own file: the one local source it reads.
+                    *git, "-c", "protocol.file.allow=always",
+                    "-c", "fetch.fsckObjects=true", "-c", "transfer.fsckObjects=true",
+                    "fetch", "--quiet", "--no-tags", "--no-write-fetch-head",
+                    "--no-auto-maintenance", str(bundle),
                     f"+{ref}:{private}", timeout=300,
                 )  # fmt: skip
             except HostError as exc:

@@ -38,10 +38,26 @@ also gets `--settings` (command-line settings outrank user and project files) th
   on `PATH`, the directory that holds the binary plus a sibling `lib`, never a shared parent
   such as `~/.local` or `~/.cargo`, and never one inside or above a credential path or a
   conveyor directory, re-opened with `allowRead`); writes are allowed only in
-  the worktree, the shared `.git` (never its `config` or `hooks`) and the sessions' own package
-  caches under `<state_dir>-session/` (`UV_CACHE_DIR`, the pnpm store, `COREPACK_HOME`,
+  the worktree, the parts of the shared `.git` a commit needs (`objects`, `refs`, `logs`,
+  `worktrees`; never `.git` itself, so no `config`, `hooks` or `commondir`; deleting refs
+  fails in sessions because `packed-refs.lock` lives at the top level)
+  and the sessions' own package
+  caches under `~dbx-agent/conveyor/session/` (`UV_CACHE_DIR`, the pnpm store, `COREPACK_HOME`,
   `XDG_CACHE_HOME`, with copy instead of hardlinks); the network reaches only `pypi.org`,
   `files.pythonhosted.org` and `registry.npmjs.org`.
+
+Since DRO-87 sessions cannot write the checkout's `.git` at all; the checks below stay as a
+second line. Host git pins `GIT_DIR`/`GIT_COMMON_DIR` to the checkout's `.git`, fetches and pushes the
+fixed URL `https://github.com/KurbatovIvann/Dropbox-python.git` (so `origin` may be SSH),
+allows only the `https` transport (`protocol.allow=never`), sets
+`core.alternateRefsCommand=true`, and runs without hooks or fsmonitor. Before any host git
+command that writes refs, it refuses if `.git/refs`, `logs`, `worktrees` or `objects` holds a
+symlink, a directory that is not `rwx` for the owner (it could hide one from the scan), an
+unreadable path, or `objects/info/alternates` (git never creates them; host git would follow a
+planted symlink and write outside the sandbox). The trust latch also records those symlinks
+and requires `.git/commondir` and `alternates` to stay absent, and it covers every top-level
+file in `scripts/`, which `PYTHONPATH=scripts` puts ahead of the standard library
+(`python -P` keeps the checkout root off `sys.path`).
 
 Sessions never write a directory the host loads code from. The host's own caches
 (`~/.cache/uv`, the pnpm store, corepack) hardlink into the checkout's `.venv` and
@@ -61,10 +77,16 @@ helper or askpass, and `pushInsteadOf` sends pushes to GitHub to `/dev/null`.
    `false`, the pass prints why and exits without any write. **The variable must exist and be
    `false`**: missing or unreadable counts as paused. The Linear label `agents-paused` is checked
    by each session before any Linear write.
-2. **Trust latch.** The program hashes the files that steer its own git commands or its code:
-   the checkout's `.git/config`, `~/.gitconfig`, the XDG git config, every file they
-   `include`, `.git/hooks/*`, worktree `config.worktree` files, `scripts/conveyor/**` and the
-   `Makefile`. It reads them as files and runs no git before the check. The first pass records
+2. **Trust latch.** First the program walks `.git/{objects,refs,logs,worktrees}` without
+   following links: any symlink, FIFO, socket or other non-regular file, any directory it
+   cannot list or that is not `rwx` for its
+   owner, and an `objects/info/alternates` file stop the pass (log `untrusted`)
+   before git runs, and `make conveyor-trust` refuses to record them. Then it hashes the files
+   that steer its own git commands or its code: the checkout's `.git/config`, `~/.gitconfig`,
+   the XDG git config, every file they `include`, `.git/hooks/*`, worktree `config.worktree`
+   files, a `commondir` file, `scripts/conveyor/**`, the top-level files in `scripts/`, each `scripts/*/__init__.py`
+   and the list of names in `scripts/` (all of it is on `PYTHONPATH`), and the `Makefile`. It
+   reads them as files and runs no git before the check. The first pass records
    the hash in `<state_dir>/trusted.fingerprint`; a later pass with a different hash exits
    without any write, naming the changed files, until Ivan reviews the change and runs
    `make conveyor-trust`. Worktrees are created with `--no-track`, so a claim itself never
@@ -77,7 +99,7 @@ helper or askpass, and `pushInsteadOf` sends pushes to GitHub to `/dev/null`.
    (`push_pending`), this pass first runs a read-only check session (does the claim still
    stand: In Progress, claim comment, no `needs-human`), re-reads `AGENTS_PAUSED`, and then
    goes to the push (step 9). If the claim is gone it pushes nothing; if either kill switch is
-   on (label or variable) the push stays pending. If it stopped after the
+   on (label or variable) the push stays pending, and a label pause backs off like an idle pick. If it stopped after the
    claim, it continues at the worktree (step 7). A claim is never left without its work.
 5. **Pick** (read-only session, `claude -p --agent implementer`, Linear read tools only). It
    names the next eligible issue per Agent conventions §3 (Todo, `agent-ready`, no
@@ -148,6 +170,9 @@ WSL, and set `CONVEYOR_ALLOW_WSL_INTEROP=false` so a pass refuses while interop 
 - `claude` signed in as `dbx-agent`, and `sudo -iu dbx-agent claude mcp list` shows the Linear
   server connected (step 2 above). Ivan's own `claude` is not used by the conveyor.
 - `gh` and git signed in as Ivan (read the variable, push, look up the PR); `uv` on PATH.
+  Host git pushes over https to a fixed URL, never SSH: run `gh auth setup-git` once so git
+  gets an https credential for github.com, then check it with
+  `git push --dry-run https://github.com/KurbatovIvann/Dropbox-python.git HEAD:refs/heads/conveyor-smoke`.
 - `git config user.name` / `user.email` set in the checkout: sessions commit with them
   (passed as environment variables).
 - The Claude Code sandbox needs `bubblewrap` and `socat` (installed by step 1 above); without
@@ -191,8 +216,8 @@ WSL, and set `CONVEYOR_ALLOW_WSL_INTEROP=false` so a pass refuses while interop 
 `runs.jsonl` holds one JSON object per line: `paused`, `trusted`, `untrusted`, `unsafe` (the
 isolation probe's findings), `session_start` and `session_end` (stage
 `pick|check|claim|implement|report`, outcome `success|failure|timeout|max_turns`, session id, turns,
-seconds), `pick_answer` (`none|claim|invalid|skipped`), `claimed`, `worktree_failed`, `push_pending`,
-`pushed`, `push_refused` (with the local git detail), `outcome` (PR URL or null), `needs_human`,
+seconds), `pick_answer` (`none|claim|invalid|skipped|paused`), `claimed`, `worktree_failed`, `push_pending`,
+`halted`, `pushed`, `push_refused` (with the local git detail), `outcome` (PR URL or null), `needs_human`,
 `needs_human_failed`. Linear only ever gets fixed wording, never git or session output.
 
 ## Known limits
@@ -231,3 +256,11 @@ session can read (its worktree and home files not on the deny lists) could be po
 - **"the session user is not isolated":** the message lists what the probe found; fix it (most
   often re-run `make conveyor-session-user`) and run `make conveyor-dry-run`.
 - **Exit 2:** a setting is missing or unsafe; the message names it.
+- **`halted`:** `dbx-agent` could not create a worktree in its clone (`worktree_failed`), so every later claim
+  would fail the same way. The conveyor refuses every pass until `make conveyor-trust`. Read
+  `<state_dir>/halted`, fix `dbx-agent`'s clone (or delete it and re-run `make conveyor-session-user`) (and handle the parked issue as for `needs-human`),
+  then trust.
+- **`untrusted` with a symlink, alternates or unreadable directory in `.git`:** something
+  planted it (`dbx-agent` cannot write there, so suspect the isolation and check the probe). Do not run `make conveyor-trust` (it refuses anyway). Look where the link
+  points (`ls -l`) and whether anything was written there, delete it, then pause the agents and
+  review the last session's worktree before the next pass.
