@@ -314,6 +314,32 @@ def test_push_ignores_workflow_changes_already_on_main(
     assert "refs/heads/dro-1-x" in git("ls-remote", str(tmp_path / "origin"))
 
 
+def test_push_allows_a_merge_from_main_that_brings_workflow_changes(
+    clone: Path, agent_home: Path, tmp_path: Path
+) -> None:
+    """A Steward round merges main into the branch; main's own .github/ changes since the
+    branch point are not the branch's (QA on PR #49)."""
+    host = host_for(clone, tmp_path)
+    path = host.create_worktree("dro-1-x")
+    _commit_file(path, "app.py", "feat: x")
+    _commit_file(clone, ".github/workflows/ci.yml", "on: pull_request")
+    git("push", "-q", "origin", "main", cwd=clone)
+    git("fetch", "-q", "origin", "main", cwd=path)
+    ident = ("-c", "user.name=s", "-c", "user.email=s@s")
+    git(
+        *ident,
+        "merge",
+        "-q",
+        "--no-ff",
+        "-m",
+        "Merge main\n\nAgent-PR: open",
+        "FETCH_HEAD",
+        cwd=path,
+    )
+    host.push_branch(path, "dro-1-x")
+    assert "refs/heads/dro-1-x" in git("ls-remote", str(tmp_path / "origin"))
+
+
 def test_push_ignores_a_redirected_worktree(clone: Path, agent_home: Path, tmp_path: Path) -> None:
     """A session can point the worktree's .git file at a repo it owns; the push must not
     follow it (review of #44, B1.2)."""

@@ -758,8 +758,10 @@ class LocalHost:
 
     def _new_paths(self, sha: str) -> list[str]:
         """Every path that any commit of `sha` not yet on the remote main adds, changes,
-        deletes or renames (both names), merges compared with each parent. main is fetched
-        from the fixed URL into a private ref, so a stale checkout does not count."""
+        deletes or renames (both names). A merge counts the paths it changed against every
+        parent (combined diff): a merge from main does not count main's own changes, an evil
+        merge does, and the merged side's commits are checked one by one. main is fetched from
+        the fixed URL into a private ref, so a stale checkout does not count."""
         git = self._git()
         private = "refs/conveyor/main"
         try:
@@ -769,7 +771,7 @@ class LocalHost:
                 timeout=300,
             )  # fmt: skip
             out = self._run(
-                *git, "log", "--format=", "--name-only", "--no-renames", "-m", "--root",
+                *git, "log", "--format=", "--name-only", "--no-renames", "-c", "--root",
                 "-z", sha, "--not", private,
             )  # fmt: skip
         finally:

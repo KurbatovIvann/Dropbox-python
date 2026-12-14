@@ -82,6 +82,21 @@ def test_latest_status_per_context_wins() -> None:
     assert latest_statuses(gh, SHA)["qa"].state == "success"
 
 
+def test_untrusted_newer_status_does_not_hide_the_trusted_one() -> None:
+    """DRO-90: filter by creator before picking the newest, or a forged newer status hides
+    the bot's verdict."""
+    gh = FakeGitHub(
+        {
+            f"commits/{SHA}/statuses": [
+                {"context": "qa", "state": "success", "creator": {"login": "github-actions[bot]"}},
+                {"context": "qa", "state": "failure", "creator": {"login": "bot"}},
+            ]
+        }
+    )
+    assert latest_statuses(gh, SHA, frozenset({"bot"}))["qa"].state == "failure"
+    assert latest_statuses(gh, SHA)["qa"].state == "success"
+
+
 def test_linear_needs_an_api_key() -> None:
     with pytest.raises(SourceError, match="LINEAR_API_KEY"):
         linear_labels("DRO-1", "")

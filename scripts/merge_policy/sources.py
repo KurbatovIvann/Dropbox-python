@@ -112,12 +112,18 @@ def linear_labels(issue: str, api_key: str) -> frozenset[str]:
     return frozenset(labels)
 
 
-def latest_statuses(gh: GitHub, sha: str) -> dict[str, Status]:
+def latest_statuses(
+    gh: GitHub, sha: str, trusted: frozenset[str] = frozenset()
+) -> dict[str, Status]:
+    """The newest status per context. With `trusted`, only statuses those logins posted count,
+    and they are filtered BEFORE picking the newest: any workflow can post a newer status with
+    its own token, which must not hide the bot's verdict (DRO-90)."""
     latest: dict[str, Status] = {}
     for s in gh.get_all(f"commits/{sha}/statuses"):  # newest first
-        latest.setdefault(
-            s["context"], Status(s["state"], (s.get("creator") or {}).get("login", ""))
-        )
+        creator = (s.get("creator") or {}).get("login", "")
+        if trusted and creator not in trusted:
+            continue
+        latest.setdefault(s["context"], Status(s["state"], creator))
     return latest
 
 
@@ -131,8 +137,14 @@ def approvers(gh: GitHub, number: int, sha: str) -> frozenset[str]:
     )
 
 
-def collect(
-    gh: GitHub, pr: dict[str, Any], owners: frozenset[str], linear_key: str, paused: bool
+def collect(  # noqa: PLR0913 - one argument per fact source
+    gh: GitHub,
+    pr: dict[str, Any],
+    owners: frozenset[str],
+    linear_key: str,
+    paused: bool,
+    *,
+    trusted: frozenset[str] = frozenset(),
 ) -> PullRequestFacts:
     number, sha = pr["number"], pr["head"]["sha"]
     files = [
@@ -145,7 +157,7 @@ def collect(
     return PullRequestFacts(
         files=files,
         labels=frozenset(labels),
-        statuses=latest_statuses(gh, sha),
+        statuses=latest_statuses(gh, sha, trusted),
         author=pr["user"]["login"].lower(),
         approvers=approvers(gh, number, sha),
         code_owners=owners,

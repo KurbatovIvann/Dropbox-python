@@ -56,7 +56,7 @@ def status(context: str, state: str, login: str) -> dict[str, Any]:
 
 def evaluate(tier: Tier, newest_first: list[dict[str, Any]]) -> str:
     """The real path: statuses as the API lists them (newest first), then the decision."""
-    statuses = latest_statuses(FakeGitHub(newest_first), SHA)
+    statuses = latest_statuses(FakeGitHub(newest_first), SHA, POLICY.trusted_status_creators)
     facts = PullRequestFacts(
         files=FILES[tier],
         statuses=statuses,

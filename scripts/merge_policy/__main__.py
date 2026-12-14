@@ -28,7 +28,8 @@ ROOT = Path(__file__).resolve().parents[2]
 def _evaluate(gh: GitHub, policy: Policy, pr: dict[str, Any]) -> Decision:
     owners = code_owners(ROOT / ".github" / "CODEOWNERS")
     paused = os.environ.get("AGENTS_PAUSED", "").lower() == "true"
-    facts = collect(gh, pr, owners, os.environ.get("LINEAR_API_KEY", ""), paused)
+    linear_key = os.environ.get("LINEAR_API_KEY", "")
+    facts = collect(gh, pr, owners, linear_key, paused, trusted=policy.trusted_status_creators)
     return decide(policy, facts)
 
 
@@ -62,7 +63,10 @@ def main(argv: list[str] | None = None) -> int:
             continue
         if args.command == "tier":
             owners = code_owners(ROOT / ".github" / "CODEOWNERS")
-            facts = collect(gh, pr, owners, os.environ.get("LINEAR_API_KEY", ""), paused=False)
+            facts = collect(
+                gh, pr, owners, os.environ.get("LINEAR_API_KEY", ""), paused=False,
+                trusted=policy.trusted_status_creators,
+            )  # fmt: skip
             print(compute_tier(policy, facts)[0])
             continue
         try:
