@@ -88,6 +88,7 @@ with open(out, "wb") as f:
 FAKE_PG_RESTORE = f"""#!{sys.executable}
 {RECORDER}
 record("pg_restore")
+sys.stderr.write(os.environ.get("FAKE_RESTORE_LOG", ""))
 sys.exit(int(os.environ.get("FAKE_RESTORE_EXIT", "0")))
 """
 
@@ -356,6 +357,8 @@ def test_upload_never_prunes_when_the_copy_in_r2_is_wrong(tmp_path: Path) -> Non
     result = run(tmp_path, "upload", FAKE_SIZE="1")
     assert result.returncode != 0
     assert "backups/2026-01-01.dump" in bucket_keys(tmp_path)
+    # The sidecar marks a backup complete, so it is not written for a short dump.
+    assert f"backups/{TODAY}.json" not in bucket_keys(tmp_path)
 
 
 def test_upload_needs_the_r2_secrets(tmp_path: Path) -> None:
@@ -380,6 +383,83 @@ def test_failed_upload_fails_and_prunes_nothing(tmp_path: Path) -> None:
     assert "backups/2026-01-01.dump" in bucket_keys(tmp_path)
 
 
+def stamp_of(tmp_path: Path) -> str:
+    """The <date>T<HHMMSS>Z key a manual run gives the dump in RUNNER_TEMP."""
+    meta = json.loads((tmp_path / "backup.json").read_text())
+    return f"{meta['date']}T{meta['created_at'][11:19].replace(':', '')}Z"
+
+
+def test_a_manual_run_never_writes_the_daily_key(tmp_path: Path) -> None:
+    dumped(tmp_path)
+    stamp = stamp_of(tmp_path)
+    result = run(tmp_path, "upload", BACKUP_EVENT="workflow_dispatch")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert bucket_keys(tmp_path) == {f"backups/{stamp}.dump", f"backups/{stamp}.json"}
+
+
+def test_a_scheduled_rerun_keeps_the_existing_daily_backup(tmp_path: Path) -> None:
+    put_backup(tmp_path, TODAY, users=1)
+    before = (tmp_path / "bucket" / f"backups/{TODAY}.dump").read_bytes()
+    dumped(tmp_path)
+    stamp = stamp_of(tmp_path)
+    result = run(tmp_path, "upload", BACKUP_EVENT="schedule")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (tmp_path / "bucket" / f"backups/{TODAY}.dump").read_bytes() == before
+    assert {f"backups/{stamp}.dump", f"backups/{stamp}.json"} <= bucket_keys(tmp_path)
+
+
+def test_a_half_uploaded_daily_backup_is_not_overwritten(tmp_path: Path) -> None:
+    """A rerun after a failed sidecar upload must not pair a new dump with an old sidecar."""
+    put(tmp_path, f"backups/{TODAY}.dump", b"PGDMP first run")
+    dumped(tmp_path)
+    result = run(tmp_path, "upload")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (tmp_path / "bucket" / f"backups/{TODAY}.dump").read_bytes() == b"PGDMP first run"
+    assert f"backups/{TODAY}.json" not in bucket_keys(tmp_path)
+
+
+def test_upload_refuses_to_overwrite_an_existing_key(tmp_path: Path) -> None:
+    dumped(tmp_path)
+    stamp = stamp_of(tmp_path)
+    put(tmp_path, f"backups/{stamp}.json", b"older sidecar")
+    result = run(tmp_path, "upload", BACKUP_EVENT="workflow_dispatch")
+    assert result.returncode != 0
+    assert "refusing to overwrite" in result.stderr
+    assert bucket_keys(tmp_path) == {f"backups/{stamp}.json"}
+    assert (tmp_path / "bucket" / f"backups/{stamp}.json").read_bytes() == b"older sidecar"
+
+
+def test_retention_covers_manual_backups(tmp_path: Path) -> None:
+    dumped(tmp_path)
+    put_backup(tmp_path, "2026-11-01T101010Z")
+    put_backup(tmp_path, "2026-12-13T101010Z")
+    result = run(tmp_path, "upload")
+    assert result.returncode == 0, result.stdout + result.stderr
+    keys = bucket_keys(tmp_path)
+    assert "backups/2026-11-01T101010Z.dump" not in keys
+    assert "backups/2026-11-01T101010Z.json" not in keys
+    assert {"backups/2026-12-13T101010Z.dump", "backups/2026-12-13T101010Z.json"} <= keys
+
+
+def test_no_pruning_while_agents_are_paused(tmp_path: Path) -> None:
+    dumped(tmp_path)
+    put_backup(tmp_path, "2026-01-01")
+    result = run(tmp_path, "upload", AGENTS_PAUSED="true")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert {"backups/2026-01-01.dump", f"backups/{TODAY}.dump"} <= bucket_keys(tmp_path)
+    assert "retention skipped" in result.stdout
+
+
+@pytest.mark.parametrize("keep", ["0", "-1", "abc", "14 days", "07"])
+def test_upload_rejects_a_bad_keep_days(tmp_path: Path, keep: str) -> None:
+    dumped(tmp_path)
+    put_backup(tmp_path, "2026-12-13")
+    result = run(tmp_path, "upload", BACKUP_KEEP_DAYS=keep)
+    assert result.returncode != 0
+    assert "BACKUP_KEEP_DAYS" in result.stderr
+    assert calls(tmp_path, "aws") == []
+
+
 # ---------------------------------------------------------------- fetch
 
 
@@ -391,6 +471,16 @@ def test_fetch_takes_the_newest_complete_backup(tmp_path: Path) -> None:
     assert result.returncode == 0, result.stdout + result.stderr
     assert json.loads((tmp_path / "backup.json").read_text())["counts"]["users"] == 9
     assert (tmp_path / "backup.dump").read_bytes() == b"PGDMP 2026-12-13"
+
+
+def test_fetch_takes_the_newest_backup_including_manual_ones(tmp_path: Path) -> None:
+    put_backup(tmp_path, "2026-12-12T230000Z", users=1)
+    put_backup(tmp_path, "2026-12-13", users=2)
+    put_backup(tmp_path, "2026-12-13T101010Z", users=9)
+    put(tmp_path, "backups/2026-12-13T235959Z.dump")  # no sidecar
+    result = run(tmp_path, "fetch")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert json.loads((tmp_path / "backup.json").read_text())["counts"]["users"] == 9
 
 
 def test_fetch_rejects_a_dump_that_does_not_match_its_sha256(tmp_path: Path) -> None:
@@ -447,6 +537,50 @@ def test_a_failed_pg_restore_fails(tmp_path: Path) -> None:
     assert "pg_restore" in result.stderr
 
 
+def test_a_failed_pg_restore_prints_no_row_data(tmp_path: Path) -> None:
+    fetched(tmp_path)
+    marker = "MARKER-alice@example.com"
+    lines = [
+        'pg_restore: error: COPY failed for table "users": ERROR:  invalid input syntax'
+        f' for type uuid: "{marker}"',
+        f'CONTEXT:  COPY users, line 1: "{marker}\t2026-01-01"',
+        "pg_restore: error: could not execute query: ERROR:  duplicate key value",
+        f"DETAIL:  Key (email)=({marker}) already exists.",
+        f"Command was: COPY users FROM stdin; -- {marker}",
+    ]
+    log = "\n".join(lines) + "\n"
+    result = run(tmp_path, "restore", BRANCH, FAKE_RESTORE_EXIT="1", FAKE_RESTORE_LOG=log)
+    assert result.returncode != 0
+    output = result.stdout + result.stderr + (tmp_path / "summary.md").read_text()
+    assert marker not in output
+    assert 'pg_restore: error: COPY failed for table "users"' in result.stderr
+    assert "2 error line(s)" in result.stderr
+    assert not (tmp_path / "restore.log").exists()
+
+
+@pytest.mark.parametrize(
+    "query", ["host=evil.example.com", "sslmode=require&hostaddr=10.0.0.1", "service=prod"]
+)
+def test_a_url_with_host_overrides_is_refused(tmp_path: Path, query: str) -> None:
+    fetched(tmp_path)
+    url = f"postgresql://dbx_migrator:{PASSWORD}@{PROD_HOST}/neondb?{query}"
+    result = run(tmp_path, "restore", BRANCH, DATABASE_URL_MIGRATIONS=url)
+    assert result.returncode != 0
+    assert calls(tmp_path, "pg_restore") == []
+    assert run(tmp_path, "dump", DATABASE_URL_MIGRATIONS=url).returncode != 0
+    assert calls(tmp_path, "pg_dump") == []
+
+
+def test_restore_url_keeps_no_query_parameter_of_production(tmp_path: Path) -> None:
+    fetched(tmp_path)
+    url = f"postgresql://dbx_migrator:{PASSWORD}@{PROD_HOST}/neondb?sslmode=require&options=x"
+    result = run(tmp_path, "restore", BRANCH, DATABASE_URL_MIGRATIONS=url, PGHOSTADDR="10.9.9.9")
+    assert result.returncode == 0, result.stdout + result.stderr
+    (restore_call,) = calls(tmp_path, "pg_restore")
+    target = f"postgresql://dbx_migrator:{PASSWORD}@{BRANCH_HOST}/neondb?sslmode=require"
+    assert f"--dbname={target}" in restore_call["args"]
+
+
 @pytest.mark.parametrize(
     "responses",
     [
@@ -483,6 +617,45 @@ def test_restore_without_a_fetched_backup_fails(tmp_path: Path) -> None:
     assert calls(tmp_path, "pg_restore") == []
 
 
+def install_fakes(tmp_path: Path, fingerprint: str) -> str:
+    """curl, gpg and sudo for install-client; returns a PATH that puts them first."""
+    extra = tmp_path / "extra"
+    extra.mkdir()
+    fakes = {
+        "curl": 'for a; do [ "$prev" = -o ] && echo KEY > "$a"; prev=$a; done',
+        "gpg": f'echo "pub:-:4096:1:7FCC7D46ACCC4CF8:::::::"; echo "fpr:::::::::{fingerprint}:"',
+        "sudo": f'echo "$*" >> "{tmp_path}/sudo.log"',
+    }
+    for name, body in fakes.items():
+        (extra / name).write_text(f"#!/bin/sh\n{body}\n")
+        (extra / name).chmod(0o755)
+    return f"{extra}{os.pathsep}{os.environ['PATH']}"
+
+
+def test_install_client_refuses_a_pgdg_key_with_another_fingerprint(tmp_path: Path) -> None:
+    path = install_fakes(tmp_path, "0" * 40)
+    result = run(tmp_path, "install-client", "18", PATH=path, GITHUB_PATH=str(tmp_path / "p"))
+    assert result.returncode != 0
+    assert "fingerprint" in result.stderr
+    assert not (tmp_path / "sudo.log").exists()
+
+
+def test_install_client_installs_the_verified_pgdg_key(tmp_path: Path) -> None:
+    path = install_fakes(tmp_path, "B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8")
+    result = run(tmp_path, "install-client", "18", PATH=path, GITHUB_PATH=str(tmp_path / "p"))
+    assert result.returncode == 0, result.stdout + result.stderr
+    sudo = (tmp_path / "sudo.log").read_text()
+    assert "install -m 644 " in sudo
+    assert "/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc" in sudo
+    assert "curl" not in sudo
+
+
+def test_the_snapshot_dump_does_not_read_the_psql_script(tmp_path: Path) -> None:
+    run(tmp_path, "dump")
+    session = calls(tmp_path, "psql")[0]["script"]
+    assert '\\! "$DBX_BACKUP_SH" _snapshot-dump </dev/null' in session
+
+
 def test_install_client_rejects_a_bad_version(tmp_path: Path) -> None:
     result = run(tmp_path, "install-client", "18; echo hi")
     assert result.returncode != 0
@@ -509,6 +682,20 @@ def test_workflow_runs_daily_and_on_demand_with_a_rehearsal_input() -> None:
     rehearsal = on["workflow_dispatch"]["inputs"]["restore-rehearsal"]
     assert rehearsal["type"] == "boolean"
     assert rehearsal["default"] is False
+    backup = on["workflow_dispatch"]["inputs"]["backup"]
+    assert backup["type"] == "boolean"
+    assert backup["default"] is True
+
+
+def test_a_manual_run_can_skip_the_backup_and_never_overwrites() -> None:
+    job = load()["jobs"]["backup"]
+    assert job["env"]["TAKE_BACKUP"] == "${{ github.event_name == 'schedule' || inputs.backup }}"
+    for step in job["steps"]:
+        if "backup.sh dump" in step.get("run", "") or "backup.sh upload" in step.get("run", ""):
+            assert step["if"] == "env.TAKE_BACKUP == 'true'"
+    upload = next(s for s in job["steps"] if "backup.sh upload" in s.get("run", ""))
+    assert upload["env"]["BACKUP_EVENT"] == "${{ github.event_name }}"
+    assert upload["env"]["AGENTS_PAUSED"] == "${{ vars.AGENTS_PAUSED }}"
 
 
 def test_jobs_use_only_the_production_environment_from_main() -> None:

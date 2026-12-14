@@ -1,12 +1,15 @@
 # Daily production database backup to R2, with an on-demand restore rehearsal (ADR-007, DRO-25).
 #
-# backup (daily, and on every manual run):
-#   pg_dump --format=custom of production in one snapshot -> R2 dbx-prod/backups/YYYY-MM-DD.dump
-#   plus backups/YYYY-MM-DD.json (row counts of users and nodes in that snapshot, sha256, server
-#   version); backups older than 14 days are deleted. Logic lives in scripts/deploy/backup.sh.
+# backup (daily, and on a manual run unless the input `backup` is off):
+#   pg_dump --format=custom of production in one snapshot -> R2 dbx-prod/backups/<stamp>.dump
+#   plus backups/<stamp>.json (row counts of users and nodes in that snapshot, sha256, server
+#   version); <stamp> is YYYY-MM-DD for the schedule and YYYY-MM-DDTHHMMSSZ for a manual run, and
+#   an existing backup is never overwritten. Backups older than 14 days are deleted, except while
+#   AGENTS_PAUSED is true. Logic lives in scripts/deploy/backup.sh.
 # restore-rehearsal (manual run with the input `restore-rehearsal`):
 #   temporary Neon branch ci/restore-<run> from `main` (expires after 2 hours) -> pg_restore of
 #   the latest backup -> row counts must equal the counts recorded at dump time -> branch deleted.
+#   Turn `backup` off to rehearse the existing backups without taking a new one (after damage).
 #   The runbook is docs/runbooks/restore.md.
 #
 # Security: only `production` environment secrets, each in the one step that needs it; the
@@ -24,6 +27,10 @@ on:
         description: "After the backup, restore the latest dump into a temporary Neon branch and compare row counts"
         type: boolean
         default: false
+      backup:
+        description: "Take a fresh backup first (turn off after damage: the rehearsal then uses the existing backups)"
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -55,20 +62,31 @@ jobs:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    env:
+      # Steps are skipped (the job still succeeds) when a manual run turns `backup` off.
+      TAKE_BACKUP: ${{ github.event_name == 'schedule' || inputs.backup }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: env.TAKE_BACKUP == 'true'
         with:
           persist-credentials: false
       - name: Install the Postgres client from PGDG
+        if: env.TAKE_BACKUP == 'true'
         run: scripts/deploy/backup.sh install-client "$PG_MAJOR"
       - name: Dump production
+        if: env.TAKE_BACKUP == 'true'
         env:
           DATABASE_URL_MIGRATIONS: ${{ secrets.DATABASE_URL_MIGRATIONS }}
         run: scripts/deploy/backup.sh dump
       - name: Upload to R2 and delete old backups
+        if: env.TAKE_BACKUP == 'true'
         env:
           BACKUP_R2_ACCESS_KEY_ID: ${{ secrets.BACKUP_R2_ACCESS_KEY_ID }}
           BACKUP_R2_SECRET_ACCESS_KEY: ${{ secrets.BACKUP_R2_SECRET_ACCESS_KEY }}
+          # schedule -> backups/<date>; a manual run gets backups/<date>T<HHMMSS>Z.
+          BACKUP_EVENT: ${{ github.event_name }}
+          # No pruning while the project is paused: keep every backup from before an incident.
+          AGENTS_PAUSED: ${{ vars.AGENTS_PAUSED }}
         run: scripts/deploy/backup.sh upload
       - name: Forget the dump
         if: always()

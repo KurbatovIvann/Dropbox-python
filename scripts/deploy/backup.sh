@@ -9,8 +9,9 @@
 #   backup.sh dump             pg_dump --format=custom of production (DATABASE_URL_MIGRATIONS,
 #                              direct URL) plus a metadata sidecar: row counts of users and nodes
 #                              read in the very snapshot the dump uses, server version, sha256
-#   backup.sh upload           upload backups/<date>.dump, then backups/<date>.json, check them,
-#                              then delete backups older than BACKUP_KEEP_DAYS (R2 keys only)
+#   backup.sh upload           upload backups/<stamp>.dump, check its size, then upload
+#                              backups/<stamp>.json; then delete backups older than
+#                              BACKUP_KEEP_DAYS (R2 keys only; skipped while AGENTS_PAUSED is true)
 #   backup.sh fetch            download the newest backup that has both files; check its sha256
 #   backup.sh restore <br-id>  pg_restore the fetched dump into a temporary Neon branch (never
 #                              production) and compare the row counts with the metadata
@@ -19,10 +20,16 @@
 # rows in it and runs pg_dump --snapshot while that transaction is still open, so the counts are
 # exactly the rows in the dump, whatever production writes meanwhile.
 #
+# Never overwrites a backup: <stamp> is <date> for the scheduled run (BACKUP_EVENT=schedule) and
+# <date>T<HHMMSS>Z for a manual run or when <date> is already taken; an existing key fails the
+# upload. Fetch and pruning read both forms; within a day the plain <date> sorts first.
+#
 # Never prints a connection string, password or key: URLs are masked before anything else
 # runs and are passed only to libpq tools. Results go to the job summary and to annotations
 # (cloud agents cannot read Actions logs, only annotations).
 set -euo pipefail
+# libpq reads these from the environment; hostaddr or a service could send a URL elsewhere.
+unset PGHOST PGHOSTADDR PGSERVICE PGSERVICEFILE PGOPTIONS
 
 SUMMARY=${GITHUB_STEP_SUMMARY:-/dev/null}
 TMP=${RUNNER_TEMP:-$(mktemp -d)}
@@ -31,6 +38,9 @@ META="$TMP/backup.json"
 KEEP_DAYS=${BACKUP_KEEP_DAYS:-14}
 NEON_API=${NEON_API_URL:-https://console.neon.tech/api/v2}
 DATE_RE='^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+STAMP_PAT='[0-9]{4}-[0-9]{2}-[0-9]{2}(T[0-9]{6}Z)?'
+STAMP_RE="^${STAMP_PAT}\$"
+PGDG_FPR=B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8
 BRANCH_RE='^br-[a-z0-9-]+$'
 
 note() { echo "::notice title=backup::$*"; echo "- $*" >>"$SUMMARY"; }
@@ -66,8 +76,15 @@ prod_url() {
   unset DATABASE_URL_MIGRATIONS
   [[ -n "$PROD_URL" ]] || fail "DATABASE_URL_MIGRATIONS is not set in the production environment"
   mask "$PROD_URL"
+  [[ "$(host_of "$PROD_URL")" =~ ^[a-z0-9.-]+$ ]] \
+    || fail "DATABASE_URL_MIGRATIONS must name exactly one host"
   [[ "$(host_of "$PROD_URL")" != *-pooler.* ]] \
     || fail "DATABASE_URL_MIGRATIONS is a pooler host; pg_dump needs the direct URL"
+  # libpq lets these query parameters override the host in the authority.
+  local query=""
+  [[ "$PROD_URL" == *\?* ]] && query=${PROD_URL#*\?}
+  [[ ! "$query" =~ (^|&)(host|hostaddr|service|servicefile)= ]] \
+    || fail "DATABASE_URL_MIGRATIONS must not set host, hostaddr, service or servicefile in its query"
 }
 
 major_of() { "$1" --version | grep -oE '[0-9]+' | head -n1; }
@@ -105,23 +122,35 @@ r2_size() {
   r2 s3api head-object --bucket "$BACKUP_BUCKET" --key "$1" --output json | jq -r '.ContentLength'
 }
 
-# Dates (YYYY-MM-DD) that have both <date>.dump and <date>.json, oldest first. Other keys
-# under the prefix are ignored and never touched.
-complete_dates() {
+# Stamps (<date> or <date>T<HHMMSS>Z) that have both <stamp>.dump and <stamp>.json, oldest
+# first. Other keys under the prefix are ignored and never touched.
+complete_stamps() {
   local keys
   keys=$(r2_keys) || return 1
-  comm -12 \
-    <(sed -nE "s#^${BACKUP_PREFIX}([0-9]{4}-[0-9]{2}-[0-9]{2})\\.dump\$#\\1#p" <<<"$keys" | sort -u) \
-    <(sed -nE "s#^${BACKUP_PREFIX}([0-9]{4}-[0-9]{2}-[0-9]{2})\\.json\$#\\1#p" <<<"$keys" | sort -u)
+  LC_ALL=C comm -12 \
+    <(sed -nE "s#^${BACKUP_PREFIX}(${STAMP_PAT})\\.dump\$#\\1#p" <<<"$keys" | LC_ALL=C sort -u) \
+    <(sed -nE "s#^${BACKUP_PREFIX}(${STAMP_PAT})\\.json\$#\\1#p" <<<"$keys" | LC_ALL=C sort -u)
+}
+
+# taken <keys> <stamp>: true if <stamp>.dump or <stamp>.json is already in <keys>.
+taken() {
+  grep -qxF -e "${BACKUP_PREFIX}$2.dump" -e "${BACKUP_PREFIX}$2.json" <<<"$1"
 }
 
 # ---------------------------------------------------------------- install-client
 install_client() {
-  local major=$1 codename key=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc
+  local major=$1 codename key=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc dl fpr
   [[ "$major" =~ ^[0-9]+$ ]] || fail "not a Postgres major version: '$major'"
   codename=$(. /etc/os-release && echo "$VERSION_CODENAME")
+  # This client later holds the production URL: trust the repository key only by fingerprint.
+  dl=$(mktemp)
+  curl -fsSL -o "$dl" https://www.postgresql.org/media/keys/ACCC4CF8.asc \
+    || fail "could not download the PGDG signing key"
+  fpr=$(gpg --show-keys --with-colons "$dl" | awk -F: '$1 == "fpr" { print $10; exit }')
+  [[ "$fpr" == "$PGDG_FPR" ]] || fail "PGDG signing key has fingerprint '$fpr', want $PGDG_FPR"
   sudo install -d "$(dirname "$key")"
-  sudo curl -fsSL -o "$key" https://www.postgresql.org/media/keys/ACCC4CF8.asc
+  sudo install -m 644 "$dl" "$key"
+  rm -f "$dl"
   echo "deb [signed-by=$key] https://apt.postgresql.org/pub/repos/apt ${codename}-pgdg main" \
     | sudo tee /etc/apt/sources.list.d/pgdg.list >/dev/null
   sudo apt-get update -qq
@@ -155,7 +184,7 @@ SELECT pg_export_snapshot() AS snapshot,
 \setenv DBX_SERVER_VERSION :server_version
 \setenv DBX_USERS :users
 \setenv DBX_NODES :nodes
-\! "$DBX_BACKUP_SH" _snapshot-dump
+\! "$DBX_BACKUP_SH" _snapshot-dump </dev/null
 COMMIT;
 SQL
   unset DBX_BACKUP_URL
@@ -193,27 +222,46 @@ snapshot_dump() {
 upload() {
   need_r2
   [[ -f "$DUMP" && -f "$META" ]] || fail "no dump to upload (run 'dump' first)"
-  local date base size cutoff keys key d removed=0
+  [[ "$KEEP_DAYS" =~ ^[1-9][0-9]*$ ]] || fail "BACKUP_KEEP_DAYS must be a positive whole number"
+  local date created hms stamp base size want keys key d removed=0 cutoff
   date=$(jq -r .date "$META")
   [[ "$date" =~ $DATE_RE ]] || fail "metadata has no valid date"
-  base="${BACKUP_PREFIX}${date}"
-  # The dump first, the sidecar last: a backup counts only once both exist.
+  created=$(jq -r .created_at "$META")
+  [[ "$created" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T([0-9]{2}):([0-9]{2}):([0-9]{2})Z$ ]] \
+    || fail "metadata has no valid created_at"
+  hms="${BASH_REMATCH[1]}${BASH_REMATCH[2]}${BASH_REMATCH[3]}"
+  keys=$(r2_keys) || fail "could not list the backups in R2"
+
+  # Never overwrite a backup. Only the scheduled run writes <date>; a manual run (which may
+  # follow damage) or a scheduled rerun whose <date> is taken gets a key of its own.
+  stamp=$date
+  if [[ "${BACKUP_EVENT:-schedule}" != schedule ]] || taken "$keys" "$stamp"; then
+    stamp="${date}T${hms}Z"
+  fi
+  ! taken "$keys" "$stamp" || fail "backup $stamp already exists in R2; refusing to overwrite it"
+  base="${BACKUP_PREFIX}${stamp}"
+
+  # The dump first and checked, the sidecar last: a backup counts only once both exist.
   r2 s3 cp "$DUMP" "s3://$BACKUP_BUCKET/$base.dump" --only-show-errors \
     || fail "upload of $base.dump to R2 failed"
+  size=$(r2_size "$base.dump") || fail "could not read back $base.dump from R2"
+  want=$(stat -c %s "$DUMP")
+  [[ "$size" == "$want" ]] || fail "$base.dump in R2 is $size bytes, want $want"
   r2 s3 cp "$META" "s3://$BACKUP_BUCKET/$base.json" --only-show-errors \
     --content-type application/json || fail "upload of $base.json to R2 failed"
-  size=$(r2_size "$base.dump") || fail "could not read back $base.dump from R2"
-  [[ "$size" == "$(stat -c %s "$DUMP")" ]] || fail "$base.dump in R2 is $size bytes, want $(stat -c %s "$DUMP")"
   note "uploaded $base.dump ($size bytes) and $base.json to R2 bucket $BACKUP_BUCKET"
 
-  # Keep the newest KEEP_DAYS days (today included). Only <date>.dump / <date>.json keys
+  # While the project is paused (an incident), keep every backup from before it.
+  if [[ "${AGENTS_PAUSED:-}" == true ]]; then
+    note "retention skipped: AGENTS_PAUSED is true"
+    return 0
+  fi
+  # Keep the newest KEEP_DAYS days (today included). Only <stamp>.dump / <stamp>.json keys
   # under the prefix are ever deleted, and never today's.
   cutoff=$(date -u -d "$date -$((KEEP_DAYS - 1)) days" +%F)
-  keys=$(r2_keys) || fail "could not list the backups in R2"
   while IFS= read -r key; do
-    d=${key#"$BACKUP_PREFIX"}
-    d=${d%.*}
-    [[ "$key" =~ ^${BACKUP_PREFIX}[0-9]{4}-[0-9]{2}-[0-9]{2}\.(dump|json)$ ]] || continue
+    [[ "$key" =~ ^${BACKUP_PREFIX}([0-9]{4}-[0-9]{2}-[0-9]{2})(T[0-9]{6}Z)?\.(dump|json)$ ]] || continue
+    d=${BASH_REMATCH[1]}
     [[ "$d" < "$cutoff" && "$d" != "$date" ]] || continue
     r2 s3 rm "s3://$BACKUP_BUCKET/$key" --only-show-errors || fail "could not delete $key"
     removed=$((removed + 1))
@@ -224,10 +272,10 @@ upload() {
 # ---------------------------------------------------------------- fetch
 fetch() {
   need_r2
-  local date base
-  date=$(complete_dates | tail -n1)
-  [[ "$date" =~ $DATE_RE ]] || fail "no complete backup (<date>.dump + <date>.json) in R2"
-  base="${BACKUP_PREFIX}${date}"
+  local stamp base
+  stamp=$(complete_stamps | tail -n1)
+  [[ "$stamp" =~ $STAMP_RE ]] || fail "no complete backup (<stamp>.dump + <stamp>.json) in R2"
+  base="${BACKUP_PREFIX}${stamp}"
   rm -f "$DUMP" "$META"
   r2 s3 cp "s3://$BACKUP_BUCKET/$base.dump" "$DUMP" --only-show-errors || fail "download of $base.dump failed"
   r2 s3 cp "s3://$BACKUP_BUCKET/$base.json" "$META" --only-show-errors || fail "download of $base.json failed"
@@ -256,6 +304,7 @@ neon_get() {
 
 restore() {
   local id=$1 url branch prod_host host target counts users nodes want_users want_nodes
+  local userinfo rest db errors
   [[ "$id" =~ $BRANCH_RE ]] || fail "not a Neon branch id: '$id'"
   : "${NEON_API_KEY:?NEON_API_KEY is not set}" "${NEON_PROJECT_ID:?NEON_PROJECT_ID is not set}"
   [[ -f "$DUMP" && -f "$META" ]] || fail "no fetched backup to restore (run 'fetch' first)"
@@ -276,15 +325,35 @@ restore() {
     || fail "refusing to restore: the branch endpoint is the production host"
 
   # A Neon branch copies the roles and passwords of its parent, so the DDL role (owner of the
-  # tables) signs in with the same credentials on the branch host.
-  target=${url/"@$prod_host"/"@$host"}
+  # tables) signs in with the same credentials on the branch host. The URL is rebuilt from
+  # user info, branch host and database name only: no query parameter of the production URL
+  # (host=, hostaddr=, service=, ...) can carry over and send the restore elsewhere.
+  rest=${url#*://}
+  userinfo=${rest%%@*}
+  rest=${rest#*@}
+  db=neondb
+  if [[ "$rest" == */* ]]; then
+    db=${rest#*/}
+    db=${db%%\?*}
+  fi
+  [[ "$db" =~ ^[A-Za-z0-9_]+$ ]] || fail "DATABASE_URL_MIGRATIONS has an unexpected database name"
+  target="postgresql://${userinfo}@${host}/${db}?sslmode=require"
   [[ "$(host_of "$target")" == "$host" ]] || fail "could not point the URL at branch $id"
   mask "$target"
 
   # --clean drops the branch's copy of every object in the dump first, so the rows after the
-  # restore come from the dump alone.
-  pg_restore --clean --if-exists --single-transaction --exit-on-error --dbname="$target" "$DUMP" \
-    >"$TMP/restore.log" 2>&1 || { tail -n 20 "$TMP/restore.log"; fail "pg_restore into branch $id failed"; }
+  # restore come from the dump alone. Its log is never printed: server messages (ERROR,
+  # DETAIL, CONTEXT) can quote row data, and the Actions log is public.
+  if ! pg_restore --clean --if-exists --single-transaction --exit-on-error --dbname="$target" \
+    "$DUMP" >"$TMP/restore.log" 2>&1; then
+    errors=$(grep -c '^pg_restore: error:' "$TMP/restore.log" || true)
+    { grep -E '^pg_restore: error:' "$TMP/restore.log" \
+      | sed -E 's/:? *(ERROR|FATAL|DETAIL|CONTEXT|HINT|STATEMENT|LINE [0-9]+):.*$//' \
+      | head -n 5 | cut -c1-160 >&2; } || true
+    rm -f "$TMP/restore.log"
+    fail "pg_restore into branch $id failed ($errors error line(s); server messages are not printed)"
+  fi
+  rm -f "$TMP/restore.log"
   counts=$(psql -X -A -t -v ON_ERROR_STOP=1 --dbname="$target" \
     -c "SELECT (SELECT count(*) FROM users) || ' ' || (SELECT count(*) FROM nodes)") \
     || fail "could not count rows on branch $id"
