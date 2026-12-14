@@ -1,0 +1,137 @@
+# Daily production database backup to R2, with an on-demand restore rehearsal (ADR-007, DRO-25).
+#
+# backup (daily, and on a manual run unless the input `backup` is off):
+#   pg_dump --format=custom of production in one snapshot -> R2 dbx-prod/backups/<stamp>.dump
+#   plus backups/<stamp>.json (row counts of users and nodes in that snapshot, sha256, server
+#   version); <stamp> is YYYY-MM-DD for the schedule and YYYY-MM-DDTHHMMSSZ for a manual run, and
+#   an existing backup is never overwritten. Backups older than 14 days are deleted, except while
+#   AGENTS_PAUSED is true. Logic lives in scripts/deploy/backup.sh.
+# restore-rehearsal (manual run with the input `restore-rehearsal`):
+#   temporary Neon branch ci/restore-<run> from `main` (expires after 2 hours) -> pg_restore of
+#   the latest backup -> row counts must equal the counts recorded at dump time -> branch deleted.
+#   Turn `backup` off to rehearse the existing backups without taking a new one (after damage).
+#   The runbook is docs/runbooks/restore.md.
+#
+# Security: only `production` environment secrets, each in the one step that needs it; the
+# database URL is masked before use and never printed. The environment accepts runs from main
+# only; schedules always run on main.
+name: backup
+
+on:
+  schedule:
+    # Daily at 03:17 UTC (off the hour: GitHub delays scheduled runs at :00).
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+    inputs:
+      restore-rehearsal:
+        description: "After the backup, restore the latest dump into a temporary Neon branch and compare row counts"
+        type: boolean
+        default: false
+      backup:
+        description: "Take a fresh backup first (turn off after damage: the rehearsal then uses the existing backups)"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+# One backup at a time; a running dump is never cancelled.
+concurrency:
+  group: production-backup
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  # pg_dump must be at least the server's major version (the script checks); Neon runs 17 or
+  # 18, and pg_dump 18 reads both.
+  PG_MAJOR: "18"
+  R2_ENDPOINT: https://49276fd4d6b30c86d5f5d066739fb2e0.r2.cloudflarestorage.com
+  BACKUP_BUCKET: dbx-prod
+  BACKUP_PREFIX: backups/
+  BACKUP_KEEP_DAYS: "14"
+
+jobs:
+  backup:
+    name: backup
+    environment: production
+    # Not gated by AGENTS_PAUSED: the kill switch stops agents, and a backup only reads
+    # production; stopping it during an incident would remove the way back.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      # Steps are skipped (the job still succeeds) when a manual run turns `backup` off.
+      TAKE_BACKUP: ${{ github.event_name == 'schedule' || inputs.backup }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: env.TAKE_BACKUP == 'true'
+        with:
+          persist-credentials: false
+      - name: Install the Postgres client from PGDG
+        if: env.TAKE_BACKUP == 'true'
+        run: scripts/deploy/backup.sh install-client "$PG_MAJOR"
+      - name: Dump production
+        if: env.TAKE_BACKUP == 'true'
+        env:
+          DATABASE_URL_MIGRATIONS: ${{ secrets.DATABASE_URL_MIGRATIONS }}
+        run: scripts/deploy/backup.sh dump
+      - name: Upload to R2 and delete old backups
+        if: env.TAKE_BACKUP == 'true'
+        env:
+          BACKUP_R2_ACCESS_KEY_ID: ${{ secrets.BACKUP_R2_ACCESS_KEY_ID }}
+          BACKUP_R2_SECRET_ACCESS_KEY: ${{ secrets.BACKUP_R2_SECRET_ACCESS_KEY }}
+          # schedule -> backups/<date>; a manual run gets backups/<date>T<HHMMSS>Z.
+          BACKUP_EVENT: ${{ github.event_name }}
+          # No pruning while the project is paused: keep every backup from before an incident.
+          AGENTS_PAUSED: ${{ vars.AGENTS_PAUSED }}
+        run: scripts/deploy/backup.sh upload
+      - name: Forget the dump
+        if: always()
+        run: rm -f "$RUNNER_TEMP/backup.dump" "$RUNNER_TEMP/backup.dump.ok" "$RUNNER_TEMP/backup.json" "$RUNNER_TEMP/backup.counts"
+
+  restore-rehearsal:
+    name: restore-rehearsal
+    needs: backup
+    environment: production
+    # Creates and deletes Neon branches, so it honours the agent kill switch.
+    if: inputs.restore-rehearsal && github.ref == 'refs/heads/main' && vars.AGENTS_PAUSED != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      NEON_PROJECT_ID: ${{ vars.NEON_PROJECT_ID }}
+      # Unique per run and attempt; cleanup finds it by name even if create failed half-way.
+      NEON_BRANCH_NAME: ci/restore-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the Postgres client from PGDG
+        run: scripts/deploy/backup.sh install-client "$PG_MAJOR"
+      - name: Fetch the latest backup from R2
+        env:
+          BACKUP_R2_ACCESS_KEY_ID: ${{ secrets.BACKUP_R2_ACCESS_KEY_ID }}
+          BACKUP_R2_SECRET_ACCESS_KEY: ${{ secrets.BACKUP_R2_SECRET_ACCESS_KEY }}
+        run: scripts/deploy/backup.sh fetch
+      - id: branch
+        name: Create a temporary Neon branch from main
+        env:
+          NEON_API_KEY: ${{ secrets.NEON_API_KEY }}
+          NEON_SEED_BRANCH: main
+        run: .github/scripts/neon-ci-branch.sh create "$NEON_BRANCH_NAME"
+      - name: Restore into the branch and compare row counts
+        env:
+          NEON_API_KEY: ${{ secrets.NEON_API_KEY }}
+          DATABASE_URL_MIGRATIONS: ${{ secrets.DATABASE_URL_MIGRATIONS }}
+          BRANCH_ID: ${{ steps.branch.outputs.branch_id }}
+        run: scripts/deploy/backup.sh restore "$BRANCH_ID"
+      - name: Delete the Neon branch
+        if: always()
+        env:
+          NEON_API_KEY: ${{ secrets.NEON_API_KEY }}
+        run: .github/scripts/neon-ci-branch.sh delete "$NEON_BRANCH_NAME"
+      - name: Forget the dump
+        if: always()
+        run: rm -f "$RUNNER_TEMP/backup.dump" "$RUNNER_TEMP/backup.json"
