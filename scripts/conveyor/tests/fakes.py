@@ -20,10 +20,13 @@ class FakeHost:
     root: Path
     paused: list[bool] = field(default_factory=lambda: [False])
     pick: SessionResult = field(default_factory=lambda: ok("Taking DRO-12.\n" + CLAIM_JSON))
-    implement: SessionResult = field(default_factory=lambda: ok("PR opened"))
+    claim: SessionResult = field(default_factory=lambda: ok("Claimed.\nCLAIMED"))
+    implement: SessionResult = field(default_factory=lambda: ok("Committed"))
     report: SessionResult = field(default_factory=lambda: ok("DONE"))
     pr: str | None = "https://github.com/o/r/pull/9"
     worktree_error: Exception | None = None
+    push_error: Exception | None = None
+    fingerprints: list[str] = field(default_factory=lambda: ["same"])
     sessions: list[Session] = field(default_factory=list)
     calls: list[str] = field(default_factory=list)
 
@@ -37,12 +40,23 @@ class FakeHost:
             raise self.worktree_error
         return self.root / branch
 
+    def git_fingerprint(self) -> str:
+        return self.fingerprints.pop(0) if len(self.fingerprints) > 1 else self.fingerprints[0]
+
+    def push_branch(self, worktree: Path, branch: str) -> None:
+        self.calls.append(f"push {branch}")
+        if self.push_error:
+            raise self.push_error
+
     def run_session(self, session: Session) -> SessionResult:
         self.sessions.append(session)
-        if "only picks" in session.prompt:
+        if "only READS" in session.prompt:
             self.calls.append("pick")
             return self.pick
-        if "ended without a pull request" in session.prompt:
+        if session.prompt.startswith("You run headless, started by the conveyor (DRO-74). Claim"):
+            self.calls.append("claim")
+            return self.claim
+        if "stopped without a pull request" in session.prompt:
             self.calls.append("report")
             return self.report
         self.calls.append("implement")

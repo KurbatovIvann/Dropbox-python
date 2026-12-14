@@ -53,6 +53,7 @@ POLICY = Policy.load(ROOT / "policy" / "tiers.yml")
         ("scripts/merge_policy/decide.py", Tier.CRITICAL),
         ("scripts/merge_policy/tests/test_decide.py", Tier.CRITICAL),
         ("scripts/deploy/promote.sh", Tier.CRITICAL),
+        ("scripts/conveyor/config.py", Tier.CRITICAL),
         ("Makefile", Tier.CRITICAL),
         ("vercel.json", Tier.CRITICAL),
         ("backend/migrations/contract/0003_drop_legacy_name.py", Tier.CRITICAL),

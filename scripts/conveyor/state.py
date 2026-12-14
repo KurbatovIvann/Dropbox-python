@@ -5,7 +5,7 @@ from __future__ import annotations
 import fcntl
 import json
 import os
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -41,18 +41,55 @@ class RunLog:
         with self.path.open("a", encoding="utf-8") as f:
             f.write(json.dumps(record, sort_keys=True) + "\n")
 
-    def sessions_today(self, now: datetime | None = None) -> int:
-        """Sessions started today (UTC). Started, not finished: a crashed run still counts."""
+    def records(self) -> list[dict[str, Any]]:
+        """All records; a torn line becomes {"event": "torn"}."""
         if not self.path.exists():
-            return 0
-        today = (now or datetime.now(UTC)).date().isoformat()
-        count = 0
+            return []
+        out: list[dict[str, Any]] = []
         for line in self.path.read_text(encoding="utf-8").splitlines():
             try:
                 rec = json.loads(line)
             except ValueError:
-                count += 1  # a torn line counts against the cap, never for it
-                continue
-            if rec.get("event") == "session_start" and str(rec.get("at", "")).startswith(today):
+                rec = None
+            out.append(rec if isinstance(rec, dict) else {"event": "torn"})
+        return out
+
+    def sessions_today(
+        self, stages: Collection[str] | None = None, now: datetime | None = None
+    ) -> int:
+        """Sessions started today (UTC), optionally only of `stages`. Started, not finished: a
+        crashed run still counts. A torn line counts against every cap, never for it."""
+        today = (now or datetime.now(UTC)).date().isoformat()
+        count = 0
+        for rec in self.records():
+            if rec["event"] == "torn" or (
+                rec["event"] == "session_start"
+                and str(rec.get("at", "")).startswith(today)
+                and (stages is None or rec.get("stage") in stages)
+            ):
                 count += 1
         return count
+
+    def last_idle_pick(self) -> datetime | None:
+        """When the latest pick answered NONE, if the latest pick did."""
+        picks = [r for r in self.records() if r["event"] == "pick_answer"]
+        if not picks or picks[-1].get("answer") != "none":
+            return None
+        try:
+            return datetime.fromisoformat(str(picks[-1]["at"]))
+        except (KeyError, ValueError):
+            return None
+
+    def pending_claim(self) -> tuple[str, str] | None:
+        """(issue, branch) of a claim that never got an Implementer session or a needs-human,
+        e.g. because the kill switch was turned on right after the claim. Oldest first."""
+        pending: dict[str, str] = {}
+        for rec in self.records():
+            issue = str(rec.get("issue", ""))
+            if rec["event"] == "claimed":
+                pending[issue] = str(rec.get("branch", ""))
+            elif rec["event"] in {"needs_human", "needs_human_failed"} or (
+                rec["event"] == "session_start" and rec.get("stage") == "implement"
+            ):
+                pending.pop(issue, None)
+        return next(iter(pending.items()), None)

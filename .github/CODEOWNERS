@@ -9,6 +9,7 @@
 /policy/                        @KurbatovIvann
 /scripts/merge_policy/          @KurbatovIvann
 /scripts/deploy/                @KurbatovIvann
+/scripts/conveyor/              @KurbatovIvann
 /Makefile                       @KurbatovIvann
 /vercel.json                    @KurbatovIvann
 /backend/migrations/contract/   @KurbatovIvann
