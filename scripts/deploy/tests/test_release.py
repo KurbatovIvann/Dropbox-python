@@ -479,3 +479,18 @@ def test_deploy_workflow_gates_before_migrating_and_tags_only_after_success() ->
     publish_step = tag_job["steps"][-1]
     assert "python -m deploy.release publish" in publish_step["run"]
     assert publish_step["env"]["VERSION"] == "${{ needs.release-gate.outputs.version }}"
+
+
+def test_deploy_drops_the_microsoft_apt_source_before_the_browser_install() -> None:
+    """DRO-86: a broken packages.microsoft.com source must not fail `playwright --with-deps`."""
+    wf = yaml.safe_load((ROOT / ".github" / "workflows" / "deploy.yml").read_text())
+    names = [step.get("name", "") for step in wf["jobs"]["deploy"]["steps"]]
+    drop = names.index("Drop the runner's Microsoft apt source")
+    assert drop + 1 == names.index("Install Playwright Chromium")
+    run = wf["jobs"]["deploy"]["steps"][drop]["run"]
+    # Compare whole lines (not a substring check) so the source selector cannot silently widen.
+    lines = [line.strip() for line in run.splitlines()]
+    assert lines[0] == (
+        "mapfile -t ms < <(grep -rlF packages.microsoft.com /etc/apt/sources.list.d/ "
+        "2>/dev/null || true)"
+    )
