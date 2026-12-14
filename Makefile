@@ -18,7 +18,7 @@ FE := $(PNPM) --dir $(FE_DIR)
         fe-install fe-format fe-format-check fe-lint fe-typecheck fe-test fe-check fe-check-fast \
         fe-build fe-dev fe-e2e fe-e2e-install fe-smoke fe-smoke-user \
         lint typecheck test-backend test-frontend security sec-secrets be-audit fe-audit \
-        hooks-install be-fix-files fe-fix-files sec-secrets-staged conveyor conveyor-dry-run
+        hooks-install be-fix-files fe-fix-files sec-secrets-staged conveyor conveyor-dry-run conveyor-trust
 
 help: ## Show available targets
 	@grep -hE '^[a-zA-Z_-]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "}; {printf "  %-18s %s\n", $$1, $$2}'
@@ -160,6 +160,8 @@ conveyor: ## Run one conveyor pass (claims at most one issue)
 	$(CONVEYOR)
 conveyor-dry-run: ## Print what the conveyor would claim; change nothing
 	$(CONVEYOR) --dry-run
+conveyor-trust: ## After reviewing a change to git config, hooks or scripts/conveyor, trust it
+	$(CONVEYOR) --trust
 
 # ---------------------------------------------------------------- CI gates
 # One target per required CI check (.github/workflows/ci.yml, DRO-8). The CI job names equal

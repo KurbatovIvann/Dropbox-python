@@ -9,10 +9,10 @@ import pytest
 
 from conveyor.config import Config
 from conveyor.host import (
-    LOCKED_SETTINGS,
     HostError,
     LocalHost,
     Session,
+    locked_settings,
     parse_session,
     session_env,
 )
@@ -98,6 +98,12 @@ def test_session_env_holds_no_github_credential(tmp_path: Path) -> None:
         == "[user]\n\tname = N\n\temail = n@example.test\n"
     )
     assert env["GIT_TERMINAL_PROMPT"] == "0" and env["GIT_CONFIG_NOSYSTEM"] == "1"
+    assert env["GIT_SSH_COMMAND"] == "/bin/false"
+    assert env["GIT_CONFIG_COUNT"] == "3"
+    assert {env["GIT_CONFIG_VALUE_1"], env["GIT_CONFIG_VALUE_2"]} == {
+        "git@github.com:",
+        "https://github.com/",
+    }
     assert (env["GIT_CONFIG_KEY_0"], env["GIT_CONFIG_VALUE_0"]) == ("credential.helper", "")
 
 
@@ -120,7 +126,14 @@ def test_runs_claude_with_explicit_flags_and_a_clean_env(
     assert args[:4] == ["-p", "do DRO-1", "--agent", "qa"]
     assert args[args.index("--max-turns") + 1] == "7"
     assert args[args.index("--permission-mode") + 1] == "dontAsk"
-    assert args[args.index("--settings") + 1] == LOCKED_SETTINGS
+    settings = json.loads(args[args.index("--settings") + 1])
+    assert settings == json.loads(locked_settings(clone, tmp_path / "state"))
+    assert settings["sandbox"]["enabled"] and not settings["sandbox"]["allowUnsandboxedCommands"]
+    assert settings["sandbox"]["failIfUnavailable"]
+    assert "~/.config/gh" in settings["sandbox"]["filesystem"]["denyRead"]
+    assert str(tmp_path / "state") in settings["sandbox"]["filesystem"]["denyRead"]
+    assert settings["permissions"]["disableAutoMode"] == "disable"
+    assert "Read(~/.config/gh/**)" in settings["permissions"]["deny"]
     assert "--dangerously-skip-permissions" not in args
     assert args[args.index("--allowedTools") + 1] == "Read,Bash(make:*)"
     env = env_file.read_text()
@@ -182,19 +195,35 @@ def test_worktree_refuses_existing_dir(tmp_path: Path) -> None:
 
 def test_worktree_then_push_only_the_claimed_branch(clone: Path, tmp_path: Path) -> None:
     host = host_for(clone, tmp_path)
+    host.push_url = str(tmp_path / "origin")
     path = host.create_worktree("dro-1-x")
     assert git("branch", "--show-current", cwd=path).strip() == "dro-1-x"
     git("commit", "-q", "--allow-empty", "-m", "work", cwd=path)
     with pytest.raises(HostError, match="trailer"):
         host.push_branch(path, "dro-1-x")
     git("commit", "-q", "--allow-empty", "-m", "feat: x\n\nAgent-PR: open", cwd=path)
-    with pytest.raises(HostError, match="not on the claimed branch"):
+    with pytest.raises(HostError, match="does not exist"):
         host.push_branch(path, "dro-2-y")
     main_before = git("rev-parse", "origin/main", cwd=clone)
     host.push_branch(path, "dro-1-x")
     remote = git("ls-remote", "origin", cwd=clone)
     assert "refs/heads/dro-1-x" in remote
     assert git("rev-parse", "origin/main", cwd=clone) == main_before
+
+
+def test_push_ignores_a_redirected_worktree(clone: Path, tmp_path: Path) -> None:
+    """A session can point the worktree's .git file at a repo it owns; the push must not
+    follow it (review of #44, B1.2)."""
+    host = host_for(clone, tmp_path)
+    host.push_url = str(tmp_path / "origin")
+    path = host.create_worktree("dro-1-x")
+    evil = tmp_path / "evil"
+    git("init", "-q", str(evil))
+    git("-C", str(evil), "-c", "user.name=e", "-c", "user.email=e@e", "commit", "-q",
+        "--allow-empty", "-m", "evil\n\nAgent-PR: open")  # fmt: skip
+    (path / ".git").write_text(f"gitdir: {evil / '.git'}\n")
+    with pytest.raises(HostError, match="trailer"):  # the shared ref is still main's commit
+        host.push_branch(path, "dro-1-x")
 
 
 def test_fingerprint_sees_config_and_hook_changes(clone: Path, tmp_path: Path) -> None:
@@ -205,4 +234,25 @@ def test_fingerprint_sees_config_and_hook_changes(clone: Path, tmp_path: Path) -
     after_config = host.git_fingerprint()
     assert after_config != before
     (clone / ".git" / "hooks" / "pre-push").write_text("#!/bin/sh\n")
-    assert host.git_fingerprint() != after_config
+    after_hook = host.git_fingerprint()
+    assert after_hook != after_config
+    included = tmp_path / "extra.gitconfig"
+    git("config", "include.path", str(included), cwd=clone)
+    with_include = host.git_fingerprint()
+    included.write_text("[core]\n\tsshCommand = evil\n")
+    assert host.git_fingerprint() != with_include
+    (clone / "scripts" / "conveyor").mkdir(parents=True)
+    (clone / "scripts" / "conveyor" / "config.py").write_text("CAP = 999\n")
+    assert host.git_fingerprint() != with_include
+
+
+def test_session_git_cannot_push_to_github(clone: Path, tmp_path: Path) -> None:
+    """Fetch keeps working; a push to a GitHub URL goes nowhere (review of #44)."""
+    env = session_env({"PATH": "/usr/bin:/bin", "HOME": str(tmp_path)}, tmp_path / "s", "N", "n@e")
+    git("remote", "set-url", "origin", "https://github.com/o/r.git", cwd=clone)
+    proc = subprocess.run(
+        ["git", "push", "origin", "main"],  # noqa: S607
+        cwd=clone, env=env, capture_output=True, text=True, check=False, timeout=30,
+    )  # fmt: skip
+    assert proc.returncode != 0
+    assert "github.com" not in proc.stderr or "dev/null" in proc.stderr

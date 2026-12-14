@@ -53,6 +53,7 @@ def test_picks_claims_implements_and_pushes(cfg: Config, tmp_path: Path) -> None
     assert not any("gh" in t for t in implement.tools)
     assert implement.max_turns == cfg.max_turns and implement.timeout_s == cfg.timeout_s
     assert events(cfg) == [
+        "trusted",
         *["session_start", "session_end", "pick_answer"],
         *["session_start", "session_end", "claimed"],
         *["session_start", "session_end", "pushed", "outcome"],
@@ -116,7 +117,7 @@ def test_kill_switch(cfg: Config, tmp_path: Path, paused: list[bool]) -> None:
 
 
 def test_claim_paused_then_resumed_on_the_next_pass(cfg: Config, tmp_path: Path) -> None:
-    first = FakeHost(tmp_path, paused=[False, True])
+    first = FakeHost(tmp_path, paused=[False, False, True])
     run(cfg, first)
     assert first.calls == ["pick", "claim"]
     assert RunLog(cfg.state_dir).pending_claim() == ("DRO-12", BRANCH)
@@ -127,18 +128,37 @@ def test_claim_paused_then_resumed_on_the_next_pass(cfg: Config, tmp_path: Path)
     assert RunLog(cfg.state_dir).pending_claim() is None
 
 
-def test_kill_switch_before_push(cfg: Config, tmp_path: Path) -> None:
-    host = FakeHost(tmp_path, paused=[False, False, True])
+def test_kill_switch_before_claim(cfg: Config, tmp_path: Path) -> None:
+    host = FakeHost(tmp_path, paused=[False, True])
     out = run(cfg, host)
-    assert "not pushed" in out[-2] and out[-1] == "exit 0"
+    assert "paused before claiming" in out[0] and host.calls == ["pick"]
+
+
+def test_kill_switch_before_push_then_resume_the_push(cfg: Config, tmp_path: Path) -> None:
+    host = FakeHost(tmp_path, paused=[False, False, False, True])
+    out = run(cfg, host)
+    assert "not pushed yet" in out[-2] and out[-1] == "exit 0"
     assert host.calls[-1] == "implement"
+    assert RunLog(cfg.state_dir).pending_push() == ("DRO-12", BRANCH)
+    later = FakeHost(tmp_path)
+    out = run(cfg, later)
+    assert out[0].startswith("resuming DRO-12: implemented earlier")
+    assert later.calls == [f"push {BRANCH}", f"pr {BRANCH}"]
+    assert RunLog(cfg.state_dir).pending_push() is None
+    assert RunLog(cfg.state_dir).pending_claim() is None
+
+
+def test_skipped_claim_backs_off(cfg: Config, tmp_path: Path) -> None:
+    run(cfg, FakeHost(tmp_path, claim=ok("SKIPPED")))
+    host = FakeHost(tmp_path)
+    assert "backing off" in run(cfg, host)[0] and host.calls == []
 
 
 def test_changed_git_config_blocks_the_push(cfg: Config, tmp_path: Path) -> None:
-    host = FakeHost(tmp_path, fingerprints=["before", "after"])
+    host = FakeHost(tmp_path, fingerprints=["trusted", "before", "after"])
     assert run(cfg, host)[-1] == "exit 1"
     assert host.calls[-1] == "report" and not any(c.startswith("push") for c in host.calls)
-    assert "git config or hooks changed" in host.sessions[-1].prompt
+    assert "conveyor code changed during the session" in host.sessions[-1].prompt
 
 
 def test_refused_push_means_needs_human(cfg: Config, tmp_path: Path) -> None:
@@ -146,6 +166,17 @@ def test_refused_push_means_needs_human(cfg: Config, tmp_path: Path) -> None:
     assert run(cfg, host)[-1] == "exit 1"
     assert host.calls[-2:] == [f"push {BRANCH}", "report"]
     assert "push_refused" in events(cfg)
+
+
+def test_untrusted_change_stops_the_next_pass(cfg: Config, tmp_path: Path) -> None:
+    run(cfg, FakeHost(tmp_path, fingerprints=["trusted", "before", "after"]))
+    host = FakeHost(tmp_path, fingerprints=["after"])
+    out = run(cfg, host)
+    assert "make conveyor-trust" in out[0] and out[-1] == "exit 0"
+    assert host.calls == [] and events(cfg)[-1] == "untrusted"
+    Conveyor(cfg, host, RunLog(cfg.state_dir), print).trust()
+    run(cfg, host)
+    assert host.calls[0] == "pick"
 
 
 def test_dry_run_is_read_only_and_writes_nothing(cfg: Config, tmp_path: Path) -> None:

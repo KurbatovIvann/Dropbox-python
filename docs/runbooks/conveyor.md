@@ -11,7 +11,19 @@ the session cap, `AGENTS_PAUSED`, worktrees, the push, timeouts and the run log.
 agent, an empty `GH_CONFIG_DIR`, a git config with only the author, and no credential helper.
 They get no `gh` tool. Only the program, outside any session, uses Ivan's `gh` and git
 credentials: to read `AGENTS_PAUSED`, push the claimed branch and look up its PR. Every session
-also gets `--settings` that disable bypass and auto mode, so no settings file can widen it.
+also gets `--settings` (command-line settings outrank user and project files) that:
+
+- disable bypass and auto mode;
+- keep the file tools inside the working directory and deny `Read` of `~/.config/gh`, `~/.ssh`,
+  `~/.git-credentials`, `~/.claude`, `~/.aws`, the conveyor state and the checkout's
+  `scripts/` and `Makefile`;
+- run Bash in the Claude Code sandbox with `failIfUnavailable` and no unsandboxed fallback:
+  the same paths are unreadable, writes are allowed only in the worktree, the shared `.git`
+  (never its `config` or `hooks`), `~/.cache` and pnpm's store, and the network reaches only
+  `pypi.org`, `files.pythonhosted.org` and `registry.npmjs.org`.
+
+Git inside a session cannot reach GitHub either: SSH is `/bin/false`, there is no credential
+helper or askpass, and `pushInsteadOf` sends pushes to GitHub to `/dev/null`.
 
 ## What one pass does
 
@@ -22,36 +34,47 @@ also gets `--settings` that disable bypass and auto mode, so no settings file ca
    `false`, the pass prints why and exits without any write. **The variable must exist and be
    `false`**: missing or unreadable counts as paused. The Linear label `agents-paused` is checked
    by each session before any Linear write.
-2. **Budgets.** Work sessions (claim, implement, report) have a daily cap, and a pass needs
+2. **Trust latch.** The program hashes the files that steer its own git commands or its code:
+   the checkout's `.git/config`, `~/.gitconfig`, the XDG git config, every file they
+   `include`, `.git/hooks/*`, worktree `config.worktree` files, `scripts/conveyor/**` and the
+   `Makefile`. It reads them as files and runs no git before the check. The first pass records
+   the hash in `<state_dir>/trusted.fingerprint`; a later pass with a different hash exits
+   without any write until Ivan reviews the change and runs `make conveyor-trust`.
+3. **Budgets.** Work sessions (claim, implement, report) have a daily cap, and a pass needs
    room for all three. Pick sessions have their own cap, and after a pick that found nothing
-   the next passes back off for `idle_backoff_s`, so idle polls cannot use up the day.
-3. **Resume.** If an earlier pass claimed an issue and then stopped on the kill switch, this
-   pass continues with that issue (step 6) instead of picking a new one.
-4. **Pick** (read-only session, `claude -p --agent implementer`, Linear read tools only). It
+   or a claim that answered `SKIPPED`, the next passes back off for `idle_backoff_s`, so idle
+   polls cannot use up the day.
+4. **Resume.** If an earlier pass stopped on the kill switch after the Implementer finished
+   (`push_pending`), this pass goes straight to the push (step 9). If it stopped after the
+   claim, it continues at the worktree (step 7). A claim is never left without its work.
+5. **Pick** (read-only session, `claude -p --agent implementer`, Linear read tools only). It
    names the next eligible issue per Agent conventions §3 (Todo, `agent-ready`, no
    `needs-human`, no assignee or claim comment, blockers Done, fewer than two In Progress).
    Its final line is `NONE` or `{"issue": "DRO-<n>", "branch": "dro-<n>-<slug>"}`; the program
    validates both strictly. A bad answer stops the pass; nothing was written.
-5. **Claim** (session with Linear `save_issue`/`save_comment` only). Re-checks eligibility and
+6. **Claim.** The program re-checks `AGENTS_PAUSED`, then a session with only Linear `save_issue`/`save_comment` re-checks eligibility and
    the `agents-paused` label, moves exactly that issue to In Progress, assigns itself and posts
    `**Claim · Implementer** · branch dro-<n>-<slug>`; answers `CLAIMED` or `SKIPPED`. Any other
-   ending goes to a human (step 9), because the program already knows the issue.
-6. **Worktree.** Re-checks `AGENTS_PAUSED`, then
-   `git worktree add -b <branch> <worktree_dir>/<branch> origin/main`.
-7. **Implementer** in the worktree with `--max-turns`, `--permission-mode dontAsk`,
+   ending goes to a human (step 10), because the program already knows the issue.
+7. **Worktree.** Re-checks `AGENTS_PAUSED`, then
+   `git -c core.hooksPath=/dev/null -c core.fsmonitor=false worktree add -b <branch> <worktree_dir>/<branch> origin/main`.
+8. **Implementer** in the worktree (it first checks that its claim still stands) with `--max-turns`, `--permission-mode dontAsk`,
    an explicit `--allowedTools` list and a wall-clock timeout. It only commits; the last commit
    carries the trailer `Agent-PR: open`.
-8. **Push.** The program re-checks `AGENTS_PAUSED`, refuses if any git config or hook file
-   changed during the session (hash of the repo config, `~/.gitconfig`, `.git/hooks`), checks
-   that HEAD is on the claimed branch with the trailer, then runs
-   `git push --no-verify origin refs/heads/<branch>:refs/heads/<branch>` (never `main`). The
-   agent-pr relay opens the draft PR.
-9. **Outcome.** Waits up to `pr_wait_s` for the PR and logs the outcome. Without a PR, a small
+9. **Push.** The program re-checks `AGENTS_PAUSED` (paused → logs `push_pending` and stops;
+   the next pass resumes here), refuses if the trust hash changed during the session, and
+   trusts nothing in the worktree: from the main checkout it resolves `refs/heads/<branch>` to a
+   sha, checks the trailer on that commit, and pushes `git push --no-verify <sha>:refs/heads/<branch>`
+   to the fixed URL `https://github.com/KurbatovIvann/Dropbox-python.git` with hooks and
+   fsmonitor off (never `main`). A push timeout is a refused push. The agent-pr relay opens
+   the draft PR.
+10. **Outcome.** Waits up to `pr_wait_s` for the PR and logs the outcome. Without a PR, a small
    report session (Linear write tools only) adds `needs-human` with one handoff comment that
    names the reason (fixed wording and the CLI's result type, never session output). It writes
    nothing if the issue already has `needs-human` or a handoff newer than the claim.
 
 A second pass started while one runs exits at once (lock file `conveyor.lock`).
+`make conveyor-trust` records the current hash after a reviewed change (step 2).
 `make conveyor-dry-run` runs only the read-only pick session and prints what it would claim; it
 writes nothing, not even the run log, and ignores the idle back-off. Linear sessions always run
 with `--permission-mode dontAsk`, so their allowlists hold; the Implementer uses the configured
@@ -61,7 +84,11 @@ mode (`dontAsk` or `acceptEdits`).
 
 - `claude` signed in as Ivan, and `claude mcp list` shows the Linear server connected.
 - `gh` and git signed in as Ivan (read the variable, push, look up the PR); `uv` on PATH.
-- `git config user.name` / `user.email` set in the checkout: sessions commit with them.
+- `git config user.name` / `user.email` set in the checkout: sessions commit with them
+  (the session git config carries only these).
+- The Claude Code sandbox needs `bubblewrap` and `socat` on WSL2
+  (`sudo apt install bubblewrap socat`); without them every session refuses to start.
+- Sessions use `<state_dir>-session` as an empty `GH_CONFIG_DIR` and git config home.
 - `~/.claude/settings.json` must not hold broad allow rules (for example `Bash(*)`): under
   `dontAsk` they add to each session's `--allowedTools`.
 - Run from a clean checkout of `main` (`repo_dir`); worktrees live outside it.
@@ -87,21 +114,24 @@ mode (`dontAsk` or `acceptEdits`).
 
 ## Run log
 
-`runs.jsonl` holds one JSON object per line: `paused`, `session_start` and `session_end` (stage
+`runs.jsonl` holds one JSON object per line: `paused`, `trusted`, `untrusted`, `session_start` and `session_end` (stage
 `pick|claim|implement|report`, outcome `success|failure|timeout|max_turns`, session id, turns,
-seconds), `pick_answer` (`none|claim|invalid`), `claimed`, `pushed`, `push_refused`, `outcome` (PR URL or null),
-`needs_human`, `needs_human_failed`.
+seconds), `pick_answer` (`none|claim|invalid|skipped`), `claimed`, `worktree_failed`, `push_pending`,
+`pushed`, `push_refused` (with the local git detail), `outcome` (PR URL or null), `needs_human`,
+`needs_human_failed`. Linear only ever gets fixed wording, never git or session output.
 
-## Known limit
+## Known limits
 
 `scripts/conveyor/` is a critical path (CODEOWNERS, `policy/tiers.yml`): a PR that widens its
 caps, modes or allowlists needs the code owner's merge.
 
-The allowlist is not a sandbox: `uv run`, `make`, `pnpm exec` and git aliases can run any
-command as Ivan's user, which can still read files such as `~/.config/gh/hosts.yml`. Removing
-credentials from the environment and pushing from the program stops the default paths; running
-Bash in the Claude Code sandbox (deny `~/.config/gh`, `~/.claude`, `~/.ssh`; network only to
-package registries) is the follow-up.
+**Same OS user.** Sessions run as Ivan's Linux user. The `--allowedTools` list is not a
+boundary (`uv run`, `make`, `pnpm exec` and git aliases run anything); the Claude Code sandbox,
+the `Read` deny rules, the scrubbed environment and the host-side push are defence in depth,
+not a hard boundary. A sandbox escape, or a path the deny lists miss, reaches Ivan's `gh`
+token (admin on this repository) and his Claude sign-in. Closing this needs a separate Linux
+user (or container) without those files; Ivan decides whether that is done before the timer
+(DRO-76) is enabled.
 
 ## When something goes wrong
 

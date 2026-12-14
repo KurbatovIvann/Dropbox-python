@@ -23,8 +23,14 @@ def _out(message: str) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="conveyor", description=__doc__)
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
         "--dry-run", action="store_true", help="print what would be claimed; change nothing"
+    )
+    mode.add_argument(
+        "--trust",
+        action="store_true",
+        help="record the current git config, hooks and conveyor code as trusted, then exit",
     )
     args = parser.parse_args(argv)
     try:
@@ -33,6 +39,10 @@ def main(argv: list[str] | None = None) -> int:
         _out(f"configuration error: {exc}")
         return 2
     conveyor = Conveyor(cfg, LocalHost(cfg), RunLog(cfg.state_dir), _out)
+    if args.trust:
+        conveyor.trust()
+        _out("current git config, hooks and conveyor code recorded as trusted")
+        return 0
     if args.dry_run:  # no lock: a dry run writes nothing, so it cannot collide
         return conveyor.run(dry_run=True)
     try:

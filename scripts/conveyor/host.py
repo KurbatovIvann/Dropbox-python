@@ -27,14 +27,66 @@ TRAILER = "Agent-PR: open"
 SECRET_ENV = frozenset(
     {"GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "SSH_AUTH_SOCK"}
 )
-# Settings no settings file can override: no bypass mode, no auto mode (A2).
-LOCKED_SETTINGS = json.dumps(
-    {"permissions": {"disableBypassPermissionsMode": "disable", "disableAutoMode": "disable"}}
+# Hosts sandboxed Bash may reach: package registries only (Linear and Anthropic are reached by
+# the claude process itself, which the Bash sandbox does not wrap).
+SANDBOX_DOMAINS = (
+    "pypi.org",
+    "files.pythonhosted.org",
+    "registry.npmjs.org",
 )
+CREDENTIAL_PATHS = ("~/.config/gh", "~/.ssh", "~/.git-credentials", "~/.claude", "~/.aws")
+
+
+def locked_settings(repo_dir: Path, state_dir: Path) -> str:
+    """`--settings` for every session; command-line settings outrank user and project files.
+
+    - no bypass or auto mode;
+    - file tools stay inside the working directory, and credential files are denied by name;
+    - Bash runs in the Claude Code sandbox, with no unsandboxed fallback, refusing to start
+      without it: no reads of credentials, the conveyor state or its code; writes only in the
+      worktree and the shared object store; network only to package registries.
+    The sandbox is defence in depth, not a hard boundary (runbook, "Known limits")."""
+    git_dir = repo_dir / ".git"
+    hidden = [
+        *CREDENTIAL_PATHS,
+        str(state_dir),
+        str(repo_dir / "scripts"),
+        str(repo_dir / "Makefile"),
+    ]
+    return json.dumps(
+        {
+            "permissions": {
+                "disableBypassPermissionsMode": "disable",
+                "disableAutoMode": "disable",
+                "blockReadsOutsideWorkingDirectories": True,
+                "blockWritesOutsideWorkingDirectories": True,
+                "deny": [f"Read({p})" for p in hidden] + [f"Read({p}/**)" for p in hidden],
+            },
+            "sandbox": {
+                "enabled": True,
+                "failIfUnavailable": True,
+                "allowUnsandboxedCommands": False,
+                "filesystem": {
+                    "denyRead": hidden,
+                    # Commits write objects and refs to the shared repository, never its config
+                    # or hooks (which the host's own git commands would read).
+                    "allowWrite": [str(git_dir), "~/.cache", "~/.local/share/pnpm"],
+                    "denyWrite": [str(git_dir / "config"), str(git_dir / "hooks"), str(state_dir)],
+                },
+                "network": {"allowedDomains": list(SANDBOX_DOMAINS)},
+            },
+        },
+        sort_keys=True,
+    )
 
 
 class HostError(RuntimeError):
-    """A command failed or a precondition does not hold."""
+    """A command failed or a precondition does not hold. The message is fixed wording that may
+    go to Linear; command output a session could control stays in `detail` (local log only)."""
+
+    def __init__(self, message: str, detail: str = "") -> None:
+        super().__init__(message)
+        self.detail = detail
 
 
 @dataclass(frozen=True)
@@ -102,14 +154,35 @@ def session_env(base: Mapping[str, str], state_dir: Path, name: str, email: str)
         GIT_CONFIG_GLOBAL=str(gitconfig),
         GIT_CONFIG_NOSYSTEM="1",
         GIT_TERMINAL_PROMPT="0",
+        GIT_SSH_COMMAND="/bin/false",
         GIT_ASKPASS="/bin/false",
         SSH_ASKPASS="/bin/false",
-        # An empty helper value resets any helper the repository's own config names.
-        GIT_CONFIG_COUNT="1",
+        # An empty helper value resets any helper the repository's own config names, and every
+        # push URL to GitHub is rewritten to nowhere; fetch still works (public repository).
+        GIT_CONFIG_COUNT="3",
         GIT_CONFIG_KEY_0="credential.helper",
         GIT_CONFIG_VALUE_0="",
+        GIT_CONFIG_KEY_1="url.file:///dev/null.pushInsteadOf",
+        GIT_CONFIG_VALUE_1="git@github.com:",
+        GIT_CONFIG_KEY_2="url.file:///dev/null/.pushInsteadOf",
+        GIT_CONFIG_VALUE_2="https://github.com/",
     )
     return env
+
+
+def _included(configs: list[Path]) -> list[Path]:
+    """Files that `include.path` / `includeIf.*.path` pull into these git configs (one level)."""
+    found: list[Path] = []
+    for config in configs:
+        if not config.is_file():
+            continue
+        for match in re.finditer(
+            r"(?m)^\s*path\s*=\s*(.+?)\s*$", config.read_text(errors="replace")
+        ):
+            raw = match.group(1).strip('"')
+            path = Path(raw).expanduser()
+            found.append(path if path.is_absolute() else config.parent / path)
+    return found
 
 
 def _stop_group(proc: subprocess.Popen[str], grace_s: float = 10) -> None:
@@ -128,18 +201,23 @@ def _stop_group(proc: subprocess.Popen[str], grace_s: float = 10) -> None:
 class LocalHost:
     def __init__(self, cfg: Config) -> None:
         self.cfg = cfg
+        self.push_url = f"https://github.com/{cfg.repo}.git"  # fixed; tests point it at a file
 
-    def _run(self, *args: str, cwd: Path | None = None) -> str:
-        proc = subprocess.run(  # noqa: S603 - fixed argv, no shell
-            args,
-            check=False,
-            cwd=cwd or self.cfg.repo_dir,
-            capture_output=True,
-            text=True,
-            timeout=120,
-        )
+    def _run(self, *args: str, cwd: Path | None = None, timeout: int = 120) -> str:
+        step = " ".join(a for a in args if not a.startswith("-") and "=" not in a)[:40]
+        try:
+            proc = subprocess.run(  # noqa: S603 - fixed argv, no shell
+                args,
+                check=False,
+                cwd=cwd or self.cfg.repo_dir,
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise HostError(f"{step} timed out") from exc
         if proc.returncode != 0:
-            raise HostError(f"{args[0]} {args[1]}: {proc.stderr.strip()[-300:]}")
+            raise HostError(f"{step} failed", proc.stderr.strip()[-300:])
         return proc.stdout
 
     def paused_variable(self) -> bool:
@@ -158,21 +236,25 @@ class LocalHost:
         if path.exists():
             raise HostError(f"worktree {path} already exists")
         self.cfg.worktree_dir.mkdir(parents=True, exist_ok=True)
-        self._run("git", "fetch", "--quiet", "origin", "main")
-        self._run("git", "worktree", "add", "--quiet", "-b", branch, str(path), "origin/main")
+        git = ("git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false")
+        self._run(*git, "fetch", "--quiet", "origin", "main")
+        self._run(*git, "worktree", "add", "--quiet", "-b", branch, str(path), "origin/main")
         return path
 
     def git_fingerprint(self) -> str:
-        """A hash of every git config and hook file the host push reads. A session can run
-        commands (B1), so the push is refused when any of them changed while it ran."""
-        common = Path(
-            self._run("git", "rev-parse", "--path-format=absolute", "--git-common-dir").strip()
-        )
+        """A hash of what the program trusts and a session could change: every git config and
+        hook file a host git command reads, and the conveyor's own code. Computed without
+        running git. Checked after each session and, saved, at the start of the next pass."""
+        common = self.cfg.repo_dir / ".git"
         home = Path.home()
-        files = [common / "config", home / ".gitconfig", home / ".config" / "git" / "config"]
-        hooks = common / "hooks"
-        files += sorted(hooks.iterdir()) if hooks.is_dir() else []
+        xdg = Path(os.environ.get("XDG_CONFIG_HOME") or home / ".config")
+        files = [common / "config", home / ".gitconfig", xdg / "git" / "config"]
+        for folder in (common / "hooks", self.cfg.repo_dir / "scripts" / "conveyor"):
+            if folder.is_dir():
+                files += sorted(p for p in folder.rglob("*") if "__pycache__" not in p.parts)
         files += sorted(common.glob("worktrees/*/config.worktree"))
+        files.append(self.cfg.repo_dir / "Makefile")
+        files += _included(files[:3])
         digest = hashlib.sha256()
         for f in files:
             digest.update(str(f).encode() + b"\0")
@@ -196,11 +278,13 @@ class LocalHost:
             "--max-turns", str(session.max_turns),
             "--output-format", "json",
             "--permission-mode", session.permission_mode,
-            "--settings", LOCKED_SETTINGS,
+            "--settings", locked_settings(cfg.repo_dir, cfg.state_dir),
             "--allowedTools", ",".join(session.tools),
         ]  # fmt: skip
         try:
-            env = session_env(os.environ, cfg.state_dir, *self._author())
+            # Its own directory: sessions get nothing from the state dir, which they cannot read.
+            session_dir = cfg.state_dir.with_name(cfg.state_dir.name + "-session")
+            env = session_env(os.environ, session_dir, *self._author())
             # Own process group, so a timeout also stops the tools the session started.
             proc = subprocess.Popen(  # noqa: S603 - fixed argv, no shell
                 argv, cwd=session.cwd, env=env, stdout=subprocess.PIPE,
@@ -216,16 +300,23 @@ class LocalHost:
         return parse_session(proc.returncode, stdout)
 
     def push_branch(self, worktree: Path, branch: str) -> None:
-        """Push the session's commits: only `branch`, only when HEAD is on it and carries the
-        relay trailer. Fixed refspec, never main; hooks are skipped (`--no-verify`)."""
-        head = self._run("git", "symbolic-ref", "--short", "HEAD", cwd=worktree).strip()
-        if head != branch:
-            raise HostError("the worktree is not on the claimed branch")
-        message = self._run("git", "log", "-1", "--format=%B", cwd=worktree)
+        """Push the session's commits from `repo_dir`, never from the worktree, whose `.git` file
+        the session could point elsewhere. The branch ref lives in the shared repository; its
+        tip must carry the relay trailer. Fixed URL and refspec, never main; no hooks, no
+        fsmonitor."""
+        del worktree  # deliberately unused: see above
+        git = ("git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false")
+        ref = f"refs/heads/{branch}"
+        try:
+            sha = self._run(*git, "rev-parse", "--verify", f"{ref}^{{commit}}").strip()
+        except HostError as exc:
+            raise HostError("the claimed branch does not exist", exc.detail) from exc
+        message = self._run(*git, "log", "-1", "--format=%B", sha)
         if TRAILER not in (line.strip() for line in message.splitlines()):
             raise HostError(f"the last commit has no '{TRAILER}' trailer")
-        ref = f"refs/heads/{branch}"
-        self._run("git", "push", "--no-verify", "--quiet", "origin", f"{ref}:{ref}", cwd=worktree)
+        self._run(
+            *git, "push", "--no-verify", "--quiet", self.push_url, f"{sha}:{ref}", timeout=300
+        )
 
     def pull_request_url(self, branch: str) -> str | None:
         """The PR for `branch`. The agent-pr relay opens it about a minute after the push."""

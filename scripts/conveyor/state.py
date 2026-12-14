@@ -73,12 +73,23 @@ class RunLog:
     def last_idle_pick(self) -> datetime | None:
         """When the latest pick answered NONE, if the latest pick did."""
         picks = [r for r in self.records() if r["event"] == "pick_answer"]
-        if not picks or picks[-1].get("answer") != "none":
+        if not picks or picks[-1].get("answer") not in {"none", "skipped"}:
             return None
         try:
             return datetime.fromisoformat(str(picks[-1]["at"]))
         except (KeyError, ValueError):
             return None
+
+    def pending_push(self) -> tuple[str, str] | None:
+        """(issue, branch) whose Implementer finished but whose push waited on the kill switch."""
+        pending: dict[str, str] = {}
+        for rec in self.records():
+            issue = str(rec.get("issue", ""))
+            if rec["event"] == "push_pending":
+                pending[issue] = str(rec.get("branch", ""))
+            elif rec["event"] in {"pushed", "push_refused", "needs_human", "needs_human_failed"}:
+                pending.pop(issue, None)
+        return next(iter(pending.items()), None)
 
     def pending_claim(self) -> tuple[str, str] | None:
         """(issue, branch) of a claim that never got an Implementer session or a needs-human,

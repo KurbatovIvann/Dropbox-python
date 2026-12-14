@@ -16,6 +16,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from pathlib import Path
 
 from conveyor.claim import Claim, ClaimError, parse_claim
 from conveyor.config import CLAIM_TOOLS, PICK_TOOLS, REPORT_TOOLS, Config
@@ -25,6 +26,7 @@ from conveyor.state import RunLog
 Out = Callable[[str], None]
 WORK_STAGES = ("claim", "implement", "report")
 WORK_PER_PASS = len(WORK_STAGES)
+TRUST_FILE = "trusted.fingerprint"
 
 PICK_PROMPT = """You run headless, started by the conveyor (DRO-74). This session only READS
 Linear: change nothing, write no code, run no commands.
@@ -50,7 +52,9 @@ Your final line must be exactly CLAIMED or SKIPPED."""
 
 IMPLEMENT_PROMPT = """You run headless, started by the conveyor (DRO-74). Implement Linear issue
 {issue}. The conveyor already claimed it for you: it is In Progress, assigned, and has the claim
-comment. Do not claim it again. Your working directory is a fresh git worktree on branch
+comment. Do not claim it again. First check that the claim still stands: if {issue} has
+needs-human, is not In Progress, or has no claim comment for branch {branch}, change nothing
+and stop. Your working directory is a fresh git worktree on branch
 {branch}. Follow CLAUDE.md and your agent definition, with one exception: you have no GitHub
 access and do not push. Commit your work on {branch}; the last commit must carry the trailer
 line `Agent-PR: open`. When you end, the conveyor pushes {branch} and the agent-pr relay opens
@@ -77,6 +81,11 @@ HANDOFF = """**Handoff · Implementer** · needs-human
 - Time: see the run log"""
 
 
+def _detail(exc: Exception) -> str:
+    """Command output behind an error, for the local log only (never Linear)."""
+    return exc.detail if isinstance(exc, HostError) else type(exc).__name__
+
+
 def _last_line(text: str) -> str:
     lines = [line.strip().strip("`").strip() for line in text.splitlines()]
     return next((line for line in reversed(lines) if line), "")
@@ -93,10 +102,8 @@ class Conveyor:
         """One pass. Exit code: 0 done or nothing to do, 1 a step failed."""
         if not self._may_start(dry_run):
             return 0
-        if not dry_run and (pending := self.log.pending_claim()):
-            resumed = Claim(*pending)
-            self.out(f"resuming {resumed.issue}: claimed earlier, never implemented")
-            return self._implement(resumed)
+        if not dry_run and (resumed := self._resume()) is not None:
+            return resumed
         try:
             claim = self._pick(dry_run)
         except ClaimError as exc:
@@ -110,6 +117,18 @@ class Conveyor:
             return 0
         return self._claim(claim)
 
+    def _resume(self) -> int | None:
+        """Finish work a kill switch interrupted: a push first, then a claim. None: nothing."""
+        if waiting := self.log.pending_push():
+            claim = Claim(*waiting)
+            self.out(f"resuming {claim.issue}: implemented earlier, push waited on the kill switch")
+            return self._push(claim, self.cfg.worktree_dir / claim.branch, "resumed after pause")
+        if pending := self.log.pending_claim():
+            claim = Claim(*pending)
+            self.out(f"resuming {claim.issue}: claimed earlier, never implemented")
+            return self._implement(claim)
+        return None
+
     def _may_start(self, dry_run: bool) -> bool:
         """The kill switch, then the daily caps (UTC) and the back-off after an idle pick."""
         if self.host.paused_variable():
@@ -118,7 +137,31 @@ class Conveyor:
             if not dry_run:
                 self.log.write("paused", reason=reason)
             return False
+        if not dry_run and not self._trusted():
+            return False
         return self._budget_left(dry_run)
+
+    def trust(self) -> None:
+        """Record the current git config, hooks and conveyor code as trusted (by hand only)."""
+        self.cfg.state_dir.mkdir(parents=True, exist_ok=True)
+        (self.cfg.state_dir / TRUST_FILE).write_text(self.host.git_fingerprint() + "\n")
+        self.log.write("trusted")
+
+    def _trusted(self) -> bool:
+        """Refuse to run any git command if what the host trusts changed since it was recorded,
+        e.g. a session planted a hook or edited the conveyor (review of #44). First run: record."""
+        path = self.cfg.state_dir / TRUST_FILE
+        if not path.exists():
+            self.trust()
+            return True
+        if path.read_text().strip() == self.host.git_fingerprint():
+            return True
+        self.out(
+            "git config, hooks or conveyor code changed since they were trusted; review the"
+            " change, then run `make conveyor-trust`; nothing done"
+        )
+        self.log.write("untrusted")
+        return False
 
     def _budget_left(self, dry_run: bool) -> bool:
         """Daily caps (UTC) and the back-off after an idle pick. The dry run, started by hand,
@@ -185,12 +228,17 @@ class Conveyor:
         return claim
 
     def _claim(self, claim: Claim) -> int:
+        if self.host.paused_variable():  # the pick can take minutes: check again before writing
+            self.out(f"paused before claiming {claim.issue}; nothing claimed")
+            self.log.write("paused", issue=claim.issue, reason="AGENTS_PAUSED before claim")
+            return 0
         prompt = CLAIM_PROMPT.format(issue=claim.issue, branch=claim.branch)
         result = self._session(
             "claim", self._linear_session(prompt, CLAIM_TOOLS), issue=claim.issue
         )
         answer = _last_line(result.text)
         if answer == "SKIPPED":
+            self.log.write("pick_answer", answer="skipped", issue=claim.issue)
             self.out(f"{claim.issue} was no longer eligible; nothing claimed")
             return 0
         if answer != "CLAIMED":  # it may have claimed before it failed: hand it to a human
@@ -208,6 +256,7 @@ class Conveyor:
             worktree = self.host.create_worktree(claim.branch)
             fingerprint = self.host.git_fingerprint()
         except (HostError, OSError) as exc:
+            self.log.write("worktree_failed", issue=claim.issue, detail=_detail(exc))
             return self._stop(claim, f"could not create the worktree ({exc})")
         session = Session(
             agent="implementer",
@@ -219,24 +268,29 @@ class Conveyor:
             permission_mode=self.cfg.permission_mode,
         )
         result = self._session("implement", session, issue=claim.issue, branch=claim.branch)
-        if self.host.paused_variable():
-            self.out(f"paused while {claim.issue} ran; branch {claim.branch} not pushed")
-            self.log.write("paused", issue=claim.issue, reason="AGENTS_PAUSED before push")
+        if self.host.paused_variable():  # the next unpaused pass pushes (pending_push)
+            self.out(f"paused while {claim.issue} ran; branch {claim.branch} not pushed yet")
+            self.log.write("push_pending", issue=claim.issue, branch=claim.branch)
             return 0
+        if self.host.git_fingerprint() != fingerprint:
+            self.log.write("push_refused", issue=claim.issue, error="fingerprint changed")
+            reason = "git config, hooks or conveyor code changed during the session; not pushed"
+            return self._stop(claim, reason)
+        return self._push(claim, worktree, result.detail, result.outcome)
+
+    def _push(self, claim: Claim, worktree: Path, detail: str, outcome: str = "success") -> int:
+        """Push the claimed branch, wait for the relay's PR, or hand the issue to a human."""
         try:
-            if self.host.git_fingerprint() != fingerprint:
-                raise HostError("git config or hooks changed during the session; refusing to push")
             self.host.push_branch(worktree, claim.branch)
         except (HostError, OSError) as exc:
-            self.log.write("push_refused", issue=claim.issue, error=str(exc))
-            reason = f"the Implementer session ended ({result.detail}); not pushed: {exc}"
-            return self._stop(claim, reason)
+            self.log.write("push_refused", issue=claim.issue, error=str(exc), detail=_detail(exc))
+            return self._stop(claim, f"the Implementer session ended ({detail}); not pushed: {exc}")
         self.log.write("pushed", issue=claim.issue, branch=claim.branch)
         pr = self.host.pull_request_url(claim.branch)
-        self.log.write("outcome", issue=claim.issue, outcome=result.outcome, pr=pr)
-        self.out(f"{claim.issue}: session {result.outcome} ({result.detail}); PR: {pr or 'none'}")
+        self.log.write("outcome", issue=claim.issue, outcome=outcome, pr=pr)
+        self.out(f"{claim.issue}: session {outcome} ({detail}); PR: {pr or 'none'}")
         if pr is None:
-            return self._stop(claim, f"the Implementer session ended: {result.detail}")
+            return self._stop(claim, f"the Implementer session ended: {detail}")
         return 0
 
     def _stop(self, claim: Claim, reason: str) -> int:
