@@ -26,3 +26,13 @@ HTMLDialogElement.prototype.close = function () {
   if (before instanceof HTMLElement) before.focus();
   this.dispatchEvent(new Event("close"));
 };
+
+// jsdom lays nothing out, so nothing ever comes into view. Tests that need it replace this.
+window.IntersectionObserver = class {
+  observe() {
+    // Never called back.
+  }
+  disconnect() {
+    // Nothing to release.
+  }
+} as unknown as typeof IntersectionObserver;

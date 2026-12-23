@@ -59,6 +59,10 @@ class ObjectStorage(Protocol):
         self, key: str, *, filename: str, expires_in: timedelta, now: datetime
     ) -> PresignedGet: ...
 
+    def presign_inline(
+        self, key: str, *, name: str, content_type: str, expires_in: timedelta, now: datetime
+    ) -> PresignedGet: ...
+
     async def object_size(self, key: str) -> int | None: ...
 
     async def delete(self, key: str) -> None: ...
@@ -157,6 +161,26 @@ class S3Storage:
                 "Bucket": self._bucket,
                 "Key": key,
                 "ResponseContentDisposition": content_disposition(filename),
+            },
+            ExpiresIn=int(expires_in.total_seconds()),
+        )
+        return PresignedGet(url, now + expires_in)
+
+    def presign_inline(
+        self, key: str, *, name: str, content_type: str, expires_in: timedelta, now: datetime
+    ) -> PresignedGet:
+        """A GET URL whose answer the browser shows, as `content_type` whatever is stored.
+
+        The signature covers both response headers, so the link cannot be changed to another
+        type. The type stored with the object came from the uploader and is never used.
+        """
+        url = self._client.generate_presigned_url(
+            "get_object",
+            Params={
+                "Bucket": self._bucket,
+                "Key": key,
+                "ResponseContentType": content_type,
+                "ResponseContentDisposition": f"inline; filename*=UTF-8''{quote(name, safe='')}",
             },
             ExpiresIn=int(expires_in.total_seconds()),
         )

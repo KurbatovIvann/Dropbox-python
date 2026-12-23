@@ -1,4 +1,4 @@
-"""FileService delete (DRO-61) and download (DRO-80) with in-memory repositories and storage."""
+"""FileService: delete (DRO-61), download (DRO-80) and preview (DRO-106), all in memory."""
 
 import uuid
 from datetime import timedelta
@@ -9,7 +9,7 @@ import pytest
 from dbx.core.problems import ProblemError
 from dbx.repositories.models import Node, NodeKind, NodeStatus
 from dbx.repositories.storage import object_key
-from dbx.services.files import FileService
+from dbx.services.files import FILE_URL_TTL, FileService, preview_type
 from tests.fake_repositories import NOW, FakeSession, use_fake_repositories
 from tests.fake_storage import FakeStorage
 
@@ -292,3 +292,63 @@ async def test_download_without_storage_is_503(db: FakeSession, storage: FakeSto
     exc = await problem(FileService(db).download("alice", file_id))  # type: ignore[arg-type]
 
     assert exc.status == 503
+
+
+# ---------------------------------------------------------------- preview (DRO-106)
+
+
+@pytest.mark.parametrize(
+    ("name", "declared", "shown_as"),
+    [
+        ("photo.JPG", None, "image/jpeg"),
+        ("photo.png", "text/html", "image/png"),
+        ("a.pdf", "application/octet-stream", "application/pdf"),
+        ("no extension", "image/webp", "image/webp"),
+        ("no extension", "image/svg+xml", None),
+        ("no extension", "text/html", None),
+        ("no extension", None, None),
+        ("logo.svg", "image/png", None),
+        ("page.html", "application/pdf", None),
+        ("photo.png.html", "image/png", None),
+        ("trailing.", "image/png", None),
+        ("notes.txt", "text/plain", None),
+    ],
+)
+def test_only_listed_kinds_are_shown_whatever_the_upload_said(
+    name: str, declared: str | None, shown_as: str | None
+) -> None:
+    assert preview_type(name, declared) == shown_as
+
+
+async def test_preview_links_to_the_file_for_five_minutes(
+    service: FileService, db: FakeSession, storage: FakeStorage
+) -> None:
+    file_id = add_file(db, storage)
+    db.nodes[file_id].name = "a.pdf"
+
+    link = await service.preview("alice", file_id)
+
+    key = object_key("alice", file_id)
+    assert link.url == f"https://storage.test/{key}?as=application/pdf"
+    assert link.expires_at == NOW + FILE_URL_TTL
+
+
+async def test_preview_of_another_kind_is_415(
+    service: FileService, db: FakeSession, storage: FakeStorage
+) -> None:
+    assert (await problem(service.preview("alice", add_file(db, storage)))).status == 415
+
+
+@pytest.mark.parametrize(
+    ("owner", "status"), [("bob", NodeStatus.READY), ("alice", NodeStatus.PENDING)]
+)
+async def test_preview_of_a_foreign_or_unfinished_file_is_404(
+    service: FileService,
+    db: FakeSession,
+    storage: FakeStorage,
+    owner: str,
+    status: NodeStatus,
+) -> None:
+    file_id = add_file(db, storage, owner=owner, status=status)
+    error = await problem(service.preview("alice", file_id))
+    assert (error.status, error.detail) == (404, "File not found.")
