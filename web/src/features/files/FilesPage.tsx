@@ -14,10 +14,8 @@ import { groupByKind } from "./storage-strip";
 import { StorageStrip } from "./StorageStrip";
 
 interface FilesPageProps {
-  /** Toolbar next to the heading, e.g. the Upload button. */
+  /** More buttons next to the view switch. */
   actions?: ReactNode;
-  /** Shown between the toolbar and the list, e.g. upload progress. */
-  status?: ReactNode;
 }
 
 const VIEWS = ["list", "grid"] as const;
@@ -25,7 +23,7 @@ type View = (typeof VIEWS)[number];
 const VIEW_KEY = "komora-files-view";
 
 /** `/`: the signed-in user's files, newest first (the API already sorts them). */
-export function FilesPage({ actions, status }: FilesPageProps) {
+export function FilesPage({ actions }: FilesPageProps) {
   const files = useQuery(filesQuery);
   const [view, setView] = useState(() => readChoice<View>(VIEW_KEY, VIEWS, "list"));
   const items = files.data ?? [];
@@ -37,7 +35,7 @@ export function FilesPage({ actions, status }: FilesPageProps) {
   }
 
   return (
-    <main className="flex min-h-[calc(100dvh-3.75rem)] min-w-0 flex-col gap-6 px-5 py-6 md:min-h-dvh md:px-10 md:py-8">
+    <main className="flex min-h-[calc(100dvh-3.75rem)] min-w-0 flex-col gap-6 px-5 pt-6 pb-24 md:min-h-dvh md:px-10 md:py-8">
       <div className="flex items-center justify-between gap-4">
         <div className="flex min-w-0 gap-x-4 max-md:flex-col md:items-baseline">
           <h1 className="font-display text-4xl font-semibold tracking-tight">Files</h1>
@@ -48,7 +46,6 @@ export function FilesPage({ actions, status }: FilesPageProps) {
           {actions}
         </div>
       </div>
-      {status}
       {files.isPending && <FilesSkeleton />}
       {files.isError && (
         <LoadFailed
