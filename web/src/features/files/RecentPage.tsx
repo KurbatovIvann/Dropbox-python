@@ -6,6 +6,7 @@ import { LoadFailed } from "@/components/page-states";
 import type { FileItem } from "@/lib/api";
 import { formatDay } from "@/lib/format";
 
+import { ItemMenu } from "./ItemMenu";
 import { filesQuery } from "./queries";
 import { FilesSkeleton, NoFiles } from "./states";
 
@@ -31,7 +32,7 @@ export function RecentPage() {
         groupByDay(files.data.slice(0, MAX_RECENT)).map(({ day, items }) => (
           <section key={day} aria-label={day} data-testid="recent-day">
             <h2 className="border-b pb-2 font-semibold">{day}</h2>
-            <FileTable items={items} hideHead />
+            <FileTable items={items} menu={(item) => <ItemMenu item={item} />} hideHead />
           </section>
         ))}
     </Page>
