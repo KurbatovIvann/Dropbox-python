@@ -1,4 +1,4 @@
-"""Who may use the API: the allowlist, the users row (ADR-006), limits on new ones (ADR-011)."""
+"""The users row behind a sign-in, and the limits on new ones (ADR-006, ADR-011)."""
 
 from dataclasses import dataclass
 from typing import Annotated
@@ -30,21 +30,17 @@ class Account:
 
 
 class UserService:
-    def __init__(self, session: AsyncSession, allowed_emails: frozenset[str]) -> None:
+    def __init__(self, session: AsyncSession) -> None:
         self._session = session
-        self._allowed = allowed_emails
 
     async def current_user(self, claims: Claims, address: str = "") -> CurrentUser:
-        """Check the allowlist and verified email, then create the users row once.
+        """Create the users row once. Anybody may sign up, with or without a verified email.
 
-        `address` is the client's IP address, for the limits on new accounts.
+        A row belongs to a Neon Auth id. Never look one up by email: an unverified email proves
+        nothing about who typed it. `address` is the client's IP address, for the limits on
+        new accounts.
         """
         email = claims.email.strip().lower()
-        if email not in self._allowed:
-            # Sign-up is closed (R2 has no spending cap): no row for strangers.
-            raise ProblemError(403, detail="This account is not invited.")
-        if not claims.email_verified:
-            raise ProblemError(403, detail="Verify your email address first.")
         users = UserRepository(self._session)
         user = await users.get(claims.sub)
         if user is None:
