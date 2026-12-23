@@ -93,6 +93,41 @@ class NodeRepository:
         )
         return result.all()
 
+    async def take_deleted_files(
+        self, created_before: datetime, limit: int, at: datetime
+    ) -> Sequence[Node]:
+        """Files deleted forever whose key is still watched for a late object; marks them as
+        checked at that time.
+
+        Every owner gets a turn before anyone gets a second one, and an owner's files come
+        longest unchecked first: nobody can delete so many files that others are never checked.
+        """
+        turn = func.row_number().over(
+            partition_by=Node.owner_id,
+            order_by=(Node.released_at.asc().nulls_first(), Node.created_at, Node.id),
+        )
+        watched = (
+            select(Node.id, turn.label("turn"))
+            .where(
+                Node.status == NodeStatus.READY,
+                Node.deleted_at.is_not(None),
+                Node.kind == NodeKind.FILE,
+                Node.storage_key.is_not(None),
+                Node.created_at < created_before,
+            )
+            .subquery()
+        )
+        result = await self._session.scalars(
+            select(Node)
+            .join(watched, watched.c.id == Node.id)
+            .order_by(watched.c.turn, Node.released_at.asc().nulls_first(), Node.id)
+            .limit(limit)
+        )
+        nodes = result.all()
+        for node in nodes:
+            node.released_at = at
+        return nodes
+
     async def list_ready_files(self, owner_id: str) -> Sequence[Node]:
         """The owner's ready, non-deleted files, newest first."""
         result = await self._session.scalars(

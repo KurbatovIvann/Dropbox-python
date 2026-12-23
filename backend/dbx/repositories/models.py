@@ -103,7 +103,8 @@ class Node(Base):
     name: Mapped[str] = mapped_column(String(255))
     size: Mapped[int] = mapped_column(BigInteger, server_default=text("0"))
     content_type: Mapped[str | None] = mapped_column(Text)
-    # Null for a folder, and for a released upload once no late object can land under its key.
+    # Null for a folder, and for a released upload or a deleted file once no late object can
+    # land under its key.
     storage_key: Mapped[str | None] = mapped_column(Text)
     status: Mapped[NodeStatus] = mapped_column(
         Enum(NodeStatus, name="node_status", values_callable=lambda e: [m.value for m in e])
@@ -118,5 +119,7 @@ class Node(Base):
     purge_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # Set when a pending upload's reservation is released without counting it (a size
     # mismatch, or the stale-upload sweep). A pending node with this null still holds `size`
-    # bytes in `users.reserved_bytes`, whether it is soft-deleted or not.
+    # bytes in `users.reserved_bytes`, whether it is soft-deleted or not. On a ready file it
+    # is null until the file is deleted forever; then it is when the sweep last looked for a
+    # late object under its key.
     released_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

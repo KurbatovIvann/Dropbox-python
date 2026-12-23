@@ -7,7 +7,16 @@ from datetime import UTC, datetime
 import pytest
 
 from dbx.repositories.models import DEFAULT_QUOTA_BYTES, Node, NodeKind, NodeStatus, User
-from dbx.services import files, folders, organise, search, trash, upload_sweep, uploads
+from dbx.services import (
+    files,
+    folders,
+    organise,
+    search,
+    trash,
+    trash_purge,
+    upload_sweep,
+    uploads,
+)
 
 NOW = datetime(2026, 12, 13, 12, 0, tzinfo=UTC)
 
@@ -105,6 +114,23 @@ class FakeNodeRepository:
             and n.storage_key is not None
         ]
         return sorted(released, key=lambda n: n.created_at)[:limit]
+
+    async def take_deleted_files(
+        self, created_before: datetime, limit: int, at: datetime
+    ) -> list[Node]:
+        watched = [
+            n
+            for n in self._s.nodes.values()
+            if n.status == NodeStatus.READY
+            and n.deleted_at is not None
+            and n.kind == NodeKind.FILE
+            and n.storage_key is not None
+            and n.created_at < created_before
+        ]
+        watched.sort(key=lambda n: (n.released_at is not None, n.released_at or at))
+        for node in watched[:limit]:
+            node.released_at = at
+        return watched[:limit]
 
     async def list_ready_files(self, owner_id: str) -> list[Node]:
         ready = [
@@ -234,6 +260,19 @@ class FakeTrashRepository:
     ) -> list[Node]:
         return [n for n in self._files(owner_id, root_id) if n.purge_started_at][:limit]
 
+    async def list_expired(
+        self, trashed_before: datetime, limit: int
+    ) -> list[tuple[uuid.UUID, str]]:
+        found = [
+            n
+            for n in self._s.nodes.values()
+            if n.trashed_at is not None
+            and n.deleted_at is None
+            and n.trash_root_id == n.id
+            and (n.trashed_at < trashed_before or n.purge_started_at is not None)
+        ]
+        return [(n.id, n.owner_id) for n in found][:limit]
+
     async def lock_files(self, owner_id: str, ids: Sequence[uuid.UUID]) -> list[Node]:
         return [n for n in self._files(owner_id) if n.id in ids]
 
@@ -257,5 +296,6 @@ def use_fake_repositories(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(trash, "UserRepository", FakeUserRepository)
     monkeypatch.setattr(trash, "NodeRepository", FakeNodeRepository)
     monkeypatch.setattr(trash, "TrashRepository", FakeTrashRepository)
+    monkeypatch.setattr(trash_purge, "TrashRepository", FakeTrashRepository)
     monkeypatch.setattr(upload_sweep, "UserRepository", FakeUserRepository)
     monkeypatch.setattr(upload_sweep, "NodeRepository", FakeNodeRepository)

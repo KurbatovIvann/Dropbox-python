@@ -55,6 +55,15 @@ class TrashedItem:
     deleting: bool  # "delete forever" began, so it cannot be restored
 
 
+@dataclass(frozen=True, slots=True)
+class Purged:
+    """What one round of deleting did."""
+
+    deleted: int  # files whose object is gone and whose bytes were given back
+    failed: int  # files that storage kept; they stay in trash
+    more: bool  # files are left that this round did not try
+
+
 def _now() -> datetime:
     return datetime.now(UTC)
 
@@ -138,32 +147,57 @@ class TrashService:
         await self._lock_user(owner_id)
         if node_id is not None:
             await self._get_root(owner_id, node_id)
+        purged = await self._purge(owner_id, node_id)
+        if purged.failed:
+            raise ProblemError(
+                503, detail="Some files could not be deleted and are still in trash. Try again."
+            )
+        return purged.more
+
+    async def purge_expired(
+        self, owner_id: str, node_id: uuid.UUID, trashed_before: datetime
+    ) -> Purged | None:
+        """Delete a trashed item whose time is up, or whose deletion began and was not finished;
+        at most `PURGE_BATCH` files. None, and nothing changes, when that no longer holds: the
+        owner restored it, or trashed it again later."""
+        await self._lock_user(owner_id)
+        root = await self._trash.get_root(node_id, owner_id)
+        if root is None or root.trashed_at is None:
+            due = False
+        else:
+            due = root.purge_started_at is not None or root.trashed_at < trashed_before
+        if not due:
+            await self._session.commit()  # ends the transaction and its locks
+            return None
+        return await self._purge(owner_id, node_id)
+
+    async def _purge(self, owner_id: str, node_id: uuid.UUID | None) -> Purged:
+        """Steps 1 to 3. The caller holds the user row lock and has checked the item."""
         await self._trash.start_purge(owner_id, node_id, self._clock())
         files = await self._trash.list_files_to_purge(owner_id, node_id, PURGE_BATCH + 1)
         batch = [(node.id, node.storage_key) for node in files[:PURGE_BATCH]]
         await self._session.commit()
 
-        failed = 0
+        deleted = failed = 0
         for start in range(0, len(batch), PURGE_PARALLEL):
             chunk = batch[start : start + PURGE_PARALLEL]
             gone = await asyncio.gather(*(self._delete_object(key) for _, key in chunk))
             confirmed = [file_id for (file_id, _), ok in zip(chunk, gone, strict=True) if ok]
             if confirmed:
                 await self._give_back(owner_id, confirmed)
+            deleted += len(confirmed)
             failed += len(chunk) - len(confirmed)
             if not confirmed:
                 break  # storage is down: do not wait for every other file to fail too
         if failed:
             log.warning("trash: %d objects could not be deleted", failed)
-            raise ProblemError(
-                503, detail="Some files could not be deleted and are still in trash. Try again."
-            )
-        if len(files) > PURGE_BATCH:
-            return True
+        more = len(files) > PURGE_BATCH
+        if failed or more:
+            return Purged(deleted, failed, more)
         await self._lock_user(owner_id)
         await self._trash.finish_purge(owner_id, self._clock())
         await self._session.commit()
-        return False
+        return Purged(deleted, failed, more)
 
     async def _delete_object(self, key: str | None) -> bool:
         """True once storage confirms that the object is gone."""

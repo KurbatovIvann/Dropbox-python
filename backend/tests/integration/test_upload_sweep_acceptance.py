@@ -189,11 +189,24 @@ async def test_sweep_and_complete_at_once_count_a_finished_upload_exactly_once(
     await session.execute(update(Node).where(Node.id == ticket.file_id).values(created_at=old))
     await session.commit()
 
+    # The race is about an upload that the sweep has already picked, so complete starts then.
+    # Before that, complete may win outright and leave the sweep nothing to report.
+    picked = asyncio.Event()
+
+    class SignallingStorage(S3Storage):
+        async def object_size(self, key: str) -> int | None:
+            picked.set()
+            return await super().object_size(key)
+
     async def sweep() -> SweepReport:
         async with own_session() as s:
-            return await build_upload_sweeper(storage_settings, s).run()
+            storage = SignallingStorage.from_settings(storage_settings)
+            return await UploadSweeper(
+                s, storage, min_age=min_age(storage_settings), batch_size=10
+            ).run()
 
     async def complete() -> object:
+        await picked.wait()
         async with own_session() as s:
             service = UploadService(s, S3Storage.from_settings(storage_settings))
             return await service.complete(USER, ticket.file_id)

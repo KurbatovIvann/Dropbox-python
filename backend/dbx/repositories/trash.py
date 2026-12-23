@@ -4,7 +4,7 @@ import uuid
 from collections.abc import Sequence
 from datetime import datetime
 
-from sqlalchemy import ColumnElement, func, select, update
+from sqlalchemy import ColumnElement, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
@@ -101,6 +101,23 @@ class TrashRepository:
         if root_id is not None:
             query = query.where(Node.trash_root_id == root_id)
         return (await self._session.scalars(query.order_by(Node.id).limit(limit))).all()
+
+    async def list_expired(
+        self, trashed_before: datetime, limit: int
+    ) -> Sequence[tuple[uuid.UUID, str]]:
+        """Items (id, owner) trashed before that time, or whose deletion began, oldest first."""
+        rows = await self._session.execute(
+            select(Node.id, Node.owner_id)
+            .where(
+                Node.trashed_at.is_not(None),
+                Node.deleted_at.is_(None),
+                Node.trash_root_id == Node.id,
+                or_(Node.trashed_at < trashed_before, Node.purge_started_at.is_not(None)),
+            )
+            .order_by(Node.trashed_at, Node.id)
+            .limit(limit)
+        )
+        return [(node_id, owner_id) for node_id, owner_id in rows]
 
     async def lock_files(self, owner_id: str, ids: Sequence[uuid.UUID]) -> Sequence[Node]:
         """Those of the files that are still in the trash, locked and reloaded."""
