@@ -9,20 +9,23 @@ const DELAY_MS = 250;
 interface SearchBoxProps {
   /** The search in the address; empty on every other page. */
   text: string;
+  /** The path of the open page, or of the one that is loading. */
+  page: string;
   onSearch: (text: string) => void;
 }
 
 /** Searches shortly after the last key, or at once on Enter. */
-export function SearchBox({ text, onSearch }: SearchBoxProps) {
+export function SearchBox({ text, page, onSearch }: SearchBoxProps) {
   const [typed, setTyped] = useState(text);
   // What the address says, or will say once our own change arrives there.
   const [known, setKnown] = useState(text);
-  const [address, setAddress] = useState(text);
+  const [address, setAddress] = useState({ text, page });
 
-  if (address !== text) {
-    setAddress(text);
-    if (text !== known) {
-      // Changed from outside (Back, a link): show it. Our own change must not undo newer typing.
+  if (address.text !== text || address.page !== page) {
+    setAddress({ text, page });
+    // Changed from outside (Back, a link): show it, and drop a search that has not begun. Our own
+    // change always brings a new text, the one we know, and must not undo newer typing.
+    if (text !== known || text === address.text) {
       setKnown(text);
       setTyped(text);
     }

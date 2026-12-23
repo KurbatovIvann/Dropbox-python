@@ -14,12 +14,12 @@ interface FileTableProps {
 
 /**
  * One table for both widths: without room for columns, the size and the date drop under the name.
- * That is up to `lg`, because the sidebar takes its share from `md` on.
+ * That is up to `xl`, because the sidebar takes its share from `md` on.
  */
 export function FileTable({ items, hideHead, foundText }: FileTableProps) {
   return (
-    <table className="w-full table-fixed max-lg:block" data-testid="files-table">
-      <colgroup className="max-lg:hidden">
+    <table className="w-full table-fixed max-xl:block" data-testid="files-table">
+      <colgroup className="max-xl:hidden">
         <col />
         {foundText && <col className="w-44" />}
         <col className="w-28" />
@@ -27,7 +27,7 @@ export function FileTable({ items, hideHead, foundText }: FileTableProps) {
       </colgroup>
       <thead
         className={cn(
-          "border-b text-left text-sm text-muted-foreground max-lg:sr-only",
+          "border-b text-left text-sm text-muted-foreground max-xl:sr-only",
           hideHead && "sr-only",
         )}
       >
@@ -48,18 +48,18 @@ export function FileTable({ items, hideHead, foundText }: FileTableProps) {
           </th>
         </tr>
       </thead>
-      <tbody className="max-lg:block">
+      <tbody className="max-xl:block">
         {items.map((file) => (
           <tr
             key={file.id}
             data-testid="file-row"
-            className="border-b hover:bg-accent max-lg:relative max-lg:flex max-lg:flex-wrap max-lg:gap-x-3 max-lg:py-2.5 max-lg:pl-12 lg:h-14"
+            className="border-b hover:bg-accent max-xl:relative max-xl:flex max-xl:flex-wrap max-xl:gap-x-3 max-xl:py-2.5 max-xl:pl-12 xl:h-14"
           >
-            <td className="font-medium max-lg:w-full lg:px-2" title={file.name}>
+            <td className="font-medium max-xl:w-full xl:px-2" title={file.name}>
               <div className="flex items-center gap-3.5">
                 <FileIcon
                   kind={fileKind(file.name, file.content_type)}
-                  className="max-lg:absolute max-lg:top-3.5 max-lg:left-0"
+                  className="max-xl:absolute max-xl:top-3.5 max-xl:left-0"
                 />
                 <span className="truncate">
                   {foundText ? <Marked name={file.name} text={foundText} /> : file.name}
@@ -67,15 +67,15 @@ export function FileTable({ items, hideHead, foundText }: FileTableProps) {
               </div>
             </td>
             {foundText && (
-              <td className="truncate text-muted-foreground max-lg:order-last max-lg:text-sm lg:px-2">
-                <span className="lg:hidden">In </span>
+              <td className="truncate text-muted-foreground max-xl:order-last max-xl:text-sm xl:px-2">
+                <span className="xl:hidden">In </span>
                 {file.folder?.name ?? "Files"}
               </td>
             )}
-            <td className="text-muted-foreground tabular-nums max-lg:text-sm lg:px-2 lg:text-right">
+            <td className="text-muted-foreground tabular-nums max-xl:text-sm xl:px-2 xl:text-right">
               {formatSize(file.size)}
             </td>
-            <td className="text-muted-foreground max-lg:text-sm lg:px-2 lg:text-right">
+            <td className="text-muted-foreground max-xl:text-sm xl:px-2 xl:text-right">
               <time dateTime={file.created_at}>{formatUploadedAt(file.created_at)}</time>
             </td>
           </tr>

@@ -4,14 +4,13 @@ import {
   Outlet,
   redirect,
   useLocation,
-  useMatch,
   useNavigate,
 } from "@tanstack/react-router";
 import { useCallback, useEffect } from "react";
 
 import { AppShell } from "@/components/AppShell";
 import { addUploadedFile } from "@/features/files/queries";
-import { searchQueryKey } from "@/features/search/queries";
+import { searchQueryKey, searchText } from "@/features/search/queries";
 import { SearchBox } from "@/features/search/SearchBox";
 import { DropArea } from "@/features/upload/DropArea";
 import { UploadButton } from "@/features/upload/UploadButton";
@@ -82,13 +81,14 @@ function SignedInLayout({ email }: { email: string }) {
 
 /** The search lives in the address, so Back and a reload keep it. */
 function Search() {
-  const found = useMatch({ from: "/search", shouldThrow: false });
+  // The location changes at once, a match only when its page has loaded.
+  const { pathname, search } = useLocation();
   const navigate = useNavigate();
-  const isOpen = found !== undefined;
+  const isOpen = pathname === "/search";
   const onSearch = useCallback(
     // The first search is a new page to come back from; refining it is not.
     (q: string) => void navigate({ to: "/search", search: { q }, replace: isOpen }),
     [navigate, isOpen],
   );
-  return <SearchBox text={found?.search.q ?? ""} onSearch={onSearch} />;
+  return <SearchBox text={isOpen ? searchText(search) : ""} page={pathname} onSearch={onSearch} />;
 }

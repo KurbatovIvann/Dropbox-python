@@ -24,3 +24,8 @@ export const searchQuery = (text: string) =>
     // The last results stay while the next ones load, so the page does not flicker as you type.
     placeholderData: keepPreviousData,
   });
+
+/** The text in the address. The router reads a typed-in ?q=2026 as a number. */
+export function searchText({ q }: { q?: unknown }): string {
+  return typeof q === "string" || typeof q === "number" ? String(q).trim() : "";
+}
