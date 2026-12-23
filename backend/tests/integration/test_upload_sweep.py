@@ -16,6 +16,7 @@ from dbx.jobs import sweep_uploads
 from dbx.repositories.models import Node, User
 from dbx.repositories.storage import S3Storage
 from dbx.repositories.users import UserRepository
+from dbx.services.trash_purge import PurgeReport
 from dbx.services.upload_sweep import SweepReport, build_upload_sweeper
 from dbx.services.uploads import UploadService, UploadTicket
 from tests.integration.test_uploads import Bucket
@@ -196,8 +197,9 @@ async def test_the_job_runs_one_sweep(
 ) -> None:
     ticket = await start(uploads, session, age=OLD)
 
-    result = await sweep_uploads.sweep(storage_settings)
+    result, purge = await sweep_uploads.sweep(storage_settings)
 
+    assert purge == PurgeReport()
     assert result == SweepReport(scanned=1, released=1)
     node, _ = await state(session, ticket.file_id)
     assert node.released_at is not None

@@ -1,11 +1,13 @@
 """`python -m dbx.jobs.sweep_uploads`: settings, exit codes and the summary log (DRO-38)."""
 
 import logging
+import re
 from pathlib import Path
 
 import pytest
 
 from dbx.jobs import sweep_uploads
+from dbx.services.trash_purge import PurgeReport
 from dbx.services.upload_sweep import SweepConfigError, SweepReport
 
 DB_URL = "postgresql+asyncpg://u:p@db.test/dbx"
@@ -41,26 +43,35 @@ def test_a_config_error_exits_2(caplog: pytest.LogCaptureFixture) -> None:
 
 
 @pytest.mark.parametrize(
-    ("report", "code"),
+    ("report", "purge", "code"),
     [
-        (SweepReport(scanned=3, counted=1, released=2), sweep_uploads.EXIT_OK),
-        (SweepReport(scanned=1, failed=1), sweep_uploads.EXIT_FAILURES),
+        (
+            SweepReport(scanned=3, counted=1, released=2),
+            PurgeReport(expired=1, purged=4),
+            sweep_uploads.EXIT_OK,
+        ),
+        (SweepReport(scanned=1, failed=1), PurgeReport(), sweep_uploads.EXIT_FAILURES),
+        (SweepReport(), PurgeReport(expired=1, unpurged=2), sweep_uploads.EXIT_FAILURES),
     ],
 )
 def test_main_logs_counts_and_exits_by_failures(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
     report: SweepReport,
+    purge: PurgeReport,
     code: int,
 ) -> None:
     monkeypatch.setenv("DBX_DATABASE_URL", DB_URL)
     caplog.set_level(logging.INFO, logger=sweep_uploads.log.name)
 
-    async def fake_sweep(_: object) -> SweepReport:
-        return report
+    async def fake_sweep(_: object) -> tuple[SweepReport, PurgeReport]:
+        return report, purge
 
     monkeypatch.setattr(sweep_uploads, "sweep", fake_sweep)
 
     assert sweep_uploads.main() == code
     assert f"scanned={report.scanned} counted={report.counted}" in caplog.text
     assert f"failed={report.failed}" in caplog.text
+    # scripts/deploy/sweep.sh greps the line with exactly this pattern.
+    (line,) = re.findall(r"sweep done: [a-z0-9= ]+$", caplog.messages[-1])
+    assert line.endswith(f"expired={purge.expired} purged={purge.purged} unpurged={purge.unpurged}")

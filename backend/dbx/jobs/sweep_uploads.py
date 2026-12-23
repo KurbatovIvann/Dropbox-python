@@ -1,8 +1,10 @@
-"""`python -m dbx.jobs.sweep_uploads`: one run of the stale-upload sweep (DRO-38).
+"""`python -m dbx.jobs.sweep_uploads`: one run of the stale-upload sweep (DRO-38), then
+of the purge of old trash (DRO-109).
 
 Reads the usual `DBX_*` settings (database, storage, `DBX_SWEEP_MIN_AGE_HOURS`,
 `DBX_SWEEP_BATCH_SIZE`) and logs a summary with counts only: no keys, ids or emails.
-Exit codes: 0 done, 1 some uploads failed (retried next run), 2 configuration error.
+Exit codes: 0 done, 1 some uploads or trashed files failed (retried next run),
+2 configuration error.
 """
 
 import asyncio
@@ -14,6 +16,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from dbx.core.config import Settings
 from dbx.core.db import get_engine
+from dbx.services.trash_purge import PurgeReport, build_trash_purger
 from dbx.services.upload_sweep import SweepConfigError, SweepReport, build_upload_sweeper
 
 EXIT_OK, EXIT_FAILURES, EXIT_CONFIG = 0, 1, 2
@@ -21,11 +24,12 @@ EXIT_OK, EXIT_FAILURES, EXIT_CONFIG = 0, 1, 2
 log = logging.getLogger("dbx.jobs.sweep_uploads")
 
 
-async def sweep(settings: Settings) -> SweepReport:
+async def sweep(settings: Settings) -> tuple[SweepReport, PurgeReport]:
     engine = get_engine(settings)
     try:
         async with async_sessionmaker(engine, expire_on_commit=False)() as session:
-            return await build_upload_sweeper(settings, session).run()
+            swept = await build_upload_sweeper(settings, session).run()
+            return swept, await build_trash_purger(settings, session).run()
     finally:
         await engine.dispose()
 
@@ -45,19 +49,24 @@ def load_settings() -> Settings:
 def main() -> int:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s %(message)s")
     try:
-        report = asyncio.run(sweep(load_settings()))
+        report, purge = asyncio.run(sweep(load_settings()))
     except SweepConfigError as exc:
         log.error("sweep not run: %s", exc)
         return EXIT_CONFIG
+    # One line of words and numbers: scripts/deploy/sweep.sh shows exactly that line.
     log.info(
-        "sweep done: scanned=%d counted=%d released=%d skipped=%d failed=%d",
+        "sweep done: scanned=%d counted=%d released=%d skipped=%d failed=%d "
+        "expired=%d purged=%d unpurged=%d",
         report.scanned,
         report.counted,
         report.released,
         report.skipped,
         report.failed,
+        purge.expired,
+        purge.purged,
+        purge.unpurged,
     )
-    return EXIT_FAILURES if report.failed else EXIT_OK
+    return EXIT_FAILURES if report.failed or purge.unpurged else EXIT_OK
 
 
 if __name__ == "__main__":

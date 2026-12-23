@@ -18,8 +18,13 @@ Owner: a human for the first run and for secrets (outside agent rights, ADR-002)
   becomes `ready`) or their object is deleted, confirmed gone with a HEAD, and the reservation
   released. At most 500 per run (`DBX_SWEEP_MIN_AGE_HOURS`, `DBX_SWEEP_BATCH_SIZE`: the workflow
   sets neither; never set the minimum age below 24).
+- **Old trash** (DRO-109). After the uploads, the same run deletes what has been in trash for more
+  than 30 days, and finishes any "delete forever" that was interrupted: each object is deleted,
+  confirmed gone with a HEAD, and only then its bytes are given back. Age and state are checked
+  again under a lock, so an item restored meanwhile is left alone. About 500 files per run.
 - **Outcome.** The run summary and a notice show the counts
-  (`scanned counted released skipped failed`). Exit 1 (some uploads failed: they are retried
+  (`scanned counted released skipped failed` for uploads; `expired`, the trashed items due,
+  and `purged` and `unpurged`, their files, for trash). Exit 1 (some uploads or trashed files failed: they are retried
   next run, or the job crashed: the annotation names the exception type) and exit 2 (config
   error: it names the setting) fail the run. Exception messages are never printed: the logs of
   this public repository are public, and a database error carries user ids and object keys.
@@ -67,7 +72,7 @@ Secrets used (environment `production`):
 
 - "DBX_DATABASE_URL ..." or "the R2 key is not set": a secret is missing or wrong in the
   `production` environment (a human fixes it).
-- `failed=N`: those uploads are retried next hour; if the same count fails for several runs,
+- `failed=N` or `unpurged=N`: those uploads or trashed files are retried next hour; if the same count fails for several runs,
   open an issue with the run link.
 - "crashed with <exception type>": open an issue with the run link; the traceback frames are in
   the step log.
