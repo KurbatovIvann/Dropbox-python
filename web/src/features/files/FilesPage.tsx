@@ -1,15 +1,17 @@
 import { useQuery } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
 
+import { FileGrid, FileTable } from "@/components/FileList";
 import { GridIcon, ListIcon } from "@/components/icons";
+import { Page } from "@/components/Page";
+import { LoadFailed } from "@/components/page-states";
 import type { FileItem } from "@/lib/api";
 import { fileKind, type FileKind } from "@/lib/file-kind";
+import { formatSize } from "@/lib/format";
 import { readChoice, saveChoice } from "@/lib/stored-choice";
 
-import { FileGrid, FileTable } from "./FileList";
-import { formatSize } from "./format";
 import { filesQuery } from "./queries";
-import { FilesSkeleton, LoadFailed, NoFiles } from "./states";
+import { FilesSkeleton, NoFiles } from "./states";
 import { groupByKind } from "./storage-strip";
 import { StorageStrip } from "./StorageStrip";
 
@@ -35,20 +37,21 @@ export function FilesPage({ actions }: FilesPageProps) {
   }
 
   return (
-    <main className="flex min-h-[calc(100dvh-3.75rem)] min-w-0 flex-col gap-6 px-5 pt-6 pb-24 md:min-h-dvh md:px-10 md:py-8">
-      <div className="flex items-center justify-between gap-4">
-        <div className="flex min-w-0 gap-x-4 max-md:flex-col md:items-baseline">
-          <h1 className="font-display text-4xl font-semibold tracking-tight">Files</h1>
-          {hasFiles && <Summary items={items} />}
-        </div>
-        <div className="flex items-center gap-2">
+    <Page
+      title="Files"
+      note={hasFiles && <Summary items={items} />}
+      actions={
+        <>
           {hasFiles && <ViewSwitch view={view} onChange={changeView} />}
           {actions}
-        </div>
-      </div>
+        </>
+      }
+    >
       {files.isPending && <FilesSkeleton />}
       {files.isError && (
         <LoadFailed
+          title="Could not load your files."
+          name="files"
           error={files.error}
           retrying={files.isFetching}
           onRetry={() => void files.refetch()}
@@ -56,7 +59,7 @@ export function FilesPage({ actions }: FilesPageProps) {
       )}
       {files.isSuccess && !hasFiles && <NoFiles />}
       {hasFiles && <Files items={items} view={view} />}
-    </main>
+    </Page>
   );
 }
 

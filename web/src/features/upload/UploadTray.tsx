@@ -18,7 +18,7 @@ export function UploadTray({ uploads }: { uploads: Uploads }) {
   return (
     <section
       aria-label="Uploads"
-      className="fixed inset-x-4 bottom-22 z-20 overflow-hidden rounded-2xl border bg-card text-card-foreground shadow-xl md:inset-x-auto md:right-6 md:bottom-6 md:w-100"
+      className="fixed inset-x-4 bottom-37 z-20 overflow-hidden rounded-2xl border bg-card text-card-foreground shadow-xl md:inset-x-auto md:right-6 md:bottom-6 md:w-100"
     >
       <div className="flex items-center py-1 pr-1 pl-4">
         <h2 className="flex-1 font-semibold" aria-live="polite">

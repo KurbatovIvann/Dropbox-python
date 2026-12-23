@@ -4,7 +4,7 @@ import uuid
 from collections.abc import Sequence
 from datetime import datetime
 
-from sqlalchemy import and_, func, literal, or_, select
+from sqlalchemy import ColumnElement, and_, func, literal, literal_column, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
@@ -88,16 +88,30 @@ class NodeRepository:
     async def list_ready_files(self, owner_id: str) -> Sequence[Node]:
         """The owner's ready, non-deleted files, newest first."""
         result = await self._session.scalars(
-            select(Node)
-            .where(
-                Node.owner_id == owner_id,
-                Node.kind == NodeKind.FILE,
-                Node.status == NodeStatus.READY,
-                Node.deleted_at.is_(None),
-            )
-            .order_by(Node.created_at.desc(), Node.id)
+            select(Node).where(*_ready_files_of(owner_id)).order_by(Node.created_at.desc(), Node.id)
         )
         return result.all()
+
+    async def search_ready_files(
+        self, owner_id: str, text: str, limit: int
+    ) -> Sequence[tuple[Node, Node | None]]:
+        """The owner's ready files with `text` (NFC) in the name and their folders, newest first.
+
+        Case does not matter in any alphabet: the ICU collation folds Cyrillic whatever the
+        database's own locale is. Names are compared composed (NFC), because macOS sends "й" as
+        two characters. `%` and `_` in `text` stand for themselves.
+        """
+        pattern = text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        name = func.normalize(Node.name, literal_column("NFC")).collate("und-x-icu")
+        folder = aliased(Node)
+        result = await self._session.execute(
+            select(Node, folder)
+            .outerjoin(folder, Node.parent_id == folder.id)
+            .where(*_ready_files_of(owner_id), name.ilike(f"%{pattern}%", escape="\\"))
+            .order_by(Node.created_at.desc(), Node.id)
+            .limit(limit)
+        )
+        return [(node, parent) for node, parent in result]
 
     async def count_owned(self, owner_id: str) -> int:
         """The owner's files (unfinished uploads included) and folders that are not deleted."""
@@ -217,3 +231,13 @@ class NodeRepository:
             .order_by(func.lower(Node.name), Node.name)
         )
         return [(node, int(count), int(size)) for node, count, size in rows]
+
+
+def _ready_files_of(owner_id: str) -> tuple[ColumnElement[bool], ...]:
+    """What makes a node one of the owner's visible files."""
+    return (
+        Node.owner_id == owner_id,
+        Node.kind == NodeKind.FILE,
+        Node.status == NodeStatus.READY,
+        Node.deleted_at.is_(None),
+    )

@@ -10,6 +10,8 @@ import { useCallback, useEffect } from "react";
 
 import { AppShell } from "@/components/AppShell";
 import { addUploadedFile } from "@/features/files/queries";
+import { searchQueryKey, searchText } from "@/features/search/queries";
+import { SearchBox } from "@/features/search/SearchBox";
 import { DropArea } from "@/features/upload/DropArea";
 import { UploadButton } from "@/features/upload/UploadButton";
 import { UploadTray } from "@/features/upload/UploadTray";
@@ -55,7 +57,10 @@ function RootLayout() {
 function SignedInLayout({ email }: { email: string }) {
   const queryClient = useQueryClient();
   const onUploaded = useCallback(
-    (file: FileItem) => void addUploadedFile(queryClient, file),
+    (file: FileItem) => {
+      void addUploadedFile(queryClient, file);
+      void queryClient.invalidateQueries({ queryKey: searchQueryKey });
+    },
     [queryClient],
   );
   const uploads = useUploads(onUploaded);
@@ -65,10 +70,25 @@ function SignedInLayout({ email }: { email: string }) {
       email={email}
       onSignOut={() => void signOut()}
       action={<UploadButton uploads={uploads} />}
+      search={<Search />}
     >
       <Outlet />
       <UploadTray uploads={uploads} />
       <DropArea uploads={uploads} />
     </AppShell>
   );
+}
+
+/** The search lives in the address, so Back and a reload keep it. */
+function Search() {
+  // The location changes at once, a match only when its page has loaded.
+  const { pathname, search } = useLocation();
+  const navigate = useNavigate();
+  const isOpen = pathname === "/search";
+  const onSearch = useCallback(
+    // The first search is a new page to come back from; refining it is not.
+    (q: string) => void navigate({ to: "/search", search: { q }, replace: isOpen }),
+    [navigate, isOpen],
+  );
+  return <SearchBox text={isOpen ? searchText(search) : ""} page={pathname} onSearch={onSearch} />;
 }
