@@ -151,7 +151,7 @@ function Choose({ days, onChange, error, disabled, onCreate }: ChooseProps) {
           {reasonOf(error)}
         </p>
       )}
-      <div className="mt-6 flex justify-end gap-2">
+      <div className="mt-6 flex flex-wrap justify-end gap-2">
         <Button variant="outline" data-testid="share-cancel" onClick={useCloseDialog()}>
           Cancel
         </Button>
@@ -201,7 +201,7 @@ function Ready({ link, copied }: { link: SharedLink; copied: boolean }) {
           {reasonOf(off.error)}
         </p>
       )}
-      <div className="mt-6 flex justify-between gap-2 border-t pt-4">
+      <div className="mt-6 flex flex-wrap justify-between gap-2 border-t pt-4">
         <Button
           variant="ghost"
           className="-ml-4 text-destructive"
