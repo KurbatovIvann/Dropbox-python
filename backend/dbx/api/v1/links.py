@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, Response, status
 from pydantic import BaseModel, Field
 
 from dbx.api.deps import CurrentUserDep, client_address
+from dbx.api.v1.files import DownloadLinkOut
 from dbx.core.problems import PROBLEM_JSON, Problem
 from dbx.services.links import (
     MAX_DOWNLOADS,
@@ -17,6 +18,7 @@ from dbx.services.links import (
     Reason,
     get_link_service,
     get_public_link_service,
+    get_public_link_service_with_storage,
 )
 
 LinkServiceDep = Annotated[LinkService, Depends(get_link_service)]
@@ -138,6 +140,20 @@ async def open_link(
         content_type=shared.content_type,
         expires_at=shared.expires_at,
     )
+
+
+@public_router.post(
+    "/{token}/download",
+    summary="A short-lived address to download the file; counts as one download",
+    responses=_problems(404, 429, 503),
+)
+async def download_link(
+    token: str,
+    address: AddressDep,
+    service: Annotated[PublicLinkService, Depends(get_public_link_service_with_storage)],
+) -> DownloadLinkOut:
+    link = await service.download(token, address)
+    return DownloadLinkOut(url=link.url, expires_at=link.expires_at)
 
 
 @public_router.post(
