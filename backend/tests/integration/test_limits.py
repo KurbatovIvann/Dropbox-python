@@ -123,4 +123,4 @@ def test_existing_accounts_keep_their_quota_and_count_as_verified() -> None:
         assert rows == [("new", 250 * 1024**2, False), ("old", 1024**3, True)]
     finally:
         command.upgrade(alembic_config(), "head")
-        run("TRUNCATE nodes, users", "SELECT 1")
+        run("TRUNCATE nodes, users CASCADE", "SELECT 1")

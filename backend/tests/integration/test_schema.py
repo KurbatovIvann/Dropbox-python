@@ -43,7 +43,7 @@ async def engine(migrated: None) -> AsyncIterator[AsyncEngine]:
     eng = get_engine(Settings())
     yield eng
     async with eng.begin() as conn:
-        await conn.execute(text("TRUNCATE nodes, users"))
+        await conn.execute(text("TRUNCATE nodes, users CASCADE"))
 
 
 async def columns(engine: AsyncEngine, table: str) -> dict[str, tuple[str, str, str | None]]:

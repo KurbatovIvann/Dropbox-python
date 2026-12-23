@@ -42,6 +42,9 @@ ACCOUNTS_PER_IP = Limit(
 ACCOUNTS = Limit(
     "account", 200, DAY, "Too many people signed up today. Your account will work tomorrow."
 )
+NEW_LINKS = Limit("link", 20, DAY, "You can create 20 links a day. Try again tomorrow.")
+LINK_VIEWS = Limit("link-view-ip", 600, HOUR, "Too many requests. Try again a little later.")
+LINK_REPORTS = Limit("link-report-ip", 20, DAY, "Too many reports. Try again tomorrow.")
 
 
 def _now() -> datetime:
@@ -63,9 +66,12 @@ class RateLimiter:
 
     async def use_by_ip(self, limit: Limit, address: str) -> None:
         """The same per IP address, which is stored only as a hash with today's salt."""
+        await self.use(limit, await self.hash_address(address))
+
+    async def hash_address(self, address: str) -> str:
+        """What stands for an IP address wherever one would be stored; it changes every day."""
         salt = await self._repo.salt(self._clock().date())
-        digest = hmac.new(salt, _network(address).encode(), hashlib.sha256).hexdigest()
-        await self.use(limit, digest)
+        return hmac.new(salt, _network(address).encode(), hashlib.sha256).hexdigest()
 
     async def first_in(self, name: str, window: timedelta) -> bool:
         """Count one use of `name`; True for the first one in this window. A parallel caller
