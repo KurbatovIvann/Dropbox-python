@@ -81,6 +81,15 @@ SMOKE_PROMPT = f"""Smoke test of the conveyor sandbox (DRO-87); no Linear, no is
 `make check-fast`. If it passes, run `git commit --allow-empty -m "{SMOKE_MARK}"`. Answer with
 the last lines of the make output."""
 SMOKE_TOOLS = ("Bash(make:*)", "Bash(git:*)")
+# Appended to every session's system prompt. Sessions run in dontAsk mode with prefix rules
+# such as `Bash(make:*)`, so a compound command (`make check-fast 2>&1 | tail`) is denied as a
+# whole; a session that tried one stopped without committing (smoke test, 2026-12-23).
+BASH_RULE = (
+    "Your Bash tool runs only commands that start with an allowed program (see your allowed "
+    "tools); everything else is denied without asking. Run each command on its own: no pipes, "
+    "no `;`, `&&` or `||`, no `cd`, no `echo`. The tool already returns the full output and the "
+    "exit status, so do not pipe into `tail` or `head`."
+)
 
 # Run as the session user: prints one line per problem with its isolation. Fixed script and
 # fixed binaries; paths come as arguments. `test` exits 0 when the condition holds.
@@ -566,6 +575,14 @@ class LocalHost:
                 cwd=cfg.agent_clone,
             )  # fmt: skip
             self._agent_run("git", "worktree", "prune", cwd=cfg.agent_clone)
+            # corepack ignores the sandbox's HTTP proxy, so inside a session it cannot download
+            # the pinned pnpm (EAI_AGAIN, smoke test 2026-12-23). Fetch it here, outside the
+            # sandbox, into the sessions' COREPACK_HOME; sessions then find it cached.
+            # The owner cannot read the session user's home, so the user checks for package.json.
+            self._agent_run(
+                "/bin/sh", "-c", "test ! -f package.json || corepack install",
+                cwd=cfg.agent_clone, timeout=300,
+            )  # fmt: skip
         except (HostError, OSError) as exc:
             return [f"could not update the clone of {cfg.session_user} ({exc})"]
         return []
@@ -672,6 +689,7 @@ class LocalHost:
                 session.allowed_domains,
             ),
             "--allowedTools", ",".join(session.tools),
+            "--append-system-prompt", BASH_RULE,
         ]  # fmt: skip
         # `timeout` runs as the session user and stops its whole process group; the owner
         # cannot signal that user's processes, only sudo.
