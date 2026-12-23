@@ -108,6 +108,24 @@ describe("createNeonAuthAdapter", () => {
     expect(body).toMatchObject({ email: "ann@example.com", password: "secret-pw", name: "ann" });
   });
 
+  it("maps a closed sign-up to sign_up_closed", async () => {
+    server.use(
+      http.post(`${AUTH}/sign-up/email`, () =>
+        HttpResponse.json(
+          {
+            code: "EMAIL_PASSWORD_SIGN_UP_DISABLED",
+            message: "Email and password sign up is not enabled",
+          },
+          { status: 400 },
+        ),
+      ),
+    );
+
+    await expect(
+      createNeonAuthAdapter(AUTH).signUp("ann@example.com", "correct-horse"),
+    ).rejects.toMatchObject({ code: "sign_up_closed" });
+  });
+
   it("verifies the email code through the email OTP endpoint", async () => {
     let body: unknown;
     server.use(

@@ -188,7 +188,7 @@ describe("DRO-27 acceptance", () => {
       expect(window.location.pathname).toBe("/");
     });
 
-    it("shows a 403 without a detail as a readable 'not invited' message", async () => {
+    it("shows a 403 without a detail as a readable message", async () => {
       serveMe(() =>
         HttpResponse.json(
           { type: "about:blank", title: "Forbidden", status: 403 },
@@ -199,7 +199,7 @@ describe("DRO-27 acceptance", () => {
 
       await fillSignIn(user, "correct-horse");
 
-      expect(await screen.findByRole("alert")).toHaveTextContent(/not invited/i);
+      expect(await screen.findByRole("alert")).toHaveTextContent(/cannot sign in/i);
       expect(window.location.pathname).toBe("/sign-in");
       expect(sessionStorage.getItem(SESSION_KEY)).toBeNull();
       expect(screen.queryByTestId("header-email")).not.toBeInTheDocument();
@@ -302,15 +302,17 @@ describe("DRO-27 acceptance", () => {
       expect(mocks.verifyEmail).not.toHaveBeenCalled();
     });
 
-    it("shows the API's 403 inline and stays signed out for an email not on the allowlist", async () => {
-      serveMe(() => problem(403, "This account is not invited."));
+    it("shows the API's refusal of a new account inline and stays signed out", async () => {
+      serveMe(() => problem(429, "Too many new accounts today. Try again tomorrow."));
       const user = renderAt("/sign-up");
 
       await fillSignUp(user);
       await user.type(await screen.findByLabelText("Email code"), MOCK_CODE);
       await user.click(screen.getByRole("button", { name: "Verify and sign in" }));
 
-      expect(await screen.findByRole("alert")).toHaveTextContent("This account is not invited.");
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "Too many new accounts today. Try again tomorrow.",
+      );
       expect(window.location.pathname).toBe("/sign-up");
       expect(sessionStorage.getItem(SESSION_KEY)).toBeNull();
       expect(screen.queryByTestId("header-email")).not.toBeInTheDocument();

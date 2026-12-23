@@ -1,4 +1,4 @@
-"""UserService: allowlist and verified email before any users row (DRO-23)."""
+"""UserService: one row per sign-in, for anybody, within the limits (DRO-23, DRO-114)."""
 
 from datetime import datetime
 from typing import Any, ClassVar
@@ -12,8 +12,6 @@ from dbx.services import rate_limits, users
 from dbx.services.rate_limits import ACCOUNTS, ACCOUNTS_PER_IP
 from dbx.services.users import CurrentUser, UserService
 from tests.fake_repositories import FakeRateRepository
-
-ALLOWED = frozenset({"alice@example.com"})
 
 
 class FakeSession:
@@ -53,11 +51,11 @@ def repo(monkeypatch: pytest.MonkeyPatch) -> type[FakeUserRepository]:
     return FakeUserRepository
 
 
-async def test_allowed_verified_user_is_created_and_committed(
+async def test_a_new_user_is_created_and_committed(
     repo: type[FakeUserRepository],
 ) -> None:
     session = FakeSession()
-    service = UserService(session, ALLOWED)  # type: ignore[arg-type]
+    service = UserService(session)  # type: ignore[arg-type]
 
     user = await service.current_user(Claims("sub-1", " Alice@Example.COM ", email_verified=True))
 
@@ -66,31 +64,29 @@ async def test_allowed_verified_user_is_created_and_committed(
     assert session.commits == 1
 
 
-@pytest.mark.parametrize(
-    "claims",
-    [
-        Claims("sub-1", "mallory@example.com", email_verified=True),
-        Claims("sub-1", "alice@example.com", email_verified=False),
-    ],
-    ids=["not-invited", "unverified"],
-)
-async def test_rejected_users_get_403_and_no_row(
-    repo: type[FakeUserRepository], claims: Claims
+async def test_a_stranger_with_an_unverified_email_gets_an_account(
+    repo: type[FakeUserRepository],
 ) -> None:
-    service = UserService(FakeSession(), ALLOWED)  # type: ignore[arg-type]
+    session = FakeSession()
+    service = UserService(session)  # type: ignore[arg-type]
 
-    with pytest.raises(ProblemError) as exc:
-        await service.current_user(claims)
+    user = await service.current_user(Claims("sub-9", "new@example.net", email_verified=False))
 
-    assert exc.value.status == 403
-    assert repo.created == []
+    assert user == CurrentUser(id="sub-9", email="new@example.net")
+    assert repo.rows["sub-9"].email_verified is False
+    assert session.commits == 1
 
 
-async def test_empty_allowlist_lets_nobody_in(repo: type[FakeUserRepository]) -> None:
-    service = UserService(FakeSession(), frozenset())  # type: ignore[arg-type]
+async def test_the_same_email_under_another_id_is_another_account(
+    repo: type[FakeUserRepository],
+) -> None:
+    service = UserService(FakeSession())  # type: ignore[arg-type]
+    await service.current_user(alice("owner"))
 
-    with pytest.raises(ProblemError):
-        await service.current_user(Claims("sub-1", "alice@example.com", email_verified=True))
+    other = await service.current_user(Claims("other", "alice@example.com", email_verified=False))
+
+    assert other.id == "other"
+    assert repo.rows["owner"].email_verified is True
 
 
 def alice(sub: str = "sub-1") -> Claims:
@@ -101,7 +97,7 @@ async def test_only_the_first_request_counts_as_a_new_account(
     repo: type[FakeUserRepository],
 ) -> None:
     session = FakeSession()
-    service = UserService(session, ALLOWED)  # type: ignore[arg-type]
+    service = UserService(session)  # type: ignore[arg-type]
 
     for _ in range(3):
         await service.current_user(alice(), "203.0.113.7")
@@ -115,7 +111,7 @@ async def test_new_accounts_are_limited_per_address_and_in_total(
     repo: type[FakeUserRepository],
 ) -> None:
     session = FakeSession()
-    service = UserService(session, ALLOWED)  # type: ignore[arg-type]
+    service = UserService(session)  # type: ignore[arg-type]
     for n in range(ACCOUNTS_PER_IP.count):
         await service.current_user(alice(f"a{n}"), "203.0.113.7")
 
@@ -139,6 +135,6 @@ async def test_a_token_refreshes_whether_the_email_is_verified(
 ) -> None:
     repo.rows["sub-1"] = User(id="sub-1", email="alice@example.com", email_verified=False)
 
-    await UserService(FakeSession(), ALLOWED).current_user(alice())  # type: ignore[arg-type]
+    await UserService(FakeSession()).current_user(alice())  # type: ignore[arg-type]
 
     assert repo.rows["sub-1"].email_verified is True
