@@ -1,13 +1,13 @@
 """In-memory stand-ins for the user and node repositories (unit tests, no Postgres)."""
 
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 
 import pytest
 
 from dbx.repositories.models import DEFAULT_QUOTA_BYTES, Node, NodeKind, NodeStatus, User
-from dbx.services import files, folders, organise, search, upload_sweep, uploads
+from dbx.services import files, folders, organise, search, trash, upload_sweep, uploads
 
 NOW = datetime(2026, 12, 13, 12, 0, tzinfo=UTC)
 
@@ -24,6 +24,9 @@ class FakeSession:
 
     async def commit(self) -> None:
         self.commits += 1
+
+    async def flush(self) -> None:
+        """Nothing is buffered here."""
 
     def add_user(self, user_id: str, used: int = 0, reserved: int = 0) -> User:
         user = User(
@@ -64,12 +67,17 @@ class FakeNodeRepository:
         return node
 
     async def get_owned(
-        self, node_id: uuid.UUID, owner_id: str, *, for_update: bool = False
+        self,
+        node_id: uuid.UUID,
+        owner_id: str,
+        *,
+        for_update: bool = False,
+        with_trashed: bool = False,
     ) -> Node | None:
         node = self._s.nodes.get(node_id)
         if node is None or node.owner_id != owner_id or node.deleted_at is not None:
             return None
-        return node
+        return node if with_trashed or node.trashed_at is None else None
 
     async def get_for_update(self, node_id: uuid.UUID) -> Node | None:
         self._s.locks.append(f"node:{node_id}")
@@ -101,7 +109,7 @@ class FakeNodeRepository:
     async def list_ready_files(self, owner_id: str) -> list[Node]:
         ready = [
             n
-            for n in self._live(owner_id)
+            for n in self._visible(owner_id)
             if n.kind == NodeKind.FILE and n.status == NodeStatus.READY
         ]
         return sorted(ready, key=lambda n: n.created_at, reverse=True)
@@ -117,6 +125,9 @@ class FakeNodeRepository:
         return [
             n for n in self._s.nodes.values() if n.owner_id == owner_id and n.deleted_at is None
         ]
+
+    def _visible(self, owner_id: str) -> list[Node]:
+        return [n for n in self._live(owner_id) if n.trashed_at is None]
 
     async def count_owned(self, owner_id: str) -> int:
         return len(self._live(owner_id))
@@ -134,7 +145,7 @@ class FakeNodeRepository:
             and n.parent_id == parent_id
             and n.name == name
             and n.id != ignore
-            for n in self._live(owner_id)
+            for n in self._visible(owner_id)
         )
 
     async def list_files_in_folder(self, owner_id: str, folder_id: uuid.UUID | None) -> list[Node]:
@@ -154,7 +165,7 @@ class FakeNodeRepository:
         """Totals of direct files only; the whole subtree is an integration test's job."""
         found = [
             n
-            for n in self._live(owner_id)
+            for n in self._visible(owner_id)
             if n.kind == NodeKind.FOLDER and n.parent_id == folder_id
         ]
         out = []
@@ -162,6 +173,75 @@ class FakeNodeRepository:
             inside = await self.list_files_in_folder(owner_id, folder.id)
             out.append((folder, len(inside), sum(n.size for n in inside)))
         return out
+
+
+class FakeTrashRepository:
+    def __init__(self, session: FakeSession) -> None:
+        self._s = session
+
+    def _in_trash(self, owner_id: str, root_id: uuid.UUID | None = None) -> list[Node]:
+        return [
+            n
+            for n in self._s.nodes.values()
+            if n.owner_id == owner_id
+            and n.trashed_at is not None
+            and n.deleted_at is None
+            and root_id in (None, n.trash_root_id)
+        ]
+
+    def _files(self, owner_id: str, root_id: uuid.UUID | None = None) -> list[Node]:
+        return [
+            n
+            for n in self._in_trash(owner_id, root_id)
+            if n.kind == NodeKind.FILE and n.status == NodeStatus.READY
+        ]
+
+    async def get_root(self, root_id: uuid.UUID, owner_id: str) -> Node | None:
+        return next((n for n in self._in_trash(owner_id, root_id) if n.id == root_id), None)
+
+    async def list_roots(self, owner_id: str) -> list[tuple[Node, Node | None, int, int]]:
+        out = []
+        for node in self._in_trash(owner_id):
+            if node.trash_root_id == node.id:
+                files = self._files(owner_id, node.id)
+                folder = self._s.nodes[node.parent_id] if node.parent_id else None
+                out.append((node, folder, len(files), sum(f.size for f in files)))
+        return out
+
+    async def trash_tree(self, node: Node, at: datetime) -> None:
+        tree = [node]
+        for parent in tree:  # grows while it is walked
+            tree += [
+                n
+                for n in self._s.nodes.values()
+                if n.parent_id == parent.id and n.deleted_at is None and n.trashed_at is None
+            ]
+        for n in tree:
+            n.trashed_at, n.trash_root_id = at, node.id
+
+    async def restore_group(self, owner_id: str, root_id: uuid.UUID) -> None:
+        for n in self._in_trash(owner_id, root_id):
+            n.trashed_at = n.trash_root_id = None
+
+    async def start_purge(self, owner_id: str, root_id: uuid.UUID | None, at: datetime) -> None:
+        for n in self._in_trash(owner_id, root_id):
+            n.purge_started_at = n.purge_started_at or at
+            if n.status == NodeStatus.PENDING:
+                n.deleted_at = at
+
+    async def list_files_to_purge(
+        self, owner_id: str, root_id: uuid.UUID | None, limit: int
+    ) -> list[Node]:
+        return [n for n in self._files(owner_id, root_id) if n.purge_started_at][:limit]
+
+    async def lock_files(self, owner_id: str, ids: Sequence[uuid.UUID]) -> list[Node]:
+        return [n for n in self._files(owner_id) if n.id in ids]
+
+    async def finish_purge(self, owner_id: str, at: datetime) -> None:
+        busy = {n.trash_root_id for n in self._in_trash(owner_id) if n.kind == NodeKind.FILE}
+        for n in self._in_trash(owner_id):
+            if n.purge_started_at and n.kind == NodeKind.FOLDER and n.trash_root_id not in busy:
+                n.deleted_at = at
 
 
 def use_fake_repositories(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -174,5 +254,8 @@ def use_fake_repositories(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(folders, "NodeRepository", FakeNodeRepository)
     monkeypatch.setattr(organise, "UserRepository", FakeUserRepository)
     monkeypatch.setattr(organise, "NodeRepository", FakeNodeRepository)
+    monkeypatch.setattr(trash, "UserRepository", FakeUserRepository)
+    monkeypatch.setattr(trash, "NodeRepository", FakeNodeRepository)
+    monkeypatch.setattr(trash, "TrashRepository", FakeTrashRepository)
     monkeypatch.setattr(upload_sweep, "UserRepository", FakeUserRepository)
     monkeypatch.setattr(upload_sweep, "NodeRepository", FakeNodeRepository)

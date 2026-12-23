@@ -23,15 +23,23 @@ class NodeRepository:
         return node
 
     async def get_owned(
-        self, node_id: uuid.UUID, owner_id: str, *, for_update: bool = False
+        self,
+        node_id: uuid.UUID,
+        owner_id: str,
+        *,
+        for_update: bool = False,
+        with_trashed: bool = False,
     ) -> Node | None:
-        """The node if it exists, is not deleted and belongs to `owner_id`; else None.
+        """The node if it exists, belongs to `owner_id` and is neither deleted nor (unless
+        `with_trashed`) in trash; else None.
 
         `for_update` locks the row until the transaction ends and reloads its columns.
         """
         query = select(Node).where(
             Node.id == node_id, Node.owner_id == owner_id, Node.deleted_at.is_(None)
         )
+        if not with_trashed:
+            query = query.where(Node.trashed_at.is_(None))
         if for_update:
             query = query.with_for_update().execution_options(populate_existing=True)
         return await self._session.scalar(query)
@@ -114,7 +122,7 @@ class NodeRepository:
         return [(node, parent) for node, parent in result]
 
     async def count_owned(self, owner_id: str) -> int:
-        """The owner's files (unfinished uploads included) and folders that are not deleted."""
+        """The owner's files (unfinished uploads included) and folders, trash included."""
         count = await self._session.scalar(
             select(func.count())
             .select_from(Node)
@@ -138,6 +146,7 @@ class NodeRepository:
             Node.kind == NodeKind.FOLDER,
             Node.name == name,
             Node.deleted_at.is_(None),
+            Node.trashed_at.is_(None),
         )
         if ignore is not None:
             query = query.where(Node.id != ignore)
@@ -149,13 +158,7 @@ class NodeRepository:
         """The ready files directly in the folder (null = root), newest first."""
         result = await self._session.scalars(
             select(Node)
-            .where(
-                Node.owner_id == owner_id,
-                Node.parent_id == folder_id,
-                Node.kind == NodeKind.FILE,
-                Node.status == NodeStatus.READY,
-                Node.deleted_at.is_(None),
-            )
+            .where(*_ready_files_of(owner_id), Node.parent_id == folder_id)
             .order_by(Node.created_at.desc(), Node.id)
         )
         return result.all()
@@ -190,6 +193,7 @@ class NodeRepository:
                 Node.parent_id == folder_id,
                 Node.kind == NodeKind.FOLDER,
                 Node.deleted_at.is_(None),
+                Node.trashed_at.is_(None),
             )
             .cte("tree", recursive=True)
         )
@@ -200,6 +204,7 @@ class NodeRepository:
                 below.owner_id == owner_id,
                 below.kind == NodeKind.FOLDER,
                 below.deleted_at.is_(None),
+                below.trashed_at.is_(None),
             )
         )
         file = aliased(Node)
@@ -215,6 +220,7 @@ class NodeRepository:
                 file.kind == NodeKind.FILE,
                 file.status == NodeStatus.READY,
                 file.deleted_at.is_(None),
+                file.trashed_at.is_(None),
             )
             .group_by(tree.c.top_id)
             .subquery()
@@ -227,6 +233,7 @@ class NodeRepository:
                 Node.parent_id == folder_id,
                 Node.kind == NodeKind.FOLDER,
                 Node.deleted_at.is_(None),
+                Node.trashed_at.is_(None),
             )
             .order_by(func.lower(Node.name), Node.name)
         )
@@ -240,4 +247,5 @@ def _ready_files_of(owner_id: str) -> tuple[ColumnElement[bool], ...]:
         Node.kind == NodeKind.FILE,
         Node.status == NodeStatus.READY,
         Node.deleted_at.is_(None),
+        Node.trashed_at.is_(None),
     )
