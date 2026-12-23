@@ -36,6 +36,9 @@ class Limit:
 UPLOAD_STARTS = Limit(
     "upload", 60, HOUR, "You can start 60 uploads an hour. Try again a little later."
 )
+FILE_OPENS = Limit(  # downloads and previews together
+    "file-open", 600, HOUR, "You can open 600 files an hour. Try again a little later."
+)
 ACCOUNTS_PER_IP = Limit(
     "account-ip", 20, DAY, "Too many new accounts from your network today. Try again tomorrow."
 )

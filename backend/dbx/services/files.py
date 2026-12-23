@@ -17,6 +17,7 @@ from dbx.repositories.models import Node, NodeKind, NodeStatus
 from dbx.repositories.nodes import NodeRepository
 from dbx.repositories.storage import ObjectStorage, S3Storage, StorageError
 from dbx.repositories.users import UserRepository
+from dbx.services.rate_limits import FILE_OPENS, RateLimiter
 
 log = logging.getLogger("dbx.services.files")
 
@@ -71,6 +72,7 @@ class FileService:
 
         Same access rule as `delete`: 404 for another user's id, an unknown, deleted or trashed
         id, a pending upload or a folder, with one detail so nothing hints that the file exists.
+        429 after `FILE_OPENS` in an hour; a refused request does not count.
         Only signs (local, no I/O): the bytes go from storage to the browser (ADR-004).
         """
         if self._storage is None:
@@ -83,6 +85,8 @@ class FileService:
             or node.storage_key is None
         ):
             raise ProblemError(404, detail="File not found.")
+        await RateLimiter(self._session, self._clock).use(FILE_OPENS, owner_id)
+        await self._session.commit()
         get = self._storage.presign_get(
             node.storage_key, filename=node.name, expires_in=DOWNLOAD_URL_TTL, now=self._clock()
         )
