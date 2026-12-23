@@ -1,11 +1,12 @@
 import { useState, type ReactNode } from "react";
 
 import { FileIcon, FolderIcon } from "@/components/FileIcon";
-import { FilesIcon, MoreIcon, RenameIcon, TrashIcon } from "@/components/icons";
+import { FilesIcon, LinkIcon, MoreIcon, RenameIcon, TrashIcon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { Dialog, Modal, useCloseDialog } from "@/components/ui/dialog";
 import { fileKind } from "@/lib/file-kind";
 import { formatFileCount, formatSize, formatUploadedAt } from "@/lib/format";
+import type { FileItem } from "@/lib/api";
 import { cn } from "@/lib/utils";
 
 import { isFolder, useChangeItem, useTrashItem, type Item } from "./actions";
@@ -14,8 +15,16 @@ import { NameForm } from "./NameForm";
 
 type Shown = "menu" | "rename" | "move";
 
+/** Opens the dialog for a public link. The page puts it there: features do not know each other. */
+export type ShareFile = (file: FileItem) => void;
+
+interface ItemMenuProps {
+  item: Item;
+  onShare: ShareFile;
+}
+
 /** The "…" button of a row or a tile, with the dialogs behind it. */
-export function ItemMenu({ item }: { item: Item }) {
+export function ItemMenu({ item, onShare }: ItemMenuProps) {
   const [shown, setShown] = useState<Shown | null>(null);
   // Where the menu opens on a wide screen: under the button, or above it near the bottom.
   const [place, setPlace] = useState({});
@@ -59,6 +68,17 @@ export function ItemMenu({ item }: { item: Item }) {
         >
           <Heading item={item} />
           <ul className="p-1.5">
+            {!isFolder(item) && (
+              <Action
+                icon={<LinkIcon />}
+                testId="action-share"
+                onChoose={() => {
+                  onShare(item);
+                }}
+              >
+                Share link
+              </Action>
+            )}
             <Action
               icon={<RenameIcon />}
               testId="action-rename"
@@ -103,7 +123,7 @@ export function ItemMenu({ item }: { item: Item }) {
 }
 
 /** About the menu on a wide screen, to see whether it fits under the button. */
-const MENU_HEIGHT = 164;
+const MENU_HEIGHT = 200;
 
 /** On a phone the sheet covers the row, so it says what it is about. */
 function Heading({ item }: { item: Item }) {

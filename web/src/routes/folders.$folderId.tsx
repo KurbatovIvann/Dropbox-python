@@ -1,6 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 
 import { FilesPage } from "@/features/files/FilesPage";
+import { useShare } from "@/features/sharing/use-share";
 
 export const Route = createFileRoute("/folders/$folderId")({
   component: Folder,
@@ -8,5 +9,11 @@ export const Route = createFileRoute("/folders/$folderId")({
 
 function Folder() {
   const { folderId } = Route.useParams();
-  return <FilesPage key={folderId} folderId={folderId} />;
+  const { share, shareDialog } = useShare();
+  return (
+    <>
+      <FilesPage key={folderId} folderId={folderId} onShare={share} />
+      {shareDialog}
+    </>
+  );
 }

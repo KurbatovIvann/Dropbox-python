@@ -6,14 +6,14 @@ import { LoadFailed } from "@/components/page-states";
 import type { FileItem } from "@/lib/api";
 import { formatDay } from "@/lib/format";
 
-import { ItemMenu } from "./ItemMenu";
+import { ItemMenu, type ShareFile } from "./ItemMenu";
 import { filesQuery } from "./queries";
 import { FilesSkeleton, NoFiles } from "./states";
 
 const MAX_RECENT = 50;
 
 /** `/recent`: the newest files, grouped by the day they were added. */
-export function RecentPage() {
+export function RecentPage({ onShare }: { onShare: ShareFile }) {
   const files = useQuery(filesQuery);
   return (
     <Page title="Recent">
@@ -32,7 +32,11 @@ export function RecentPage() {
         groupByDay(files.data.slice(0, MAX_RECENT)).map(({ day, items }) => (
           <section key={day} aria-label={day} data-testid="recent-day">
             <h2 className="border-b pb-2 font-semibold">{day}</h2>
-            <FileTable items={items} menu={(item) => <ItemMenu item={item} />} hideHead />
+            <FileTable
+              items={items}
+              menu={(item) => <ItemMenu item={item} onShare={onShare} />}
+              hideHead
+            />
           </section>
         ))}
     </Page>

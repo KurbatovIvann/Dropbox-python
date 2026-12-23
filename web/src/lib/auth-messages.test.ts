@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { ApiError } from "@/lib/api";
 import { AuthClientError } from "@/lib/auth";
 
-import { errorMessage } from "./messages";
+import { errorMessage } from "./auth-messages";
 
 describe("errorMessage", () => {
   it("explains auth errors in plain words", () => {
