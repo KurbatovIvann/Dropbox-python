@@ -10,6 +10,7 @@ import { reasonOf } from "@/lib/api-error";
 import { fileKind } from "@/lib/file-kind";
 import { focusPageTitle } from "@/lib/focus";
 import { formatDate, formatFileCount, formatSize, formatTimeLeft } from "@/lib/format";
+import { meQuery } from "@/lib/me";
 import { restoreItem } from "@/lib/trash";
 
 import { DeleteItem, EmptyTrash } from "./DeleteForever";
@@ -18,6 +19,7 @@ import { trashQuery, type TrashedItem } from "./queries";
 /** `/trash`: what can still come back, and for how long. */
 export function TrashPage() {
   const trash = useQuery(trashQuery);
+  const quota = useQuery(meQuery).data?.quota_bytes;
   const items = trash.data ?? [];
   const size = items.reduce((sum, item) => sum + item.size, 0);
   return (
@@ -27,7 +29,7 @@ export function TrashPage() {
         items.length > 0 && (
           <p className="text-muted-foreground tabular-nums" data-testid="trash-summary">
             {items.length === 1 ? "1 item" : `${String(items.length)} items`}, {formatSize(size)}.
-            It still counts toward your space.
+            It still counts toward your {quota ? formatSize(quota) : "space"}.
           </p>
         )
       }
