@@ -26,7 +26,7 @@ afterAll(() => {
 async function openSignedIn() {
   setAuthAdapter(createMockAuthAdapter(sessionStorage));
   render(<App />);
-  await screen.findByRole("heading", { level: 1, name: "My files" });
+  await screen.findByRole("heading", { level: 1, name: "Files" });
 }
 
 describe("signed-in shell", () => {

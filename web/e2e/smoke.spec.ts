@@ -126,7 +126,7 @@ test.describe("signed in as the smoke user", () => {
 
   // Each attempt (a retry too) signs in again and uploads a new file.
   test(
-    "signs in, uploads a file and sees it in My files without a reload",
+    "signs in, uploads a file and sees it in the list without a reload",
     {
       tag: "@smoke-user",
     },
@@ -153,7 +153,7 @@ test.describe("signed in as the smoke user", () => {
       await page.getByLabel("Password").fill(password);
       await page.getByTestId("sign-in-submit").click();
       await expect(page.getByTestId("header-email")).toBeVisible({ timeout: 20_000 });
-      await expect(page.getByRole("heading", { level: 1, name: "My files" })).toBeVisible();
+      await expect(page.getByRole("heading", { level: 1, name: "Files" })).toBeVisible();
       await expect(page.getByTestId("files-skeleton")).toHaveCount(0, { timeout: 20_000 });
       await expect(page.getByTestId("files-error")).toHaveCount(0);
 
