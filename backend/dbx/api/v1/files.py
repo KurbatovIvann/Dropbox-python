@@ -1,4 +1,4 @@
-"""The signed-in user's file list (spec "List") and delete (DRO-61)."""
+"""The signed-in user's file list (spec "List"), delete (DRO-61) and download (DRO-80)."""
 
 import uuid
 from datetime import datetime
@@ -18,7 +18,7 @@ from dbx.services.files import (
 
 router = APIRouter(tags=["files"])
 
-_DELETE_PROBLEMS: dict[int | str, dict[str, Any]] = {
+_NOT_FOUND_OR_UNAVAILABLE: dict[int | str, dict[str, Any]] = {
     code: {"model": Problem, "content": {PROBLEM_JSON: {}}} for code in (404, 503)
 }
 
@@ -63,7 +63,7 @@ async def list_files(
         "unknown or already deleted id, or a pending upload (its reservation stays with the "
         "upload flow)."
     ),
-    responses=_DELETE_PROBLEMS,
+    responses=_NOT_FOUND_OR_UNAVAILABLE,
 )
 async def delete_file(
     file_id: uuid.UUID,
@@ -72,3 +72,27 @@ async def delete_file(
 ) -> Response:
     await service.delete(user.id, file_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+class DownloadLinkOut(BaseModel):
+    url: str = Field(description="Presigned GET; the response saves the file under its name")
+    expires_at: datetime = Field(description="UTC; the URL is valid for 5 minutes")
+
+
+@router.get(
+    "/files/{file_id}/download",
+    summary="A short-lived link to download one of the caller's ready files",
+    description=(
+        "Only signs: the browser fetches the bytes from storage, which answers with "
+        "`Content-Disposition: attachment` and the original name. 404 when the id is not one "
+        "of the caller's ready files (another user's, unknown, deleted, trashed or pending)."
+    ),
+    responses=_NOT_FOUND_OR_UNAVAILABLE,
+)
+async def download_file(
+    file_id: uuid.UUID,
+    user: CurrentUserDep,
+    service: Annotated[FileService, Depends(get_file_service_with_storage)],
+) -> DownloadLinkOut:
+    link = await service.download(user.id, file_id)
+    return DownloadLinkOut(url=link.url, expires_at=link.expires_at)

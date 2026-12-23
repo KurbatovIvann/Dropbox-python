@@ -187,6 +187,7 @@ async def test_complete_with_a_malformed_id_is_422(client: AsyncClient) -> None:
         ("POST", f"/api/v1/uploads/{uuid.uuid4()}/complete"),
         ("GET", "/api/v1/files"),
         ("DELETE", f"/api/v1/files/{uuid.uuid4()}"),
+        ("GET", f"/api/v1/files/{uuid.uuid4()}/download"),
     ],
 )
 async def test_new_routes_without_a_token_are_401(
@@ -331,6 +332,63 @@ async def test_delete_without_storage_configured_is_503(
 
     assert response.status_code == 503
     assert response.headers["content-type"] == "application/problem+json"
+
+
+# ---------------------------------------------------------------- download (DRO-80)
+
+
+@pytest.mark.usefixtures("deleting")
+async def test_download_returns_a_link_valid_for_5_minutes(
+    client: AsyncClient, storage: FakeStorage
+) -> None:
+    file_id = await ready_file(client, storage)
+
+    response = await client.get(f"/api/v1/files/{file_id}/download")
+
+    assert response.status_code == 200, response.text
+    assert response.json() == {
+        "url": f"https://storage.test/users/alice/{file_id}?get-sig",
+        "expires_at": "2026-12-13T12:05:00Z",
+    }
+    assert storage.presigned_gets == [(f"users/alice/{file_id}", "a.txt", timedelta(minutes=5))]
+
+
+async def test_download_of_another_users_or_a_pending_file_is_404_like_an_unknown_id(
+    client: AsyncClient, storage: FakeStorage, deleting: dict[str, str]
+) -> None:
+    file_id = await ready_file(client, storage)
+    pending = (await client.post("/api/v1/uploads", json={"name": "b", "size": 1})).json()
+
+    mine_pending = await client.get(f"/api/v1/files/{pending['file_id']}/download")
+    deleting["id"] = "bob"
+    theirs = await client.get(f"/api/v1/files/{file_id}/download")
+    unknown = await client.get(f"/api/v1/files/{uuid.uuid4()}/download")
+
+    same = {"type", "title", "status", "detail"}
+    bodies = [{k: r.json()[k] for k in same} for r in (mine_pending, theirs, unknown)]
+    assert [r.status_code for r in (mine_pending, theirs, unknown)] == [404, 404, 404]
+    assert bodies[0] == bodies[1] == bodies[2]
+    assert theirs.headers["content-type"] == "application/problem+json"
+    assert storage.presigned_gets == []
+
+
+async def test_download_without_storage_configured_is_503(
+    app: FastAPI, client: AsyncClient, signed_in: dict[str, str]
+) -> None:
+    app.dependency_overrides[get_settings] = lambda: Settings(
+        _env_file=None, database_url=UNREACHABLE_DB
+    )
+
+    response = await client.get(f"/api/v1/files/{uuid.uuid4()}/download")
+
+    assert response.status_code == 503
+    assert response.headers["content-type"] == "application/problem+json"
+
+
+def test_download_is_in_the_openapi_schema(app: FastAPI) -> None:
+    operation = app.openapi()["paths"]["/api/v1/files/{file_id}/download"]["get"]
+
+    assert {"200", "404", "503"} <= set(operation["responses"])
 
 
 # ---------------------------------------------------------------- DELETE /uploads/{id} (DRO-118)
