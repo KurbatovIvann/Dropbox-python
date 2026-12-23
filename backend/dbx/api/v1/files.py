@@ -1,4 +1,4 @@
-"""The signed-in user's file list (spec "List"), delete (DRO-61) and download (DRO-80)."""
+"""The signed-in user's files: list, delete (DRO-61), download (DRO-80), preview (DRO-106)."""
 
 import uuid
 from datetime import datetime
@@ -18,9 +18,9 @@ from dbx.services.files import (
 
 router = APIRouter(tags=["files"])
 
-_NOT_FOUND_OR_UNAVAILABLE: dict[int | str, dict[str, Any]] = {
-    code: {"model": Problem, "content": {PROBLEM_JSON: {}}} for code in (404, 503)
-}
+
+def _problems(*codes: int) -> dict[int | str, dict[str, Any]]:
+    return {code: {"model": Problem, "content": {PROBLEM_JSON: {}}} for code in codes}
 
 
 class FileOut(BaseModel):
@@ -63,7 +63,7 @@ async def list_files(
         "unknown or already deleted id, or a pending upload (its reservation stays with the "
         "upload flow)."
     ),
-    responses=_NOT_FOUND_OR_UNAVAILABLE,
+    responses=_problems(404, 503),
 )
 async def delete_file(
     file_id: uuid.UUID,
@@ -74,8 +74,8 @@ async def delete_file(
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
-class DownloadLinkOut(BaseModel):
-    url: str = Field(description="Presigned GET; the response saves the file under its name")
+class FileLinkOut(BaseModel):
+    url: str = Field(description="Presigned GET; the browser fetches the bytes from storage")
     expires_at: datetime = Field(description="UTC; the URL is valid for 5 minutes")
 
 
@@ -88,15 +88,31 @@ class DownloadLinkOut(BaseModel):
         "of the caller's ready files (another user's, unknown, deleted, trashed or pending). "
         "429 after 600 downloads and previews in an hour."
     ),
-    responses={
-        **_NOT_FOUND_OR_UNAVAILABLE,
-        429: {"model": Problem, "content": {PROBLEM_JSON: {}}},
-    },
+    responses=_problems(404, 429, 503),
 )
 async def download_file(
     file_id: uuid.UUID,
     user: CurrentUserDep,
     service: Annotated[FileService, Depends(get_file_service_with_storage)],
-) -> DownloadLinkOut:
+) -> FileLinkOut:
     link = await service.download(user.id, file_id)
-    return DownloadLinkOut(url=link.url, expires_at=link.expires_at)
+    return FileLinkOut(url=link.url, expires_at=link.expires_at)
+
+
+@router.get(
+    "/files/{file_id}/preview",
+    summary="A 5-minute link that shows a picture or a PDF in the browser",
+    description=(
+        "Only PNG, JPEG, GIF, WebP, AVIF and PDF, else 415. The link answers with a type from "
+        "this list, whatever type the file was uploaded with. 404 as for the download, "
+        "and 429 from the same count."
+    ),
+    responses=_problems(404, 415, 429, 503),
+)
+async def preview_file(
+    file_id: uuid.UUID,
+    user: CurrentUserDep,
+    service: Annotated[FileService, Depends(get_file_service_with_storage)],
+) -> FileLinkOut:
+    link = await service.preview(user.id, file_id)
+    return FileLinkOut(url=link.url, expires_at=link.expires_at)

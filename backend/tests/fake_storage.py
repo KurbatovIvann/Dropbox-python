@@ -31,6 +31,11 @@ class FakeStorage:
         self.presigned_gets.append((key, filename, expires_in))
         return PresignedGet(f"https://storage.test/{key}?get-sig", now + expires_in)
 
+    def presign_inline(
+        self, key: str, *, name: str, content_type: str, expires_in: timedelta, now: datetime
+    ) -> PresignedGet:
+        return PresignedGet(f"https://storage.test/{key}?as={content_type}", now + expires_in)
+
     async def object_size(self, key: str) -> int | None:
         self._maybe_fail()
         return self.objects.get(key)

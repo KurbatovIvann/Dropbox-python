@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, status
 from pydantic import BaseModel, Field
 
 from dbx.api.deps import CurrentUserDep, client_address
-from dbx.api.v1.files import DownloadLinkOut
+from dbx.api.v1.files import FileLinkOut
 from dbx.core.problems import PROBLEM_JSON, Problem
 from dbx.services.links import (
     MAX_DOWNLOADS,
@@ -143,9 +143,9 @@ async def download_link(
     token: str,
     address: AddressDep,
     service: Annotated[PublicLinkService, Depends(get_public_link_service_with_storage)],
-) -> DownloadLinkOut:
+) -> FileLinkOut:
     link = await service.download(token, address)
-    return DownloadLinkOut(url=link.url, expires_at=link.expires_at)
+    return FileLinkOut(url=link.url, expires_at=link.expires_at)
 
 
 @public_router.post(
