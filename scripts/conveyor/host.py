@@ -90,6 +90,12 @@ BASH_RULE = (
     "no `;`, `&&` or `||`, no `cd`, no `echo`. The tool already returns the full output and the "
     "exit status, so do not pipe into `tail` or `head`."
 )
+# Linear's PostComment can target pull requests and their comments, which Linear syncs to
+# GitHub; save_comment could not. Nothing but this prompt keeps sessions to the issue (#56).
+LINEAR_RULE = (
+    "Use the Linear PostComment tool only on the Linear issue you were given, never on a pull "
+    "request, a pull request comment or any other entity."
+)
 
 # Run as the session user: prints one line per problem with its isolation. Fixed script and
 # fixed binaries; paths come as arguments. `test` exits 0 when the condition holds.
@@ -689,7 +695,7 @@ class LocalHost:
                 session.allowed_domains,
             ),
             "--allowedTools", ",".join(session.tools),
-            "--append-system-prompt", BASH_RULE,
+            "--append-system-prompt", f"{BASH_RULE} {LINEAR_RULE}",
         ]  # fmt: skip
         # `timeout` runs as the session user and stops its whole process group; the owner
         # cannot signal that user's processes, only sudo.
