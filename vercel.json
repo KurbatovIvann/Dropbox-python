@@ -5,6 +5,15 @@
     "deploymentEnabled": false
   },
   "buildCommand": "bash scripts/deploy/preview-migrate.sh && npx --yes pnpm@10.28.0 --dir web install --frozen-lockfile && npx --yes pnpm@10.28.0 --dir web build",
+  "headers": [
+    {
+      "source": "/s/:token*",
+      "headers": [
+        { "key": "X-Robots-Tag", "value": "noindex, nofollow" },
+        { "key": "Referrer-Policy", "value": "no-referrer" }
+      ]
+    }
+  ],
   "functions": {
     "backend/dbx/main.py": {
       "excludeFiles": "{.claude,.github,backend/tests,web}/**"
