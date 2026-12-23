@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+from conveyor import config
 from conveyor.config import (
     CLAIM_TOOLS,
     IMPLEMENT_TOOLS,
@@ -75,3 +76,14 @@ def test_bad_settings_are_refused(env: dict[str, str]) -> None:
 def test_caps_follow_kyiv_by_default() -> None:
     assert Config.from_env({}).timezone == "Europe/Kyiv"
     assert Config.from_env({"CONVEYOR_TIMEZONE": "UTC"}).tz.key == "UTC"
+
+
+def test_linear_allowlists_cover_the_renamed_mcp_tools() -> None:
+    # mcp.linear.app renamed its tools (2026-12-23); the old names stay for claude.ai sessions.
+    for name in ("list_issues", "ListIssues", "RetrieveEntities", "SearchEntities"):
+        assert f"mcp__linear__{name}" in config.PICK_TOOLS
+    assert not any("Update" in t or "Post" in t or "save_" in t for t in config.PICK_TOOLS)
+    for name in ("save_issue", "UpdateIssue", "save_comment", "PostComment"):
+        assert f"mcp__linear__{name}" in config.CLAIM_TOOLS
+    assert "mcp__linear__PostComment" in config.REVIEW_READ_TOOLS
+    assert "mcp__linear__UpdateIssue" not in config.REVIEW_READ_TOOLS

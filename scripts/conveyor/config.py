@@ -16,12 +16,38 @@ _DATA = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share")) 
 
 
 def _linear(*tools: str) -> tuple[str, ...]:
-    """The Linear MCP server is `linear` on WSL and `Linear` in claude.ai sessions."""
-    return tuple(f"mcp__{server}__{tool}" for tool in tools for server in ("linear", "Linear"))
+    """The Linear MCP server is `linear` on WSL and `Linear` in claude.ai sessions. Each name may
+    be an old snake_case tool (list_issues, ...) or a capability below; both servers get both
+    tool sets, so a server that renamed its tools keeps working (WSL, 2026-12-23)."""
+    names = [name for tool in tools for name in _LINEAR_NEW.get(tool, (tool,))]
+    return tuple(f"mcp__{server}__{name}" for name in names for server in ("linear", "Linear"))
 
 
-LINEAR_READ = _linear(
-    "get_project", "list_issues", "get_issue", "list_comments", "get_document", "list_documents"
+# The Linear MCP server at mcp.linear.app replaced its snake_case tools (list_issues,
+# save_issue, ...) with entity tools (ListIssues, RetrieveEntities, UpdateIssue, ...). A pick
+# session allowed only the old names was denied every read and answered NONE (2026-12-23).
+_READ_NEW = ("RetrieveEntities", "SearchEntities", "QueryIssueActivity")
+_LINEAR_NEW: dict[str, tuple[str, ...]] = {
+    "get_project": ("get_project", "ListProjects", *_READ_NEW),
+    "list_issues": ("list_issues", "ListIssues", *_READ_NEW),
+    "get_issue": ("get_issue", *_READ_NEW),
+    "list_comments": ("list_comments", *_READ_NEW),
+    "get_document": ("get_document", *_READ_NEW),
+    "list_documents": ("list_documents", "ListDocuments", *_READ_NEW),
+    # save_issue both creates and updates.
+    "save_issue": ("save_issue", "UpdateIssue", "CreateIssue"),
+    "save_comment": ("save_comment", "PostComment"),
+}
+
+
+def _dedupe(tools: tuple[str, ...]) -> tuple[str, ...]:
+    return tuple(dict.fromkeys(tools))
+
+
+LINEAR_READ = _dedupe(
+    _linear(
+        "get_project", "list_issues", "get_issue", "list_comments", "get_document", "list_documents"
+    )
 )
 LINEAR_WRITE = _linear("save_issue", "save_comment")
 
@@ -31,7 +57,7 @@ LINEAR_WRITE = _linear("save_issue", "save_comment")
 # make, uv, pnpm and git aliases can run any command (see the runbook, "Known limit").
 PICK_TOOLS = LINEAR_READ
 CLAIM_TOOLS = LINEAR_READ + LINEAR_WRITE
-REPORT_TOOLS = _linear("get_issue", "list_comments") + LINEAR_WRITE
+REPORT_TOOLS = _dedupe(_linear("get_issue", "list_comments") + LINEAR_WRITE)
 IMPLEMENT_TOOLS = (
     "Read",
     "Grep",
@@ -63,7 +89,7 @@ REVIEW_READ_TOOLS = (
 )
 # The check before marking a PR ready reads fields only: no comments, which role sessions can
 # write (review of #48, round 2, A1).
-READY_CHECK_TOOLS = _linear("get_issue", "get_project")
+READY_CHECK_TOOLS = _dedupe(_linear("get_issue", "get_project"))
 QA_TOOLS = (
     "Read",
     "Grep",
