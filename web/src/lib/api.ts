@@ -55,11 +55,16 @@ export async function apiFetch(path: string, init: RequestInit = {}): Promise<Re
   return first;
 }
 
-/** JSON request; throws ApiError for non-2xx answers. */
-export async function apiJson<T>(path: string, init: RequestInit = {}): Promise<T> {
+/** A request whose answer matters only as a success; throws ApiError for non-2xx answers. */
+export async function apiSend(path: string, init: RequestInit = {}): Promise<Response> {
   const response = await apiFetch(path, init);
   if (!response.ok) throw await toApiError(response);
-  return (await response.json()) as T;
+  return response;
+}
+
+/** JSON request; throws ApiError for non-2xx answers. */
+export async function apiJson<T>(path: string, init: RequestInit = {}): Promise<T> {
+  return (await (await apiSend(path, init)).json()) as T;
 }
 
 /** A ready file as the API returns it (`GET /files`, `POST /uploads/{id}/complete`). */
