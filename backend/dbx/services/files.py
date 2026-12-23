@@ -17,6 +17,7 @@ from dbx.repositories.models import Node, NodeKind, NodeStatus
 from dbx.repositories.nodes import NodeRepository
 from dbx.repositories.storage import ObjectStorage, S3Storage, StorageError
 from dbx.repositories.users import UserRepository
+from dbx.services.rate_limits import FILE_OPENS, RateLimiter
 
 log = logging.getLogger("dbx.services.files")
 
@@ -96,9 +97,11 @@ class FileService:
 
         Same access rule as `delete`: 404 for another user's id, an unknown, deleted or trashed
         id, a pending upload or a folder, with one detail so nothing hints that the file exists.
+        429 after `FILE_OPENS` in an hour; a refused request does not count.
         Only signs (local, no I/O): the bytes go from storage to the browser (ADR-004).
         """
         storage, key, node = await self._stored(owner_id, file_id)
+        await self._count_open(owner_id)
         get = storage.presign_get(
             key, filename=node.name, expires_in=FILE_URL_TTL, now=self._clock()
         )
@@ -107,12 +110,14 @@ class FileService:
     async def preview(self, owner_id: str, file_id: uuid.UUID) -> FileLink:
         """A link that shows the owner's ready file in the browser.
 
-        404 for the same files as `download`, 415 for a kind that is not shown.
+        404 for the same files as `download`, 415 for a kind that is not shown, and 429 from the
+        same count.
         """
         storage, key, node = await self._stored(owner_id, file_id)
         content_type = preview_type(node.name, node.content_type)
         if content_type is None:
             raise ProblemError(415, detail="This kind of file has no preview.")
+        await self._count_open(owner_id)
         get = storage.presign_inline(
             key,
             name=node.name,
@@ -135,6 +140,10 @@ class FileService:
         ):
             raise ProblemError(404, detail="File not found.")
         return self._storage, node.storage_key, node
+
+    async def _count_open(self, owner_id: str) -> None:
+        await RateLimiter(self._session, self._clock).use(FILE_OPENS, owner_id)
+        await self._session.commit()
 
     async def delete(self, owner_id: str, file_id: uuid.UUID) -> None:
         """Hide the owner's ready file and stop counting it, then delete its object.

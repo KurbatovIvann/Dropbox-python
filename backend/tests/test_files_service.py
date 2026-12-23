@@ -222,7 +222,22 @@ async def test_download_signs_a_get_for_5_minutes_under_the_original_name(
     assert link.url == f"https://storage.test/{key}?get-sig"
     assert link.expires_at == NOW + timedelta(minutes=5)
     assert storage.presigned_gets == [(key, "Отчёт 2026 «финал».pdf", timedelta(minutes=5))]
-    assert db.commits == 0  # a read: nothing changes
+    assert db.commits == 1  # the use of the hourly limit, nothing else
+
+
+async def test_600_downloads_an_hour_for_each_account(
+    service: FileService, db: FakeSession, storage: FakeStorage
+) -> None:
+    mine, theirs = add_file(db, storage), add_file(db, storage, owner="bob")
+    for _ in range(600):
+        await service.download("alice", mine)
+
+    exc = await problem(service.download("alice", mine))
+
+    assert exc.status == 429
+    assert exc.headers is not None and int(exc.headers["Retry-After"]) > 0
+    assert len(storage.presigned_gets) == 600
+    await service.download("bob", theirs)
 
 
 async def test_download_of_another_users_file_is_404_like_an_unknown_id(
@@ -331,6 +346,20 @@ async def test_preview_links_to_the_file_for_five_minutes(
     key = object_key("alice", file_id)
     assert link.url == f"https://storage.test/{key}?as=application/pdf"
     assert link.expires_at == NOW + FILE_URL_TTL
+
+
+async def test_previews_and_downloads_share_the_600_an_hour(
+    service: FileService, db: FakeSession, storage: FakeStorage
+) -> None:
+    picture, sheet = add_file(db, storage), add_file(db, storage)
+    db.nodes[picture].name, db.nodes[sheet].name = "sea.png", "a.csv"
+    for _ in range(300):
+        await service.download("alice", picture)
+        await service.preview("alice", picture)
+        assert (await problem(service.preview("alice", sheet))).status == 415  # not counted
+
+    assert (await problem(service.preview("alice", picture))).status == 429
+    assert (await problem(service.download("alice", picture))).status == 429
 
 
 async def test_preview_of_another_kind_is_415(

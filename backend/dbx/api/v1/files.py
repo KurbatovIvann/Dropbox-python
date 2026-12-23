@@ -85,9 +85,10 @@ class FileLinkOut(BaseModel):
     description=(
         "Only signs: the browser fetches the bytes from storage, which answers with "
         "`Content-Disposition: attachment` and the original name. 404 when the id is not one "
-        "of the caller's ready files (another user's, unknown, deleted, trashed or pending)."
+        "of the caller's ready files (another user's, unknown, deleted, trashed or pending). "
+        "429 after 600 downloads and previews in an hour."
     ),
-    responses=_problems(404, 503),
+    responses=_problems(404, 429, 503),
 )
 async def download_file(
     file_id: uuid.UUID,
@@ -103,9 +104,10 @@ async def download_file(
     summary="A 5-minute link that shows a picture or a PDF in the browser",
     description=(
         "Only PNG, JPEG, GIF, WebP, AVIF and PDF, else 415. The link answers with a type from "
-        "this list, whatever type the file was uploaded with. 404 as for the download."
+        "this list, whatever type the file was uploaded with. 404 as for the download, "
+        "and 429 from the same count."
     ),
-    responses=_problems(404, 415, 503),
+    responses=_problems(404, 415, 429, 503),
 )
 async def preview_file(
     file_id: uuid.UUID,

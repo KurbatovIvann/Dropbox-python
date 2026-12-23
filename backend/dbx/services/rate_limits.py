@@ -36,6 +36,9 @@ class Limit:
 UPLOAD_STARTS = Limit(
     "upload", 60, HOUR, "You can start 60 uploads an hour. Try again a little later."
 )
+FILE_OPENS = Limit(  # downloads and previews together
+    "file-open", 600, HOUR, "You can open 600 files an hour. Try again a little later."
+)
 ACCOUNTS_PER_IP = Limit(
     "account-ip", 20, DAY, "Too many new accounts from your network today. Try again tomorrow."
 )
@@ -44,6 +47,9 @@ ACCOUNTS = Limit(
 )
 NEW_LINKS = Limit("link", 20, DAY, "You can create 20 links a day. Try again tomorrow.")
 LINK_VIEWS = Limit("link-view-ip", 600, HOUR, "Too many requests. Try again a little later.")
+LINK_DOWNLOADS = Limit(
+    "link-download-ip", 60, HOUR, "Too many downloads from your network. Try again a little later."
+)
 LINK_REPORTS = Limit("link-report-ip", 20, DAY, "Too many reports. Try again tomorrow.")
 
 
