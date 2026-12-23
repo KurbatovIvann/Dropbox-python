@@ -25,7 +25,7 @@ export function PublicFilePage({ token }: { token: string }) {
   const isGone = file.error instanceof ApiError && file.error.status === 404;
   return (
     <div className="flex min-h-dvh flex-col bg-sidebar">
-      <title>{file.data ? `${file.data.name} · Komora` : "Shared file · Komora"}</title>
+      <title>{file.data && !isGone ? `${file.data.name} · Komora` : "Shared file · Komora"}</title>
       {/* The address is the key to the file: keep it out of search and of other sites' logs. */}
       <meta name="robots" content="noindex, nofollow" />
       <meta name="referrer" content="no-referrer" />
@@ -49,7 +49,8 @@ export function PublicFilePage({ token }: { token: string }) {
           />
         )}
         {isGone && <Gone />}
-        {file.isError && !isGone && (
+        {/* Asked again when the visitor comes back: a failure then leaves the file on screen. */}
+        {file.isLoadingError && !isGone && (
           <LoadFailed
             title="Could not open this link."
             name="public"
@@ -58,7 +59,7 @@ export function PublicFilePage({ token }: { token: string }) {
             onRetry={() => void file.refetch()}
           />
         )}
-        {file.data && <Shown token={token} file={file.data} />}
+        {file.data && !isGone && <Shown token={token} file={file.data} />}
       </main>
     </div>
   );
