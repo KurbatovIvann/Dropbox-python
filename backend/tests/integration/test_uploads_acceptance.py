@@ -33,6 +33,7 @@ pytestmark = pytest.mark.skipif(
 
 MB = 1024**2
 GIB = 1024**3
+QUOTA = 250 * 1024**2  # of a new account (ADR-011)
 PROBLEM_JSON = "application/problem+json"
 BODY = b"acceptance bytes"
 
@@ -290,7 +291,7 @@ async def test_ac2_user_quota_counts_used_plus_reserved_plus_size(
     headers = auth(neon)
     await sign_in(client, headers)
     await session.execute(
-        update(User).where(User.id == "sub-alice").values(used_bytes=GIB - 100, reserved_bytes=50)
+        update(User).where(User.id == "sub-alice").values(used_bytes=QUOTA - 100, reserved_bytes=50)
     )
     await session.commit()
 
@@ -300,7 +301,7 @@ async def test_ac2_user_quota_counts_used_plus_reserved_plus_size(
     assert presigned == []
     assert await node_count(session) == 0
     user = await user_row(session, "sub-alice")
-    assert (user.used_bytes, user.reserved_bytes) == (GIB - 100, 50)
+    assert (user.used_bytes, user.reserved_bytes) == (QUOTA - 100, 50)
 
     exact = await start(client, headers, size=50)
 
@@ -308,13 +309,13 @@ async def test_ac2_user_quota_counts_used_plus_reserved_plus_size(
     assert (await user_row(session, "sub-alice")).reserved_bytes == 100
 
 
-async def test_ac2_default_quota_is_1_gib(
+async def test_ac2_default_quota_is_250_mb(
     client: AsyncClient, neon: FakeNeonAuth, session: AsyncSession
 ) -> None:
     headers = auth(neon)
     await sign_in(client, headers)
 
-    assert (await user_row(session, "sub-alice")).quota_bytes == GIB
+    assert (await user_row(session, "sub-alice")).quota_bytes == QUOTA
 
 
 async def test_ac2_global_cap_counts_every_users_used_and_reserved_bytes(

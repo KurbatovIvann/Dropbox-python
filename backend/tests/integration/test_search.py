@@ -20,7 +20,7 @@ NOW = datetime(2026, 12, 23, 12, 0, tzinfo=UTC)
 
 async def add_files(session: AsyncSession, *names: str, owner: str = "alice") -> list[Node]:
     """Files at the top level, the first one the newest."""
-    await UserRepository(session).get_or_create(owner, f"{owner}@example.com")
+    await UserRepository(session).create(owner, f"{owner}@example.com")
     nodes = [
         Node(
             owner_id=owner,

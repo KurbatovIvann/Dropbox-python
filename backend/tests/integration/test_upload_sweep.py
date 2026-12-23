@@ -46,7 +46,7 @@ def bucket(storage_settings: Settings) -> Bucket:
 
 @pytest.fixture
 async def uploads(session: AsyncSession, storage_settings: Settings) -> UploadService:
-    await UserRepository(session).get_or_create(USER, "sweep@example.com")
+    await UserRepository(session).create(USER, "sweep@example.com")
     await session.commit()
     return UploadService(session, S3Storage.from_settings(storage_settings))
 
@@ -247,7 +247,7 @@ async def test_deleted_files_are_checked_owner_by_owner_and_longest_unchecked_fi
 ) -> None:
     start_at = datetime.now(UTC) - timedelta(hours=2)
     for owner in ("many", "one"):
-        await UserRepository(session).get_or_create(owner, f"{owner}@example.com")
+        await UserRepository(session).create(owner, f"{owner}@example.com")
     for n, owner in enumerate(("many", "many", "many", "one")):
         session.add(
             Node(

@@ -21,7 +21,7 @@ pytestmark = pytest.mark.skipif(
 
 @pytest.fixture
 async def folders(session: AsyncSession) -> FolderService:
-    await UserRepository(session).get_or_create("alice", "alice@example.com")
+    await UserRepository(session).create("alice", "alice@example.com")
     await session.commit()
     return FolderService(session)
 
