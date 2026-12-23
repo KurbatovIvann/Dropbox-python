@@ -1,10 +1,10 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw/http";
 import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { FileItem } from "@/lib/api";
+import { apiFetch, type FileItem } from "@/lib/api";
 import { setAuthAdapter } from "@/lib/auth";
 import { createMockAuthAdapter } from "@/lib/auth-mock";
 
@@ -100,6 +100,26 @@ describe("space", () => {
   it("is not mixed up with the size of one folder", async () => {
     open("/folders/work");
     expect(await screen.findByTestId("files-summary")).toHaveTextContent(/^1 file, 100 MB$/);
+  });
+
+  it("is forgotten with the files when the server ends the session", async () => {
+    open("/");
+    await screen.findByTestId("file-row");
+    server.use(http.get("*/api/v1/me", () => new HttpResponse(null, { status: 401 })));
+    await act(() => apiFetch("/me"));
+    await waitFor(() => {
+      expect(window.location.pathname).toBe("/sign-in");
+    });
+
+    // The next account gets no answers yet, so whatever shows is left over.
+    server.use(http.get("*/api/v1/folders/root", () => new Promise<never>(() => undefined)));
+    server.use(http.get("*/api/v1/me", () => HttpResponse.json({ id: "u2" })));
+    const user = userEvent.setup();
+    await user.type(await screen.findByLabelText(/email/i), "bob@example.com");
+    await user.type(screen.getByLabelText(/password/i, { selector: "input" }), "password-1");
+    await user.click(screen.getByRole("button", { name: /^sign in$/i }));
+    expect(await screen.findByTestId("files-skeleton")).toBeInTheDocument();
+    expect(screen.queryByText(FILM.name)).not.toBeInTheDocument();
   });
 });
 

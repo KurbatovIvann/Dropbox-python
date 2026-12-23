@@ -5,6 +5,7 @@ import {
   redirect,
   useLocation,
   useMatch,
+  useMatches,
   useNavigate,
 } from "@tanstack/react-router";
 import { useCallback, useEffect } from "react";
@@ -42,6 +43,10 @@ export const Route = createRootRouteWithContext<RouterContext>()({
 function RootLayout() {
   const auth = useAuthState();
   const { pathname } = useLocation();
+  // The location is already the next page while that one loads; this is the page on the screen.
+  const isShownPublic = useMatches({
+    select: (matches) => PUBLIC_PATHS.has(matches.at(-1)?.pathname ?? ""),
+  });
   const navigate = useNavigate();
   const isPublic = PUBLIC_PATHS.has(pathname);
 
@@ -53,6 +58,8 @@ function RootLayout() {
   if (auth.status === "signed-in" && !isPublic) {
     return <SignedInLayout key={auth.user.id} email={auth.user.email} />;
   }
+  // On the way to the sign-in page. Without a session the old page would only ask for data in vain.
+  if (auth.status === "signed-out" && !isShownPublic) return null;
   return <Outlet />;
 }
 

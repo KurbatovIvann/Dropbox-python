@@ -86,6 +86,18 @@ export function StorageStrip({
             </span>
           </button>
         ))}
+        {trash > 0 && (
+          <span
+            aria-hidden="true"
+            className="flex h-11 shrink-0 items-center gap-2 px-2.5 text-sm font-medium"
+          >
+            <span className="size-2.5 rounded-[3px] bg-muted-foreground/40" />
+            Trash{" "}
+            <span className="font-normal text-muted-foreground tabular-nums">
+              {formatSize(trash)}
+            </span>
+          </span>
+        )}
       </div>
     </div>
   );

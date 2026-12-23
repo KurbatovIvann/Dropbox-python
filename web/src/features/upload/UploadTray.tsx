@@ -15,6 +15,11 @@ export function UploadTray({ uploads }: { uploads: Uploads }) {
   if (entries.length === 0) return null;
 
   const active = entries.filter(isActive).length;
+  // Once nothing moves any more, what needs attention comes first.
+  const shown =
+    active > 0
+      ? entries
+      : entries.toSorted((a, b) => Number(b.status === "failed") - Number(a.status === "failed"));
   return (
     <section
       aria-label="Uploads"
@@ -53,7 +58,7 @@ export function UploadTray({ uploads }: { uploads: Uploads }) {
         className="max-h-[40dvh] overflow-y-auto"
         data-testid="upload-status-list"
       >
-        {entries.map((entry) => (
+        {shown.map((entry) => (
           <UploadLine
             key={entry.key}
             entry={entry}
