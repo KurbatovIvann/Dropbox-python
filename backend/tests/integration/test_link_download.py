@@ -43,6 +43,11 @@ async def download(person: Person, token: str, address: str = "203.0.113.1") -> 
     )
 
 
+def private(response: httpx.Response) -> bool:
+    names = ("cache-control", "x-robots-tag", "referrer-policy")
+    return [response.headers.get(n) for n in names] == ["no-store", "noindex", "no-referrer"]
+
+
 async def count(session: AsyncSession) -> int:
     result = (await session.scalars(select(ShareLink.download_count))).one()
     await session.commit()
@@ -62,7 +67,7 @@ async def test_a_stranger_saves_the_file_and_never_opens_it(
     response = await download(alice, token)
 
     assert response.status_code == 200, response.text
-    assert response.headers["cache-control"] == "no-store"
+    assert private(response)
     left = datetime.fromisoformat(response.json()["expires_at"]) - before
     assert timedelta(minutes=5) <= left < timedelta(minutes=5, seconds=10)
     file = await alice.storage.get(response.json()["url"])
@@ -78,6 +83,7 @@ async def test_a_dead_link_gives_the_404_of_the_others_and_counts_nothing(
     now = datetime.now(UTC)
     unknown = await download(alice, "unknown")
     assert unknown.status_code == 404
+    assert private(unknown)
 
     for dead in ("revoked_at", "paused_at", "expires_at"):
         old = (await session.scalars(select(getattr(ShareLink, dead)))).one()
@@ -114,5 +120,29 @@ async def test_60_downloads_an_hour_for_an_address(
 
     assert [r.status_code for r in answers] == [200, 429]
     assert int(answers[1].headers["retry-after"]) > 0
+    assert private(answers[1])
     assert (await download(alice, token, "203.0.113.2")).status_code == 200
     assert await count(session) == 3
+
+
+async def test_a_malformed_report_is_private_too(alice: Person, token: str) -> None:
+    response = await alice.client.post(
+        f"/api/v1/public/links/{token}/report", json={"reason": "boring"}
+    )
+
+    assert response.status_code == 422
+    assert private(response)
+
+
+async def test_a_reported_file_gets_no_new_link(
+    alice: Person, token: str, session: AsyncSession
+) -> None:
+    link = (await alice.call("GET", "/links")).json()["items"][0]
+    await set_link(session, paused_at=datetime.now(UTC))
+    other = await alice.file()
+
+    for _ in range(2):  # the second time after its owner turned the paused link off
+        refused = await alice.call("POST", f"/nodes/{link['node_id']}/link", {"days": 1})
+        assert (refused.status_code, refused.json()["title"]) == (409, "Reported file")
+        await alice.call("DELETE", f"/links/{link['id']}")
+    assert (await alice.call("POST", f"/nodes/{other}/link", {"days": 1})).status_code == 201

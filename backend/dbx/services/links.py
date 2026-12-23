@@ -112,6 +112,12 @@ class LinkService:
                 detail="Confirm your email address to create public links.",
                 code=EMAIL_NOT_VERIFIED,
             )
+        if await self._links.has_paused(node.id):
+            raise ProblemError(
+                409,
+                title="Reported file",
+                detail="A link to this file was paused after reports, so it cannot be shared.",
+            )
         now = self._clock()
         # Counted under the user row lock, so two requests at once cannot pass the limit.
         if len(await self._links.list_active(owner_id, now)) >= MAX_ACTIVE_LINKS:

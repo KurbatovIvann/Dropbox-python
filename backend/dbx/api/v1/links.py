@@ -4,7 +4,7 @@ import uuid
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends, Response, status
+from fastapi import APIRouter, Depends, status
 from pydantic import BaseModel, Field
 
 from dbx.api.deps import CurrentUserDep, client_address
@@ -30,17 +30,8 @@ def _problems(*codes: int) -> dict[int | str, dict[str, Any]]:
     return {code: {"model": Problem, "content": {PROBLEM_JSON: {}}} for code in codes}
 
 
-def _private(response: Response) -> None:
-    """Keep links out of caches, search engines and `Referer` headers."""
-    response.headers["Cache-Control"] = "no-store"
-    response.headers["X-Robots-Tag"] = "noindex"
-    response.headers["Referrer-Policy"] = "no-referrer"
-
-
 router = APIRouter(tags=["links"])
-public_router = APIRouter(
-    prefix="/public/links", tags=["public links"], dependencies=[Depends(_private)]
-)
+public_router = APIRouter(prefix="/public/links", tags=["public links"])
 
 
 class LinkRequest(BaseModel):
@@ -99,7 +90,8 @@ class ReportIn(BaseModel):
     summary="Create a public link to a file",
     description=(
         "403 with `code: email_not_verified` when the caller's email is not verified; "
-        "409 at 50 active links; 429 after 20 new links in a day."
+        "409 at 50 active links, or when a link to this file was paused after reports; "
+        "429 after 20 new links in a day."
     ),
     responses=_problems(403, 404, 409, 422, 429),
 )

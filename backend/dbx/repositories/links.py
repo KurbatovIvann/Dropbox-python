@@ -22,6 +22,13 @@ class LinkRepository:
         await self._session.refresh(link)
         return link
 
+    async def has_paused(self, node_id: uuid.UUID) -> bool:
+        """Whether visitors ever got a link to this file paused, also one that has ended."""
+        query = select(ShareLink.id).where(
+            ShareLink.node_id == node_id, ShareLink.paused_at.is_not(None)
+        )
+        return await self._session.scalar(query.limit(1)) is not None
+
     async def list_active(self, owner_id: str, at: datetime) -> Sequence[tuple[ShareLink, Node]]:
         """The owner's links that are neither expired nor turned off, with their visible files,
         newest first. Paused ones are among them."""

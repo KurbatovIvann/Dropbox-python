@@ -4,6 +4,7 @@ from pathlib import Path
 
 from fastapi import FastAPI
 
+from dbx.api.privacy import PublicLinkHeaders
 from dbx.api.v1 import health
 from dbx.api.v1.router import api_router
 from dbx.core.config import Settings, get_settings
@@ -21,6 +22,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         redoc_url=None,
     )
     register_problem_handlers(app)
+    app.add_middleware(PublicLinkHeaders)
     app.include_router(api_router)
     # Root alias for uptime monitors (Better Stack polls /healthz); hidden from OpenAPI.
     app.add_api_route("/healthz", health.healthz, methods=["GET"], include_in_schema=False)
