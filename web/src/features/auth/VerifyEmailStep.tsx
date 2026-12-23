@@ -5,7 +5,7 @@ import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { refreshSession, sendVerificationCode, signIn, verifyEmail } from "@/lib/auth";
 
-import { AuthCard } from "./AuthCard";
+import { AuthScreen } from "./AuthScreen";
 import { FormField } from "./FormField";
 import { errorMessage } from "./messages";
 import { finishSignIn } from "./session";
@@ -69,11 +69,11 @@ export function VerifyEmailStep({
   const error = verification.error ?? resendError;
 
   return (
-    <AuthCard title="Check your email" description={description} footer={footer}>
+    <AuthScreen title="Check your email" description={description} footer={footer}>
       {/* `key` gives this step fresh inputs: React would otherwise reuse the email field. */}
       <form
         key="verify"
-        className="grid gap-4"
+        className="grid gap-5"
         onSubmit={verification.onSubmit}
         aria-label="Verify email"
       >
@@ -89,12 +89,18 @@ export function VerifyEmailStep({
             We sent a new code to {account.email}.
           </p>
         )}
-        <Button type="submit" disabled={verification.pending} data-testid={`${idPrefix}-verify`}>
+        <Button
+          type="submit"
+          size="lg"
+          disabled={verification.pending}
+          data-testid={`${idPrefix}-verify`}
+        >
           {verification.pending ? "Checking…" : "Verify and sign in"}
         </Button>
         <Button
           type="button"
           variant="outline"
+          size="lg"
           disabled={resendPending}
           onClick={() => void resend()}
           data-testid="resend-code"
@@ -102,6 +108,6 @@ export function VerifyEmailStep({
           {resendPending ? "Sending…" : "Send a new code"}
         </Button>
       </form>
-    </AuthCard>
+    </AuthScreen>
   );
 }
