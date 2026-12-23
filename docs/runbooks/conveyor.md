@@ -140,7 +140,7 @@ helper or askpass, and `pushInsteadOf` sends pushes to GitHub to `/dev/null`.
    `needs-human`, no assignee or claim comment, blockers Done, fewer than two In Progress).
    Its final line is `NONE` or `{"issue": "DRO-<n>", "branch": "dro-<n>-<slug>"}`; the program
    validates both strictly. A bad answer stops the pass; nothing was written.
-6. **Claim.** The program re-checks `AGENTS_PAUSED`, then a session with only Linear `save_issue`/`save_comment` re-checks eligibility and
+6. **Claim.** The program re-checks `AGENTS_PAUSED`, then a session with only Linear `save_issue`/`save_comment` (or their renamed equivalents `UpdateIssue`/`CreateIssue`/`PostComment`) re-checks eligibility and
    the `agents-paused` label, moves exactly that issue to In Progress, assigns itself and posts
    `**Claim · Implementer** · branch dro-<n>-<slug>`; answers `CLAIMED` or `SKIPPED`. Any other
    ending goes to a human (step 10), because the program already knows the issue.
@@ -262,7 +262,7 @@ by `risk:*` labels, unknown when the PR changes `.github/`) only goes into the p
 | HEAD has | The conveyor |
 | -- | -- |
 | a required verdict missing (`pending` and `error` count as missing) | runs the missing roles, in order QA → Reviewer → Security |
-| all required verdicts `success`, PR is a draft | a Linear session with only `get_issue` and `get_project` (fields, never comments, which role sessions can write) confirms the issue is In Review without `needs-human` and the project has no `agents-paused` (else the PR backs off for `idle_backoff_s`; counts on the pick cap), then marks it ready for review (GraphQL `markPullRequestReadyForReview`); auto-merge and merge-policy take over |
+| all required verdicts `success`, PR is a draft | a Linear session with only `get_issue` and `get_project`, or `RetrieveEntities` on the renamed server (fields, never comments, which role sessions can write; with `RetrieveEntities` the prompt is the bound) confirms the issue is In Review without `needs-human` and the project has no `agents-paused` (else the PR backs off for `idle_backoff_s`; counts on the pick cap), then marks it ready for review (GraphQL `markPullRequestReadyForReview`); auto-merge and merge-policy take over |
 | nothing missing, some `failure` | logs `steward_needed` once per HEAD and leaves it to the Steward stage (DRO-77); the roles run again only on a new HEAD |
 | a verdict relayed by an earlier pass but not shown yet | waits; after `relay_wait_s` it relays the same verdict again, with no new session |
 

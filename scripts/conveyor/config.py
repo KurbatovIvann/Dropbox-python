@@ -88,8 +88,14 @@ REVIEW_READ_TOOLS = (
     *_linear("save_comment"),
 )
 # The check before marking a PR ready reads fields only: no comments, which role sessions can
-# write (review of #48, round 2, A1).
-READY_CHECK_TOOLS = _dedupe(_linear("get_issue", "get_project"))
+# write (review of #48, round 2, A1). Of the renamed tools only RetrieveEntities fits, and it can
+# still select comments when asked, so the prompt forbids that (prompt-only bound, 2026-12-23);
+# QueryIssueActivity and SearchEntities return comment text and stay out.
+READY_CHECK_TOOLS = tuple(
+    f"mcp__{server}__{name}"
+    for name in ("get_issue", "get_project", "RetrieveEntities")
+    for server in ("linear", "Linear")
+)
 QA_TOOLS = (
     "Read",
     "Grep",

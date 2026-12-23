@@ -87,3 +87,9 @@ def test_linear_allowlists_cover_the_renamed_mcp_tools() -> None:
         assert f"mcp__linear__{name}" in config.CLAIM_TOOLS
     assert "mcp__linear__PostComment" in config.REVIEW_READ_TOOLS
     assert "mcp__linear__UpdateIssue" not in config.REVIEW_READ_TOOLS
+
+
+def test_ready_check_gets_no_tool_that_returns_comment_text() -> None:
+    assert "mcp__linear__RetrieveEntities" in config.READY_CHECK_TOOLS
+    for name in ("QueryIssueActivity", "SearchEntities", "list_comments", "PostComment"):
+        assert f"mcp__linear__{name}" not in config.READY_CHECK_TOOLS
