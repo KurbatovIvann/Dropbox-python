@@ -1,135 +1,71 @@
-# Dropbox-python
+# Komora
 
-A Dropbox-like file storage app (FastAPI + React), built by AI agents through an autonomous SDLC.
+Komora is a web app for storing files, in the spirit of Dropbox. You put files in folders, find
+them again, get deleted ones back, and share a file with a link that expires. The name is
+Ukrainian for a storeroom.
 
-Planning and work tracking live in Linear (team DRO).
+**AI agents wrote the code, the tests, the reviews and the deploy pipeline.** Ivan Kurbatov set
+the goal, made the main decisions and defined the rules the agents work under. The project was
+made for a performance review, so how it was built matters as much as the app.
 
-## Repository layout
+**Try it:** <https://dropbox-python.vercel.app>. Ivan gives out the login of the demo account.
 
-| Path | What |
-| -- | -- |
-| `backend/dbx/` | FastAPI app (package `dbx`), served under `/api/v1` |
-| `backend/dbx/api/` | Routers (HTTP only) |
-| `backend/dbx/services/` | Business logic |
-| `backend/dbx/repositories/` | Data and external-system access |
-| `backend/dbx/core/` | Settings, RFC 9457 problem details |
-| `backend/tests/` | pytest suite |
-| `pyproject.toml`, `uv.lock` | Python project at the repo root (Vercel reads it from here) |
-| `web/` | React 19 SPA: Vite, strict TypeScript, TanStack Router + Query, Tailwind CSS v4 + shadcn/ui |
-| `Makefile` | The single entry point: `make help` lists the targets (`be-*` backend, `fe-*` frontend) |
+## If you have ten minutes
 
-Layers go one way: router → service → repository → core. `import-linter` enforces this, and routers may not import repositories directly.
-
-## Getting started
-
-Requirements: [uv](https://docs.astral.sh/uv/) (it installs Python 3.13 for you), Node.js 22+ with pnpm 10 (`corepack enable` picks the version pinned in `package.json`; the root and `web/` pins must match, a unit test checks it), and GNU make. Run commands from the repo root: the root `package.json` exists only to pin pnpm there.
-
-```bash
-make install   # install dependencies from uv.lock
-make dev       # API on http://127.0.0.1:8000 (docs: /api/v1/docs) + SPA on http://localhost:5173
-make check     # everything CI checks: backend format, lint, mypy --strict, import-linter, pytest;
-               # frontend Prettier, ESLint, tsc --noEmit, Vitest
-make test      # unit tests only (85% coverage gate on backend/dbx/services)
-make e2e       # Playwright smoke test against a local production build of the SPA
-make help      # list all targets
-```
-
-`make check-fast` runs the same checks without tests (used by hooks). Backend-only targets are prefixed `be-`, frontend-only targets `fe-`.
-
-### CI
-
-Every PR into `main` runs `.github/workflows/ci.yml`. Each job calls one `make` target with the same name, so you can reproduce any red check locally:
-
-| CI job | Local command | What it runs |
+| Time | Read or do | What it shows |
 | -- | -- | -- |
-| `lint` | `make lint` | ruff format check, ruff, import-linter, Prettier check, ESLint |
-| `typecheck` | `make typecheck` | mypy --strict, tsc --noEmit |
-| `test-backend` | `make test-backend` | pytest; CI also runs `backend/tests/integration` against Postgres 18 and MinIO (`DBX_INTEGRATION=1`) |
-| `test-frontend` | `make test-frontend` | Vitest |
-| `security` | `make security` | gitleaks (needs the binary on PATH), pip-audit, pnpm audit (high and critical) |
+| 4 min | [Demo script](docs/demo-script.md) | The product, step by step |
+| 4 min | [How the work is done](docs/process.md) | The path from an issue to production, who decides what, the numbers, what went wrong |
+| 2 min | [PR #73](https://github.com/KurbatovIvann/Dropbox-python/pull/73) | One task that the local pipeline took from Linear to three green reviews |
 
-The `main-protection` ruleset requires these five checks. CodeQL (`codeql.yml`) and Dependabot (`.github/dependabot.yml`) run alongside them.
+To go deeper: the [rules for every agent](CLAUDE.md), the [agent roles](.claude/agents), the
+[review checklist](REVIEW.md), the [map of risky paths](policy/tiers.yml), the
+[releases](https://github.com/KurbatovIvann/Dropbox-python/releases) and the
+[deploy runs](https://github.com/KurbatovIvann/Dropbox-python/actions/workflows/deploy.yml).
 
-Health endpoints:
+## What works
 
-* `GET /healthz` and `GET /api/v1/healthz`: liveness, never touches the database.
-* `GET /api/v1/readyz`: readiness; returns `application/problem+json` 503 when Postgres or storage is unreachable or not configured.
+This table describes 23 December 2026, 18:05 UTC, when the latest release was v0.12.0.
 
-Configuration comes from `DBX_*` environment variables (or a local `.env`); see `.env.example`.
-
-## Local services (Postgres and MinIO)
-
-`compose.yaml` runs the local stand-ins for production (ADR-005): Postgres 18 for Neon and
-MinIO for Cloudflare R2. The images match CI, and the ports bind to `127.0.0.1` only.
-
-```bash
-cp .env.example .env        # local, throwaway values that match compose.yaml
-make services-up            # start, wait for health checks, create bucket dbx-local
-make dev                    # /api/v1/readyz now returns 200
-make be-test-integration    # backend/tests/integration with DBX_INTEGRATION=1 (not part of make test)
-make services-down          # stop; data volumes are kept (docker compose down -v wipes them)
-```
-
-| Service | Address | Credentials |
-| -- | -- | -- |
-| Postgres 18 | `localhost:5432`, database `dbx` | `dbx` / `dbx` |
-| MinIO S3 API | `http://localhost:9000`, bucket `dbx-local` | `dbx` / `dbx-local-only` |
-| MinIO console | `http://localhost:9001` | same |
-
-**MinIO image.** MinIO Inc. stopped publishing community images in October 2025, and
-`minio/minio` can no longer be pulled. We use the Pigsty community build
-(`pgsty/minio`), pinned by digest, the same image as CI. If it goes stale, any S3-compatible
-server works: the app only sees an endpoint URL.
-
-**CI.** The `test-backend` job starts the same Postgres and MinIO images and sets
-`DBX_INTEGRATION=1`. Keep the image tags in `compose.yaml` and `.github/workflows/ci.yml` in step.
-
-**Claude Code cloud container.** The Docker CLI is installed but the daemon is not running.
-The container runs as root, so the setup script (or the agent) can start it, and then
-`make services-up` works as on a laptop:
-
-```bash
-dockerd > /tmp/dockerd.log 2>&1 &
-until docker info > /dev/null 2>&1; do sleep 1; done
-```
-
-Images come from Docker Hub, which the cloud network allows; anonymous pulls are
-rate-limited (HTTP 429), so retry after a minute if a pull fails. If the daemon cannot
-start, the image's preinstalled Postgres 16 can stand in for the database, but there is no
-MinIO fallback, so integration tests should be skipped there.
-
-## Frontend (`web/`)
-
-```sh
-make fe-dev           # SPA only on http://localhost:5173 (proxies /api to :8000)
-make fe-check         # Prettier check, ESLint, tsc --noEmit, Vitest
-make fe-e2e-install   # once per machine: download Playwright Chromium
-make e2e              # Playwright smoke test against a local production build
-```
-
-Set `E2E_BASE_URL` to run the e2e tests against a deployed URL instead of a local build.
-
-Visual self-check for agents (ADR-008): with `make dev` running, drive the app with
-[agent-browser](https://github.com/vercel-labs/agent-browser) through the wrapper, which reuses the
-Playwright Chromium (no `agent-browser install` needed). Screenshots land in `web/.screenshots/`.
-
-```sh
-pnpm --dir web ab open http://localhost:5173/
-pnpm --dir web ab snapshot -i        # accessibility tree with @refs
-pnpm --dir web ab click @e3
-pnpm --dir web ab screenshot
-pnpm --dir web ab close
-```
-
-Code is organised by feature. ESLint (`eslint-plugin-boundaries`) enforces the import direction
-`app → routes → features → components → lib`; a feature never imports another feature.
-
-| Folder | Holds |
+| Feature | State |
 | -- | -- |
-| `src/app/` | App shell: providers, router and query client |
-| `src/routes/` | TanStack Router file routes (`src/routeTree.gen.ts` is generated and committed) |
-| `src/features/<name>/` | Screens, hooks and tests of one feature |
-| `src/components/ui/` | shadcn/ui components (owned code, added with `pnpm dlx shadcn@latest add <name>`) |
-| `src/lib/` | Framework-free helpers |
+| Upload by button or by dropping files anywhere, with progress | In production |
+| Folders, rename, move, search by file name, recent files | In production |
+| Trash with restore; items are deleted for good after 30 days | In production |
+| List and grid, light and dark theme, phone layout | In production |
+| A strip that shows what takes up the space, by kind of file | In production |
+| Links that expire after 1, 7 or 30 days, and a page to manage them | Merged, waiting for a deploy |
+| Viewer for pictures and PDFs, with download | Merged, waiting for a deploy |
+| File details and download in the item menu | Being built (DRO-104) |
+| Page for people who open a shared link | Being built (DRO-113) |
+| Sign-up open to anyone | In review ([PR #82](https://github.com/KurbatovIvann/Dropbox-python/pull/82)); by invitation until then |
 
-Every interactive element gets an accessible role or a `data-testid`.
+File versions, team spaces and desktop sync were left out on purpose.
+
+## How it is built
+
+| Part | Choice |
+| -- | -- |
+| Frontend | React 19, strict TypeScript, Vite, TanStack Router and Query, Tailwind CSS |
+| Backend | Python 3.13, FastAPI, SQLAlchemy, Alembic |
+| Database and sign-in | Neon Postgres, Neon Auth |
+| Files | Cloudflare R2. The browser uploads and downloads directly through links signed for a few minutes, so file contents never pass through the API |
+| Hosting | Vercel for the site and the API, GitHub Actions for checks and deploys |
+| Monitoring | Better Stack checks every five minutes that the site answers |
+
+No service was bought for the project: hosting, database and storage run on free plans, and the
+agents run on a Claude subscription.
+
+## Run it locally
+
+You need [uv](https://docs.astral.sh/uv/), Node.js 22 or newer with pnpm 10, Docker and GNU make.
+
+```bash
+make install
+cp .env.example .env
+make services-up   # Postgres and MinIO in Docker
+make dev           # site on http://localhost:5173, API docs on http://127.0.0.1:8000/api/v1/docs
+make check         # formatting, linters, types and unit tests
+```
+
+[docs/development.md](docs/development.md) has the rest: layout, CI, tests and conventions.
