@@ -1,5 +1,5 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { FolderIcon } from "@/components/FileIcon";
 import { ChevronIcon, NewFolderIcon } from "@/components/icons";
@@ -17,8 +17,13 @@ const TOP = { id: null, name: "Files" };
 
 /** The tree of folders to pick the new place in. Each level loads when it is opened. */
 export function MoveForm({ item }: { item: Item }) {
-  const [target, setTarget] = useState(item.parent_id ?? null);
-  const [opened, setOpened] = useState<ReadonlySet<string | null>>(new Set([null]));
+  const current = item.parent_id ?? null;
+  const [target, setTarget] = useState(current);
+  // Until the person says otherwise, the tree is open down to where the item is now.
+  const way = useQuery({ ...folderQuery(current), enabled: current !== null });
+  const above = way.data?.breadcrumbs.slice(0, -1).map(({ id }) => id) ?? [];
+  const [toggled, setToggled] = useState<ReadonlyMap<string | null, boolean>>(new Map());
+  const isOpen = (id: string | null) => toggled.get(id) ?? (id === null || above.includes(id));
   const [naming, setNaming] = useState(false);
   const change = useChangeItem(item.id);
   const createFolder = useCreateFolder();
@@ -32,7 +37,7 @@ export function MoveForm({ item }: { item: Item }) {
   });
 
   function toggle(id: string | null, open: boolean) {
-    setOpened((ids) => new Set(open ? [...ids, id] : [...ids].filter((other) => other !== id)));
+    setToggled((all) => new Map([...all, [id, open]]));
   }
 
   if (naming) {
@@ -73,7 +78,7 @@ export function MoveForm({ item }: { item: Item }) {
             folder={TOP}
             movedId={item.id}
             target={target}
-            opened={opened}
+            isOpen={isOpen}
             onPick={(id) => {
               setTarget(id);
               move.reset();
@@ -93,7 +98,7 @@ export function MoveForm({ item }: { item: Item }) {
         </Button>
         <Button
           data-testid="move-save"
-          disabled={move.isPending || target === (item.parent_id ?? null)}
+          disabled={move.isPending || target === current}
           onClick={() => {
             move.mutate();
           }}
@@ -110,16 +115,24 @@ interface BranchProps {
   /** A folder cannot go into itself, so it is left out with all below it. */
   movedId: string;
   target: string | null;
-  opened: ReadonlySet<string | null>;
+  isOpen: (id: string | null) => boolean;
   onPick: (id: string | null) => void;
   onToggle: (id: string | null, open: boolean) => void;
 }
 
 function Branch({ folder, ...rest }: BranchProps) {
-  const { movedId, target, opened, onPick, onToggle } = rest;
-  const isOpen = opened.has(folder.id);
+  const { movedId, target, onPick, onToggle } = rest;
+  const isOpen = rest.isOpen(folder.id);
+  const isPicked = target === folder.id;
+  const label = useRef<HTMLLabelElement>(null);
   const inside = useQuery({ ...folderQuery(folder.id), enabled: isOpen });
   const folders = inside.data?.folders.filter(({ id }) => id !== movedId);
+
+  // The picked folder can come into the tree below what is visible.
+  const wasPicked = useRef(isPicked);
+  useEffect(() => {
+    if (wasPicked.current) label.current?.scrollIntoView({ block: "nearest" });
+  }, []);
 
   return (
     <li>
@@ -136,13 +149,16 @@ function Branch({ folder, ...rest }: BranchProps) {
         >
           <ChevronIcon className={cn("size-4", !isOpen && "-rotate-90")} />
         </button>
-        <label className="flex h-11 min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-lg pr-3 has-focus-visible:ring-[3px] has-focus-visible:ring-ring">
+        <label
+          ref={label}
+          className="flex h-11 min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-lg pr-3 has-focus-visible:ring-[3px] has-focus-visible:ring-ring"
+        >
           <input
             type="radio"
             name="move-target"
             data-testid="move-target"
             className="sr-only"
-            checked={target === folder.id}
+            checked={isPicked}
             onChange={() => {
               onPick(folder.id);
             }}
