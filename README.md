@@ -10,6 +10,15 @@ made for a performance review, so how it was built matters as much as the app.
 
 **Try it:** <https://dropbox-python.vercel.app>. Ivan gives out the login of the demo account.
 
+![The list of files with the strip that shows used space](docs/images/files.jpg)
+
+| Viewer | Page behind a shared link | Phone, dark theme |
+| -- | -- | -- |
+| ![A picture open in the viewer](docs/images/viewer.jpg) | ![A shared picture as a visitor sees it](docs/images/shared-link.jpg) | <img src="docs/images/phone-dark.jpg" alt="The list of files on a phone" width="220"> |
+
+The pictures were taken on 23 December 2026 from a local run of the same code with the
+[demo files](scripts/demo/content), not from the live site.
+
 ## If you have ten minutes
 
 | Time | Read or do | What it shows |
@@ -25,20 +34,18 @@ To go deeper: the [rules for every agent](CLAUDE.md), the [agent roles](.claude/
 
 ## What works
 
-This table describes 23 December 2026, 18:05 UTC, when the latest release was v0.12.0.
+All of this was in production on 23 December 2026, 19:05 UTC, with release v0.15.0.
 
-| Feature | State |
+| Feature | Good to know |
 | -- | -- |
-| Upload by button or by dropping files anywhere, with progress | In production |
-| Folders, rename, move, search by file name, recent files | In production |
-| Trash with restore; items are deleted for good after 30 days | In production |
-| List and grid, light and dark theme, phone layout | In production |
-| A strip that shows what takes up the space, by kind of file | In production |
-| Links that expire after 1, 7 or 30 days, and a page to manage them | Merged, waiting for a deploy |
-| Viewer for pictures and PDFs, with download | Merged, waiting for a deploy |
-| File details and download in the item menu | Being built (DRO-104) |
-| Page for people who open a shared link | Being built (DRO-113) |
-| Sign-up open to anyone | In review ([PR #82](https://github.com/KurbatovIvann/Dropbox-python/pull/82)); by invitation until then |
+| Upload by button or by dropping files anywhere, with progress | Up to 250 MB for a new account |
+| Folders, rename, move, search by file name, recent files | Search covers all folders, but does not find folders by name yet |
+| Viewer for pictures and PDFs, file details, download | Other kinds of files can be downloaded |
+| Links that expire after 1, 7 or 30 days, with a page for the visitor | The visitor needs no account; the owner can turn a link off at any time |
+| Trash with restore | Items are deleted for good after 30 days |
+| A strip that shows what takes up the space, by kind of file | It also filters the list |
+| List and grid, light and dark theme, phone layout | |
+| Sign-up open to anyone, without a code | Creating a public link needs a confirmed email |
 
 File versions, team spaces and desktop sync were left out on purpose.
 
