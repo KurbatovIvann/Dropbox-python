@@ -357,3 +357,36 @@ async def test_delete_removes_the_object_the_listing_and_the_used_bytes(
     assert user is not None
     await session.refresh(user)
     assert (user.used_bytes, user.reserved_bytes) == (0, 5)
+
+
+async def test_preview_answers_with_a_listed_type_whatever_was_uploaded(
+    client: AsyncClient, neon: FakeNeonAuth, storage_http: httpx.AsyncClient
+) -> None:
+    headers = auth(neon)
+    page = b"<script>alert(1)</script>"
+    started = await client.post(
+        "/api/v1/uploads",
+        json={"name": 'Фото, "1".png', "size": len(page), "content_type": "text/html"},
+        headers=headers,
+    )
+    ticket = started.json()
+    await storage_http.put(ticket["upload_url"], content=page, headers=ticket["headers"])
+    preview = f"/api/v1/files/{ticket['file_id']}/preview"
+    assert (await client.get(preview, headers=headers)).status_code == 404  # not complete yet
+    await client.post(f"/api/v1/uploads/{ticket['file_id']}/complete", headers=headers)
+
+    link = await client.get(preview, headers=headers)
+    foreign = await client.get(preview, headers=auth(neon, "bob"))
+    anonymous = await client.get(preview)
+
+    assert link.status_code == 200, link.text
+    shown = await storage_http.get(link.json()["url"])
+    assert (shown.status_code, shown.content) == (200, page)
+    assert shown.headers["content-type"] == "image/png"
+    assert shown.headers["content-disposition"] == (
+        "inline; filename*=UTF-8''%D0%A4%D0%BE%D1%82%D0%BE%2C%20%221%22.png"
+    )
+    changed = link.json()["url"].replace("image%2Fpng", "text%2Fhtml")
+    assert changed != link.json()["url"]
+    assert (await storage_http.get(changed)).status_code == 403
+    assert (foreign.status_code, anonymous.status_code) == (404, 401)

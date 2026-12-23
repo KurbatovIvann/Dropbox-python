@@ -19,6 +19,17 @@ export const KIND_LABELS: Record<FileKind, string> = {
   other: "Other",
 };
 
+/** For one file; the labels above are for many. */
+export const KIND_NAMES: Record<FileKind, string> = {
+  image: "Image",
+  document: "Document",
+  sheet: "Spreadsheet",
+  video: "Video",
+  audio: "Audio",
+  archive: "Archive",
+  other: "File",
+};
+
 /** Full class names, so Tailwind finds them. */
 export const KIND_BACKGROUND: Record<FileKind, string> = {
   image: "bg-kind-image",
@@ -58,4 +69,12 @@ export function fileKind(name: string, contentType: string | null): FileKind {
   if (type === "text" || contentType === "application/pdf") return "document";
   if (contentType === "application/zip") return "archive";
   return "other";
+}
+
+/** What the browser may show in place. The server has the last word: `preview_type` there. */
+export function previewKind(name: string, contentType: string | null): "image" | "pdf" | null {
+  const extension = /\.([^.]*)$/.exec(name)?.[1]?.toLowerCase();
+  const kind = extension ?? /^(?:image|application)\/([a-z]+)$/.exec(contentType ?? "")?.[1] ?? "";
+  if (kind === "pdf") return "pdf";
+  return ["png", "jpg", "jpeg", "gif", "webp", "avif"].includes(kind) ? "image" : null;
 }

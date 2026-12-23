@@ -24,7 +24,7 @@ from dbx.repositories.models import Node, NodeKind, NodeStatus, ShareLink
 from dbx.repositories.nodes import NodeRepository
 from dbx.repositories.storage import ObjectStorage, S3Storage, StorageError
 from dbx.repositories.users import UserRepository
-from dbx.services.files import DOWNLOAD_URL_TTL, DownloadLink
+from dbx.services.files import FILE_URL_TTL, FileLink
 from dbx.services.rate_limits import (
     LINK_DOWNLOADS,
     LINK_REPORTS,
@@ -173,7 +173,7 @@ class PublicLinkService:
         link, node = await self._find(token)
         return SharedFile(node.name, node.size, node.content_type, link.expires_at)
 
-    async def download(self, token: str, address: str) -> DownloadLink:
+    async def download(self, token: str, address: str) -> FileLink:
         """Count one download and sign it. A signed URL counts, used or not: storage does not
         tell us, and the URL works for anybody until it expires."""
         if self._storage is None:
@@ -185,11 +185,11 @@ class PublicLinkService:
         if node.storage_key is None:
             raise ProblemError(404, detail=DEAD_LINK)
         get = self._storage.presign_get(
-            node.storage_key, filename=node.name, expires_in=DOWNLOAD_URL_TTL, now=self._clock()
+            node.storage_key, filename=node.name, expires_in=FILE_URL_TTL, now=self._clock()
         )
         link.download_count += 1
         await self._session.commit()
-        return DownloadLink(get.url, get.expires_at)
+        return FileLink(get.url, get.expires_at)
 
     async def report(self, token: str, address: str, reason: Reason) -> None:
         """Note the report; the link stops working once enough visitors have reported it.

@@ -6,6 +6,7 @@ import { apiJson, type FileItem, type FolderItem } from "@/lib/api";
 import { reasonOf } from "@/lib/api-error";
 import { focusPageTitle } from "@/lib/focus";
 import { restoreItem, trashItem } from "@/lib/trash";
+import { isNotPreview } from "@/lib/file-links";
 
 import { foldersQueryKey } from "./queries";
 
@@ -42,7 +43,7 @@ export function useChangeItem(id: string) {
     async (change: { name: string } | { parent_id: string | null }) => {
       await apiJson(`/nodes/${encodeURIComponent(id)}`, json("PATCH", change));
       // It can be in any list: a folder, all files, Recent, the search results.
-      await queryClient.invalidateQueries();
+      await queryClient.invalidateQueries({ predicate: isNotPreview });
     },
     [id, queryClient],
   );
@@ -56,7 +57,7 @@ export function useTrashItem({ id, name }: Item) {
     const undo = async () => {
       try {
         const restored = await restoreItem(id);
-        await queryClient.invalidateQueries();
+        await queryClient.invalidateQueries({ predicate: isNotPreview });
         notify({ text: `“${restored.name}” is back.` });
       } catch (error) {
         notify({ text: `Could not restore “${name}”. ${reasonOf(error)}`, isError: true });
@@ -64,7 +65,7 @@ export function useTrashItem({ id, name }: Item) {
     };
     try {
       await trashItem(id);
-      await queryClient.invalidateQueries();
+      await queryClient.invalidateQueries({ predicate: isNotPreview });
       notify({ text: `“${name}” is in trash.`, action: { label: "Undo", run: undo } });
       focusPageTitle();
     } catch (error) {

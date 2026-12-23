@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 
-import { FileTable, type RenderMenu } from "@/components/FileList";
+import { FileTable, type OpenFile, type RenderMenu } from "@/components/FileList";
 import { Page } from "@/components/Page";
 import { Centered, LoadFailed, RowsSkeleton } from "@/components/page-states";
 import { Button } from "@/components/ui/button";
@@ -14,11 +14,12 @@ interface SearchPageProps {
   text: string;
   /** What can be done with a file comes from outside: features do not know each other. */
   menu: RenderMenu;
+  onOpen: OpenFile;
   onClear: () => void;
 }
 
 /** `/search?q=`: the files whose names contain `text`. */
-export function SearchPage({ text, menu, onClear }: SearchPageProps) {
+export function SearchPage({ text, menu, onOpen, onClear }: SearchPageProps) {
   const search = useQuery(searchQuery(text));
 
   if (text.length < MIN_LENGTH) {
@@ -72,7 +73,7 @@ export function SearchPage({ text, menu, onClear }: SearchPageProps) {
           </Button>
         </Centered>
       )}
-      {found.length > 0 && <Results found={found} text={text} menu={menu} />}
+      {found.length > 0 && <Results found={found} text={text} menu={menu} onOpen={onOpen} />}
     </Page>
   );
 }
@@ -86,9 +87,10 @@ interface ResultsProps {
   found: FoundFile[];
   text: string;
   menu: RenderMenu;
+  onOpen: OpenFile;
 }
 
-function Results({ found, text, menu }: ResultsProps) {
+function Results({ found, text, menu, onOpen }: ResultsProps) {
   const [chosen, setChosen] = useState<FileKind | null>(null);
   const kindOf = (file: FoundFile) => fileKind(file.name, file.content_type);
   const kinds = FILE_KINDS.filter((kind) => found.some((file) => kindOf(file) === kind));
@@ -121,6 +123,7 @@ function Results({ found, text, menu }: ResultsProps) {
       <FileTable
         items={selected ? found.filter((file) => kindOf(file) === selected) : found}
         menu={menu}
+        onOpen={onOpen}
         foundText={text}
       />
     </>

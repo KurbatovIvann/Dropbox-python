@@ -2,6 +2,7 @@ import { Link } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 
 import { FileIcon, FolderIcon } from "@/components/FileIcon";
+import { Thumbnail } from "@/components/Thumbnail";
 import type { FileItem, FolderItem } from "@/lib/api";
 import { fileKind } from "@/lib/file-kind";
 import { formatFileCount, formatSize, formatUploadedAt } from "@/lib/format";
@@ -9,18 +10,21 @@ import { cn } from "@/lib/utils";
 
 const ROW =
   "relative border-b hover:bg-accent max-xl:flex max-xl:flex-wrap max-xl:gap-x-2.5 max-xl:py-2.5 max-xl:pr-7 max-xl:pl-12 xl:h-14";
-/** Above the folder link that covers the row. */
+/** Above the link or button that covers the row. */
 const MENU_CELL =
   "z-1 max-xl:absolute max-xl:top-2 max-xl:-right-3 xl:relative xl:pl-2 xl:text-right";
 
-/** Covers the row or the tile it is in, so a click anywhere there opens the folder. */
+/** Covers the row or the tile it is in, so a click anywhere there opens the item. */
+const COVER =
+  "truncate outline-none after:absolute after:inset-0 after:rounded-lg focus-visible:after:ring-[3px] focus-visible:after:ring-ring";
+
 function FolderLink({ folder }: { folder: FolderItem }) {
   return (
     <Link
       to="/folders/$folderId"
       params={{ folderId: folder.id }}
       title={folder.name}
-      className="truncate outline-none after:absolute after:inset-0 after:rounded-lg focus-visible:after:ring-[3px] focus-visible:after:ring-ring"
+      className={COVER}
     >
       {folder.name}
     </Link>
@@ -30,11 +34,29 @@ function FolderLink({ folder }: { folder: FolderItem }) {
 /** The "…" button of an item. The features know what can be done with it. */
 export type RenderMenu = (item: FileItem | FolderItem) => ReactNode;
 
+function FileButton({ onOpen, children }: { onOpen: () => void; children: ReactNode }) {
+  return (
+    <button
+      type="button"
+      aria-haspopup="dialog"
+      data-testid="file-open"
+      className={cn(COVER, "max-w-full cursor-pointer text-left font-medium")}
+      onClick={onOpen}
+    >
+      {children}
+    </button>
+  );
+}
+
+/** Gets the file and the list it is in. */
+export type OpenFile = (file: FileItem, list: FileItem[]) => void;
+
 interface FileTableProps {
   /** Come first. */
   folders?: FolderItem[];
   items: (FileItem & { folder?: { name: string } | null })[];
   menu: RenderMenu;
+  onOpen: OpenFile;
   /** For a table under its own heading: the column names stay for screen readers only. */
   hideHead?: boolean;
   /** For search results: marks this text in the names and says which folder a file is in. */
@@ -45,7 +67,14 @@ interface FileTableProps {
  * One table for both widths: without room for columns, the size and the date drop under the name.
  * That is up to `xl`, because the sidebar takes its share from `md` on.
  */
-export function FileTable({ folders = [], items, menu, hideHead, foundText }: FileTableProps) {
+export function FileTable({
+  folders = [],
+  items,
+  menu,
+  onOpen,
+  hideHead,
+  foundText,
+}: FileTableProps) {
   return (
     <table className="w-full table-fixed max-xl:block" data-testid="files-table">
       <colgroup className="max-xl:hidden">
@@ -113,9 +142,13 @@ export function FileTable({ folders = [], items, menu, hideHead, foundText }: Fi
                   kind={fileKind(file.name, file.content_type)}
                   className="max-xl:absolute max-xl:top-3.5 max-xl:left-0"
                 />
-                <span className="truncate">
+                <FileButton
+                  onOpen={() => {
+                    onOpen(file, items);
+                  }}
+                >
                   {foundText ? <Marked name={file.name} text={foundText} /> : file.name}
-                </span>
+                </FileButton>
               </div>
             </td>
             {foundText && (
@@ -143,11 +176,12 @@ const TILE_MENU = "absolute -right-1.5 bottom-0 z-1";
 
 interface FileGridProps {
   menu: RenderMenu;
+  onOpen: OpenFile;
   folders: FolderItem[];
   items: FileItem[];
 }
 
-export function FileGrid({ folders, items, menu }: FileGridProps) {
+export function FileGrid({ folders, items, menu, onOpen }: FileGridProps) {
   return (
     <ul
       data-testid="files-grid"
@@ -169,11 +203,15 @@ export function FileGrid({ folders, items, menu }: FileGridProps) {
       ))}
       {items.map((file) => (
         <li key={file.id} data-testid="file-tile" className="relative min-w-0">
-          <div className="flex h-32 items-center justify-center rounded-xl bg-secondary md:h-40">
-            <FileIcon kind={fileKind(file.name, file.content_type)} className="size-16" />
-          </div>
+          <Thumbnail file={file} />
           <p className={TILE_NAME} title={file.name}>
-            {file.name}
+            <FileButton
+              onOpen={() => {
+                onOpen(file, items);
+              }}
+            >
+              {file.name}
+            </FileButton>
           </p>
           <p className="truncate pr-11 text-sm text-muted-foreground">
             {formatSize(file.size)},{" "}

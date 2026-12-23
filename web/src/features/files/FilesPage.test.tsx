@@ -54,7 +54,7 @@ function renderPage() {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(
     <QueryClientProvider client={queryClient}>
-      <FilesPage onShare={vi.fn()} />
+      <FilesPage onOpen={vi.fn()} onShare={vi.fn()} />
     </QueryClientProvider>,
   );
   return { queryClient, user: userEvent.setup() };

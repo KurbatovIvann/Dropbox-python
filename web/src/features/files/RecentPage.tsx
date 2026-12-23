@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 
-import { FileTable } from "@/components/FileList";
+import { FileTable, type OpenFile } from "@/components/FileList";
 import { Page } from "@/components/Page";
 import { LoadFailed } from "@/components/page-states";
 import type { FileItem } from "@/lib/api";
@@ -12,9 +12,15 @@ import { FilesSkeleton, NoFiles } from "./states";
 
 const MAX_RECENT = 50;
 
+interface RecentPageProps {
+  onOpen: OpenFile;
+  onShare: ShareFile;
+}
+
 /** `/recent`: the newest files, grouped by the day they were added. */
-export function RecentPage({ onShare }: { onShare: ShareFile }) {
+export function RecentPage({ onOpen, onShare }: RecentPageProps) {
   const files = useQuery(filesQuery);
+  const recent = (files.data ?? []).slice(0, MAX_RECENT);
   return (
     <Page title="Recent">
       {files.isPending && <FilesSkeleton />}
@@ -29,12 +35,15 @@ export function RecentPage({ onShare }: { onShare: ShareFile }) {
       )}
       {files.isSuccess && files.data.length === 0 && <NoFiles />}
       {files.isSuccess &&
-        groupByDay(files.data.slice(0, MAX_RECENT)).map(({ day, items }) => (
+        groupByDay(recent).map(({ day, items }) => (
           <section key={day} aria-label={day} data-testid="recent-day">
             <h2 className="border-b pb-2 font-semibold">{day}</h2>
             <FileTable
               items={items}
               menu={(item) => <ItemMenu item={item} onShare={onShare} />}
+              onOpen={(file) => {
+                onOpen(file, recent);
+              }}
               hideHead
             />
           </section>
