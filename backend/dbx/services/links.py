@@ -24,9 +24,10 @@ from dbx.repositories.models import Node, NodeKind, NodeStatus, ShareLink
 from dbx.repositories.nodes import NodeRepository
 from dbx.repositories.storage import ObjectStorage, S3Storage, StorageError
 from dbx.repositories.users import UserRepository
-from dbx.services.files import FILE_URL_TTL, FileLink
+from dbx.services.files import FILE_URL_TTL, FileLink, preview_type
 from dbx.services.rate_limits import (
     LINK_DOWNLOADS,
+    LINK_PREVIEWS,
     LINK_REPORTS,
     LINK_VIEWS,
     NEW_LINKS,
@@ -37,6 +38,7 @@ TOKEN_BYTES = 24  # 192 random bits, 32 characters
 _TOKEN = re.compile(r"[A-Za-z0-9_-]{1,64}")
 MAX_ACTIVE_LINKS = 50  # per account
 MAX_DOWNLOADS = 100  # per link: a link is not a hosting service
+MAX_PICTURE_BYTES = 20 * 1024 * 1024  # shown on the link's page; a larger one is only downloaded
 REPORTS_TO_PAUSE = 3  # from different IP addresses
 EMAIL_NOT_VERIFIED = "email_not_verified"  # the interface asks for the code when it sees this
 
@@ -191,6 +193,32 @@ class PublicLinkService:
         await self._session.commit()
         return FileLink(get.url, get.expires_at)
 
+    async def preview(self, token: str, address: str) -> FileLink:
+        """Sign the shared picture for the link's own page. It is not a download, so it does not
+        count as one; the limits per address and per size keep it from replacing downloads."""
+        if self._storage is None:
+            raise ProblemError(503, detail="File storage is unavailable.")
+        await self._limiter.use_by_ip(LINK_PREVIEWS, address)
+        await self._session.commit()
+        _, node = await self._find(token)
+        if node.storage_key is None:
+            raise ProblemError(404, detail=DEAD_LINK)
+        content_type = preview_type(node.name, node.content_type)
+        if (
+            content_type is None
+            or not content_type.startswith("image/")
+            or node.size > MAX_PICTURE_BYTES
+        ):
+            raise ProblemError(415, detail="This file has no preview.")
+        get = self._storage.presign_inline(
+            node.storage_key,
+            name=node.name,
+            content_type=content_type,
+            expires_in=FILE_URL_TTL,
+            now=self._clock(),
+        )
+        return FileLink(get.url, get.expires_at)
+
     async def report(self, token: str, address: str, reason: Reason) -> None:
         """Note the report; the link stops working once enough visitors have reported it.
 
@@ -229,7 +257,7 @@ def get_public_link_service_with_storage(
     settings: Annotated[Settings, Depends(get_settings)],
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> PublicLinkService:
-    """For downloads: storage is configured or the request is 503."""
+    """For downloads and previews: storage is configured or the request is 503."""
     try:
         storage = S3Storage.from_settings(settings)
     except StorageError as exc:
