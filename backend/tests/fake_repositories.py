@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 import pytest
 
 from dbx.repositories.models import DEFAULT_QUOTA_BYTES, Node, NodeKind, NodeStatus, User
-from dbx.services import files, folders, upload_sweep, uploads
+from dbx.services import files, folders, organise, upload_sweep, uploads
 
 NOW = datetime(2026, 12, 13, 12, 0, tzinfo=UTC)
 
@@ -115,10 +115,18 @@ class FakeNodeRepository:
         return len(self._live(owner_id))
 
     async def folder_name_taken(
-        self, owner_id: str, parent_id: uuid.UUID | None, name: str
+        self,
+        owner_id: str,
+        parent_id: uuid.UUID | None,
+        name: str,
+        *,
+        ignore: uuid.UUID | None = None,
     ) -> bool:
         return any(
-            n.kind == NodeKind.FOLDER and n.parent_id == parent_id and n.name == name
+            n.kind == NodeKind.FOLDER
+            and n.parent_id == parent_id
+            and n.name == name
+            and n.id != ignore
             for n in self._live(owner_id)
         )
 
@@ -156,5 +164,7 @@ def use_fake_repositories(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(files, "UserRepository", FakeUserRepository)
     monkeypatch.setattr(folders, "UserRepository", FakeUserRepository)
     monkeypatch.setattr(folders, "NodeRepository", FakeNodeRepository)
+    monkeypatch.setattr(organise, "UserRepository", FakeUserRepository)
+    monkeypatch.setattr(organise, "NodeRepository", FakeNodeRepository)
     monkeypatch.setattr(upload_sweep, "UserRepository", FakeUserRepository)
     monkeypatch.setattr(upload_sweep, "NodeRepository", FakeNodeRepository)

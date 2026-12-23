@@ -42,3 +42,22 @@ async def check_place(nodes: NodeRepository, owner_id: str, parent_id: uuid.UUID
             detail=f"An account holds at most {MAX_NODES:,} files and folders. "
             "Delete something first.",
         )
+
+
+async def check_folder_name(
+    nodes: NodeRepository,
+    owner_id: str,
+    parent_id: uuid.UUID | None,
+    name: str,
+    *,
+    ignore: uuid.UUID | None = None,
+) -> None:
+    """409 when another folder than `ignore` has this name in `parent_id` (null = root).
+
+    Call it under the user row lock; the unique index `uq_nodes_folder_name` guards the rule
+    against any code that skips the lock.
+    """
+    if await nodes.folder_name_taken(owner_id, parent_id, name, ignore=ignore):
+        raise ProblemError(
+            409, title="Name taken", detail="A folder with this name already exists here."
+        )
