@@ -1,5 +1,6 @@
 """The stale-upload sweep against real Postgres and MinIO (DRO-38)."""
 
+import asyncio
 import os
 import uuid
 from collections.abc import AsyncIterator
@@ -271,3 +272,58 @@ async def test_deleted_files_are_checked_owner_by_owner_and_longest_unchecked_fi
 
     assert [await take(n) for n in range(3)] == [{"0", "3"}, {"1", "3"}, {"2", "3"}]
     assert await take(3) == {"0", "3"}
+
+
+async def test_a_put_that_began_before_the_link_expired_and_ended_after_a_sweep_is_swept(
+    session: AsyncSession,
+    storage_settings: Settings,
+    uploads: UploadService,
+    bucket: Bucket,
+    http: httpx.AsyncClient,
+) -> None:
+    ticket = await start(uploads, session, age=timedelta())
+    first = await http.put(ticket.upload_url, content=BODY, headers=ticket.headers)
+    assert first.status_code == 200, first.text
+    await uploads.complete(USER, ticket.file_id)
+    storage = S3Storage.from_settings(storage_settings)
+    await FileService(session, storage).delete(USER, ticket.file_id)
+    # The same file, signed for two seconds: the link expires while the body is on its way.
+    put = storage.presign_put(
+        key(ticket.file_id),
+        size=len(BODY),
+        content_type="text/plain",
+        expires_in=timedelta(seconds=2),
+        now=datetime.now(UTC),
+    )
+    began, may_end = asyncio.Event(), asyncio.Event()
+
+    async def body() -> AsyncIterator[bytes]:
+        yield BODY[:1]
+        began.set()
+        await may_end.wait()
+        yield BODY[1:]
+
+    async def age(by: timedelta) -> None:
+        await session.execute(
+            update(Node).where(Node.id == ticket.file_id).values(created_at=datetime.now(UTC) - by)
+        )
+        await session.commit()
+
+    slow = asyncio.create_task(
+        http.put(put.url, content=body(), headers={**put.headers, "Content-Length": str(len(BODY))})
+    )
+    await began.wait()
+    await asyncio.sleep(3)
+    await age(timedelta(minutes=17))
+    await sweep(session, storage_settings)  # nothing there yet, but the file stays watched
+    refused = await http.put(put.url, content=BODY, headers=put.headers)
+    assert refused.status_code == 403  # the link has expired
+    may_end.set()
+    assert (await slow).status_code == 200
+    assert bucket.has(key(ticket.file_id))
+
+    await sweep(session, storage_settings)
+
+    assert not bucket.has(key(ticket.file_id))
+    node, user = await state(session, ticket.file_id)
+    assert (node.storage_key is not None, user.used_bytes) == (True, 0)
