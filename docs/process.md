@@ -102,12 +102,12 @@ outside the conveyor. Its second task, DRO-31, is waiting in the queue.
 
 ### Pull requests
 
-| Merged on | Pull requests | Median time from opening to merge | With review statuses | Sent back at least once |
+| Merged on | Pull requests | Median time from opening to merge | With review statuses | Reviewer asked for changes |
 | -- | -- | -- | -- | -- |
-| 13 December | 27 | 25 min | 9 | 4 |
-| 14 December | 16 | 21 min | 15 | 9 |
-| 23 December | 26 | 11 min | 26 | 2 |
-| **All** | **69** | **15 min** | **50** | **15** |
+| 13 December | 27 | 25 min | 9 | 9 |
+| 14 December | 16 | 21 min | 15 | 10 |
+| 23 December | 26 | 11 min | 26 | 6 |
+| **All** | **69** | **15 min** | **50** | **25** |
 
 - 83 were opened: 69 merged, 6 are open and 8 were closed without a merge, four of them trials.
 - The 19 without review statuses are 18 from the first day, before the statuses worked, and one that
@@ -115,8 +115,9 @@ outside the conveyor. Its second task, DRO-31, is waiting in the queue.
 - Reviewers gave 43 red verdicts on 28 commits: 22 from code review, 14 from security, 7 from
   acceptance testing. PR #44, the core of the conveyor, took 8 of those 28 commits.
 - 30 of the 69 changed more than 400 lines without tests, which is above our own guideline.
-- The drop from 9 to 2 on 23 December does not prove that the code got better. The review had also
-  become lighter, as described above.
+- Reviewers asked for changes in 10 of 16 on 14 December and 6 of 26 on 23 December. That does not
+  prove that the code got better: the first day was mostly the conveyor and deploys, the second
+  mostly features, and the review had become lighter, as described above.
 
 ### Deploys and operations
 
@@ -144,6 +145,7 @@ being added to the pull request under review.
 | Number | Source |
 | -- | -- |
 | Pull requests, times | GitHub API, `pulls?state=all`; `merged_at` minus `created_at`, including the time as a draft |
+| Reviewer asked for changes | A red review status, or a review comment that asks for changes. Read one by one, because ten pull requests have only the comment |
 | Red verdicts | Statuses `qa`, `ai-review` and `security-review` with the state `failure` on the commits of merged pull requests. A commit shared by two pull requests counts for the first. This is a minimum: findings sent as comments, and commits later rewritten, are missing |
 | Size | Changed lines without tests, lock files, generated routes and demo content; documentation and configuration count |
 | Deploys, backups | Runs of `deploy.yml` and `backup.yml`; releases from the GitHub API |
@@ -191,7 +193,8 @@ no check on a pull request builds the app the way production does.
   show who acted. The handoff comments do.
 - **Browser tests do not run on pull requests** (DRO-49). They run during a deploy and by hand.
 - **Some planned parts are missing:** automatic release notes (DRO-79), a generated API client,
-  comparison of screenshots, and error tracking in the app.
+  comparison of screenshots, and error tracking in
+  the app (DRO-126).
 - **The automatic fix stage of the conveyor has not been used on a real task.** Its only task so far
   got no red verdict.
 - **The conveyor needs Ivan's computer to be on**, and it cannot update a branch that falls behind
