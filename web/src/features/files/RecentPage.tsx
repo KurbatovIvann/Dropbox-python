@@ -1,0 +1,51 @@
+import { useQuery } from "@tanstack/react-query";
+
+import { FileTable } from "@/components/FileList";
+import { Page } from "@/components/Page";
+import { LoadFailed } from "@/components/page-states";
+import type { FileItem } from "@/lib/api";
+import { formatDay } from "@/lib/format";
+
+import { filesQuery } from "./queries";
+import { FilesSkeleton, NoFiles } from "./states";
+
+const MAX_RECENT = 50;
+
+/** `/recent`: the newest files, grouped by the day they were added. */
+export function RecentPage() {
+  const files = useQuery(filesQuery);
+  return (
+    <Page title="Recent">
+      {files.isPending && <FilesSkeleton />}
+      {files.isError && (
+        <LoadFailed
+          title="Could not load your files."
+          name="files"
+          error={files.error}
+          retrying={files.isFetching}
+          onRetry={() => void files.refetch()}
+        />
+      )}
+      {files.isSuccess && files.data.length === 0 && <NoFiles />}
+      {files.isSuccess &&
+        groupByDay(files.data.slice(0, MAX_RECENT)).map(({ day, items }) => (
+          <section key={day} aria-label={day} data-testid="recent-day">
+            <h2 className="border-b pb-2 font-semibold">{day}</h2>
+            <FileTable items={items} hideHead />
+          </section>
+        ))}
+    </Page>
+  );
+}
+
+/** The files come newest first, so each day is one run of them. */
+function groupByDay(files: FileItem[]): { day: string; items: FileItem[] }[] {
+  const groups: { day: string; items: FileItem[] }[] = [];
+  for (const file of files) {
+    const day = formatDay(file.created_at);
+    const last = groups.at(-1);
+    if (last?.day === day) last.items.push(file);
+    else groups.push({ day, items: [file] });
+  }
+  return groups;
+}

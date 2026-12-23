@@ -1,25 +1,49 @@
 import { FileIcon } from "@/components/FileIcon";
 import type { FileItem } from "@/lib/api";
 import { fileKind } from "@/lib/file-kind";
+import { formatSize, formatUploadedAt } from "@/lib/format";
+import { cn } from "@/lib/utils";
 
-import { formatSize, formatUploadedAt } from "./format";
+interface FileTableProps {
+  items: (FileItem & { folder?: { name: string } | null })[];
+  /** For a table under its own heading: the column names stay for screen readers only. */
+  hideHead?: boolean;
+  /** For search results: marks this text in the names and says which folder a file is in. */
+  foundText?: string;
+}
 
 /**
  * One table for both widths: without room for columns, the size and the date drop under the name.
  * That is up to `lg`, because the sidebar takes its share from `md` on.
  */
-export function FileTable({ items }: { items: FileItem[] }) {
+export function FileTable({ items, hideHead, foundText }: FileTableProps) {
   return (
     <table className="w-full table-fixed max-lg:block" data-testid="files-table">
-      <thead className="border-b text-left text-sm text-muted-foreground max-lg:sr-only">
+      <colgroup className="max-lg:hidden">
+        <col />
+        {foundText && <col className="w-44" />}
+        <col className="w-28" />
+        <col className="w-60" />
+      </colgroup>
+      <thead
+        className={cn(
+          "border-b text-left text-sm text-muted-foreground max-lg:sr-only",
+          hideHead && "sr-only",
+        )}
+      >
         <tr>
           <th scope="col" className="h-9 px-2 font-medium">
             Name
           </th>
-          <th scope="col" className="w-28 px-2 text-right font-medium">
+          {foundText && (
+            <th scope="col" className="px-2 font-medium">
+              In
+            </th>
+          )}
+          <th scope="col" className="px-2 text-right font-medium">
             Size
           </th>
-          <th scope="col" className="w-60 px-2 text-right font-medium">
+          <th scope="col" className="px-2 text-right font-medium">
             Added
           </th>
         </tr>
@@ -37,9 +61,17 @@ export function FileTable({ items }: { items: FileItem[] }) {
                   kind={fileKind(file.name, file.content_type)}
                   className="max-lg:absolute max-lg:top-3.5 max-lg:left-0"
                 />
-                <span className="truncate">{file.name}</span>
+                <span className="truncate">
+                  {foundText ? <Marked name={file.name} text={foundText} /> : file.name}
+                </span>
               </div>
             </td>
+            {foundText && (
+              <td className="truncate text-muted-foreground max-lg:order-last max-lg:text-sm lg:px-2">
+                <span className="lg:hidden">In </span>
+                {file.folder?.name ?? "Files"}
+              </td>
+            )}
             <td className="text-muted-foreground tabular-nums max-lg:text-sm lg:px-2 lg:text-right">
               {formatSize(file.size)}
             </td>
@@ -75,4 +107,22 @@ export function FileGrid({ items }: { items: FileItem[] }) {
       ))}
     </ul>
   );
+}
+
+/** The name with every occurrence of `text` marked, as the server matches it: case-blind, NFC. */
+function Marked({ name, text }: { name: string; text: string }) {
+  const literal = text.normalize("NFC").replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&");
+  // A group in the pattern keeps the matches, at the odd places.
+  return name
+    .normalize("NFC")
+    .split(new RegExp(`(${literal})`, "giu"))
+    .map((part, index) =>
+      index % 2 === 1 ? (
+        <mark key={index} className="rounded-[3px] bg-selected text-inherit">
+          {part}
+        </mark>
+      ) : (
+        part
+      ),
+    );
 }

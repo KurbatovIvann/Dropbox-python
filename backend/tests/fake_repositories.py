@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 import pytest
 
 from dbx.repositories.models import DEFAULT_QUOTA_BYTES, Node, NodeStatus, User
-from dbx.services import files, upload_sweep, uploads
+from dbx.services import files, search, upload_sweep, uploads
 
 NOW = datetime(2026, 12, 13, 12, 0, tzinfo=UTC)
 
@@ -106,11 +106,19 @@ class FakeNodeRepository:
         ]
         return sorted(ready, key=lambda n: n.created_at, reverse=True)
 
+    async def search_ready_files(
+        self, owner_id: str, text: str, limit: int
+    ) -> list[tuple[Node, Node | None]]:
+        ready = await self.list_ready_files(owner_id)
+        found = [n for n in ready if text.casefold() in n.name.casefold()][:limit]
+        return [(n, self._s.nodes[n.parent_id] if n.parent_id else None) for n in found]
+
 
 def use_fake_repositories(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(uploads, "UserRepository", FakeUserRepository)
     monkeypatch.setattr(uploads, "NodeRepository", FakeNodeRepository)
     monkeypatch.setattr(files, "NodeRepository", FakeNodeRepository)
     monkeypatch.setattr(files, "UserRepository", FakeUserRepository)
+    monkeypatch.setattr(search, "NodeRepository", FakeNodeRepository)
     monkeypatch.setattr(upload_sweep, "UserRepository", FakeUserRepository)
     monkeypatch.setattr(upload_sweep, "NodeRepository", FakeNodeRepository)

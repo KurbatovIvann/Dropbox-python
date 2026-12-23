@@ -1,7 +1,7 @@
 import { Link } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 
-import { FilesIcon, LogoMark, SignOutIcon } from "@/components/icons";
+import { FilesIcon, LogoMark, RecentIcon, SignOutIcon } from "@/components/icons";
 import { ThemeSelect } from "@/components/ThemeSelect";
 import { Button } from "@/components/ui/button";
 
@@ -10,11 +10,18 @@ interface AppShellProps {
   onSignOut: () => void;
   /** The main action. On a phone it floats above the page, within reach of the thumb. */
   action: ReactNode;
+  /** Above every page. */
+  search: ReactNode;
   children: ReactNode;
 }
 
+const DESTINATIONS = [
+  { to: "/", label: "Files", Icon: FilesIcon },
+  { to: "/recent", label: "Recent", Icon: RecentIcon },
+] as const;
+
 /** Everything around a signed-in page: a sidebar on a wide screen, a top bar on a phone. */
-export function AppShell({ email, onSignOut, action, children }: AppShellProps) {
+export function AppShell({ email, onSignOut, action, search, children }: AppShellProps) {
   return (
     <div className="min-h-dvh md:grid md:grid-cols-[17rem_minmax(0,1fr)]">
       <header className="flex items-center gap-1 bg-sidebar px-4 py-2 md:sticky md:top-0 md:h-dvh md:flex-col md:items-stretch md:gap-6 md:px-4 md:py-5">
@@ -25,19 +32,25 @@ export function AppShell({ email, onSignOut, action, children }: AppShellProps) 
           <LogoMark />
           Komora
         </Link>
-        <div className="max-md:fixed max-md:right-4 max-md:bottom-5 max-md:z-10 md:contents">
+        <div className="max-md:fixed max-md:right-4 max-md:bottom-20 max-md:z-10 md:contents">
           {action}
         </div>
-        {/* On a phone, Files is the only destination for now and the logo leads there. */}
-        <nav aria-label="Library" className="hidden md:block">
-          <Link
-            to="/"
-            activeOptions={{ exact: true }}
-            className="flex h-11 items-center gap-3 rounded-lg px-3 font-medium outline-none hover:bg-accent focus-visible:ring-[3px] focus-visible:ring-ring aria-[current=page]:bg-selected aria-[current=page]:font-semibold"
-          >
-            <FilesIcon />
-            Files
-          </Link>
+        {/* On a phone, a tab bar at the bottom of the screen. */}
+        <nav
+          aria-label="Library"
+          className="max-md:fixed max-md:inset-x-0 max-md:bottom-0 max-md:z-10 max-md:flex max-md:border-t max-md:bg-background md:space-y-0.5"
+        >
+          {DESTINATIONS.map(({ to, label, Icon }) => (
+            <Link
+              key={to}
+              to={to}
+              activeOptions={{ exact: true }}
+              className="flex items-center font-medium outline-none focus-visible:ring-[3px] focus-visible:ring-ring aria-[current=page]:font-semibold max-md:h-15 max-md:flex-1 max-md:flex-col max-md:justify-center max-md:gap-0.5 max-md:text-[0.8125rem] max-md:text-muted-foreground max-md:focus-visible:ring-inset max-md:aria-[current=page]:text-foreground md:h-11 md:gap-3 md:rounded-lg md:px-3 md:hover:bg-accent md:aria-[current=page]:bg-selected"
+            >
+              <Icon />
+              {label}
+            </Link>
+          ))}
         </nav>
         <div className="ml-auto flex items-center gap-1 md:mt-auto md:ml-0 md:flex-col md:items-stretch">
           <ThemeSelect />
@@ -68,7 +81,10 @@ export function AppShell({ email, onSignOut, action, children }: AppShellProps) 
           </div>
         </div>
       </header>
-      {children}
+      <div className="flex min-h-[calc(100dvh-3.75rem)] min-w-0 flex-col md:min-h-dvh">
+        <div className="px-5 pt-4 md:px-10 md:pt-6">{search}</div>
+        {children}
+      </div>
     </div>
   );
 }

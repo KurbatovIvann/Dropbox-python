@@ -1,7 +1,7 @@
 import { KIND_BACKGROUND, KIND_LABELS, type FileKind } from "@/lib/file-kind";
+import { formatSize } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
-import { formatSize } from "./format";
 import type { KindGroup } from "./storage-strip";
 
 interface StorageStripProps {
