@@ -11,6 +11,7 @@ import { formatFileCount, formatSize } from "@/lib/format";
 import { readChoice, saveChoice } from "@/lib/stored-choice";
 
 import { Breadcrumbs } from "./Breadcrumbs";
+import { ItemMenu } from "./ItemMenu";
 import { NewFolder } from "./NewFolder";
 import { filesQuery, folderQuery, type FolderContents } from "./queries";
 import { FilesSkeleton, NoFiles, NoSuchFolder } from "./states";
@@ -133,7 +134,11 @@ function Contents({ contents, all, view }: ContentsProps) {
       {groups.length > 0 && (
         <StorageStrip groups={groups} selected={selected} onSelect={setChosen} />
       )}
-      {view === "list" ? <FileTable {...shown} /> : <FileGrid {...shown} />}
+      {view === "list" ? (
+        <FileTable {...shown} menu={(item) => <ItemMenu item={item} />} />
+      ) : (
+        <FileGrid {...shown} menu={(item) => <ItemMenu item={item} />} />
+      )}
     </>
   );
 }

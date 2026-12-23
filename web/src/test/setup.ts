@@ -13,11 +13,16 @@ Object.defineProperty(window, "matchMedia", {
     Object.assign(new EventTarget(), { matches: false, media: query }) as MediaQueryList,
 });
 
-// jsdom has no modal dialogs: opening one only makes it visible.
+// jsdom has no modal dialogs. This keeps what our code counts on: the focus goes in and comes back.
+const focusedBefore = new WeakMap<HTMLDialogElement, Element | null>();
 HTMLDialogElement.prototype.showModal = function () {
+  focusedBefore.set(this, document.activeElement);
   this.open = true;
+  this.querySelector<HTMLElement>("input, button")?.focus();
 };
 HTMLDialogElement.prototype.close = function () {
   this.open = false;
+  const before = focusedBefore.get(this);
+  if (before instanceof HTMLElement) before.focus();
   this.dispatchEvent(new Event("close"));
 };
