@@ -6,12 +6,11 @@ from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
-from fastapi import FastAPI
 from httpx import AsyncClient
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from dbx.core.config import Settings, get_settings
+from dbx.core.config import Settings
 from dbx.core.problems import ProblemError
 from dbx.repositories.models import User
 from dbx.repositories.storage import S3Storage
@@ -30,38 +29,24 @@ pytestmark = pytest.mark.skipif(
 HOME, OFFICE = "198.51.100.23", "2001:db8:7:1::5"
 
 
-@pytest.fixture
-def strangers(app: FastAPI, neon: FakeNeonAuth) -> FakeNeonAuth:
-    """Everybody called p0 to p299 may sign in."""
-    settings: Settings = app.dependency_overrides[get_settings]()
-    emails = ",".join(f"p{n}@example.com" for n in range(300))
-    app.dependency_overrides[get_settings] = lambda: settings.model_copy(
-        update={"allowed_emails": emails}
-    )
-    return neon
-
-
 async def me(client: AsyncClient, neon: FakeNeonAuth, n: int, **headers: str) -> httpx.Response:
     sent = {name.replace("_", "-"): value for name, value in headers.items()}
     return await client.get("/api/v1/me", headers={**auth(neon, f"p{n}"), **sent})
 
 
 async def test_one_address_gets_20_new_accounts_a_day_whatever_else_it_claims(
-    client: AsyncClient, strangers: FakeNeonAuth, session: AsyncSession
+    client: AsyncClient, neon: FakeNeonAuth, session: AsyncSession
 ) -> None:
     for start in range(0, ACCOUNTS_PER_IP.count, 5):
         answers = await asyncio.gather(
-            *(
-                me(client, strangers, n, x_vercel_forwarded_for=HOME)
-                for n in range(start, start + 5)
-            )
+            *(me(client, neon, n, x_vercel_forwarded_for=HOME) for n in range(start, start + 5))
         )
         assert [a.status_code for a in answers] == [200] * 5
     assert answers[0].json()["quota_bytes"] == 250 * 1024**2
 
     refused = await me(
         client,
-        strangers,
+        neon,
         50,
         x_vercel_forwarded_for=HOME,
         x_forwarded_for="192.0.2.1",
@@ -75,15 +60,15 @@ async def test_one_address_gets_20_new_accounts_a_day_whatever_else_it_claims(
     assert abs(int(refused.headers["Retry-After"]) - left) < 10
     assert await session.get(User, "sub-p50") is None
     # The people who are in stay in, and the neighbours are not affected.
-    assert (await me(client, strangers, 3, x_vercel_forwarded_for=HOME)).status_code == 200
-    assert (await me(client, strangers, 51, x_vercel_forwarded_for=OFFICE)).status_code == 200
+    assert (await me(client, neon, 3, x_vercel_forwarded_for=HOME)).status_code == 200
+    assert (await me(client, neon, 51, x_vercel_forwarded_for=OFFICE)).status_code == 200
 
 
 async def test_200_new_accounts_a_day_and_no_address_in_the_database(
-    client: AsyncClient, strangers: FakeNeonAuth, session: AsyncSession
+    client: AsyncClient, neon: FakeNeonAuth, session: AsyncSession
 ) -> None:
     async def from_own_address(n: int) -> int:
-        answer = await me(client, strangers, n, x_vercel_forwarded_for=f"198.51.100.{n % 250}")
+        answer = await me(client, neon, n, x_vercel_forwarded_for=f"198.51.100.{n % 250}")
         return answer.status_code
 
     statuses: list[int] = []

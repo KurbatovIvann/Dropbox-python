@@ -1,4 +1,4 @@
-"""GET /api/v1/me: 401/403/503 paths without a database, and the route-table guard (DRO-23)."""
+"""GET /api/v1/me: 401/503 paths without a database, and the route-table guard (DRO-23)."""
 
 from collections.abc import Callable
 
@@ -34,7 +34,6 @@ def neon(app: FastAPI, monkeypatch: pytest.MonkeyPatch) -> FakeNeonAuth:
         auth_jwks_url=JWKS_URL,
         auth_issuer=ISSUER,
         auth_audience=AUDIENCE,
-        allowed_emails="Alice@Example.com, bob@example.com",
     )
     return fake
 
@@ -61,26 +60,6 @@ async def test_me_with_expired_token_is_401(client: AsyncClient, neon: FakeNeonA
     response = await client.get("/api/v1/me", headers={"Authorization": f"Bearer {token}"})
 
     assert response.status_code == 401
-
-
-async def test_me_for_an_email_not_on_the_allowlist_is_403(
-    client: AsyncClient, neon: FakeNeonAuth
-) -> None:
-    # 403 is decided before the database is touched (the DB here is unreachable).
-    token = neon.token(email="mallory@example.com")
-
-    response = await client.get("/api/v1/me", headers={"Authorization": f"Bearer {token}"})
-
-    assert response.status_code == 403
-    assert response.json()["detail"] == "This account is not invited."
-
-
-async def test_me_with_unverified_email_is_403(client: AsyncClient, neon: FakeNeonAuth) -> None:
-    token = neon.token(emailVerified=False)
-
-    response = await client.get("/api/v1/me", headers={"Authorization": f"Bearer {token}"})
-
-    assert response.status_code == 403
 
 
 async def test_me_without_auth_configuration_is_503(app: FastAPI, client: AsyncClient) -> None:

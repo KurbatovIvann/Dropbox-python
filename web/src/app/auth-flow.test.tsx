@@ -29,13 +29,14 @@ function problem(status: number, detail: string) {
   );
 }
 
-/** /api/v1/me answers as the backend does for an invited (or not invited) user. */
-function serveMe(answer: "ok" | "not-invited" | "unauthorized") {
+/** /api/v1/me answers as the backend does for a user it accepts (or refuses). */
+function serveMe(answer: "ok" | "refused" | "unauthorized") {
   const seen: (string | null)[] = [];
   server.use(
     http.get("*/api/v1/me", ({ request }) => {
       seen.push(request.headers.get("Authorization"));
-      if (answer === "not-invited") return problem(403, "This account is not invited.");
+      if (answer === "refused")
+        return problem(429, "Too many new accounts today. Try again tomorrow.");
       if (answer === "unauthorized") return problem(401, "Session expired or invalid.");
       return HttpResponse.json({ id: `mock-${EMAIL}`, email: EMAIL });
     }),
@@ -91,13 +92,15 @@ describe("auth flow", () => {
     expect(window.location.pathname).toBe("/sign-in");
   });
 
-  it("shows the API's 403 message and stays signed out when the email is not invited", async () => {
-    serveMe("not-invited");
+  it("shows why the API refused a new account and stays signed out", async () => {
+    serveMe("refused");
     const user = renderAt("/sign-in");
 
     await signInWith(user, "correct-horse");
 
-    expect(await screen.findByRole("alert")).toHaveTextContent("This account is not invited.");
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Too many new accounts today. Try again tomorrow.",
+    );
     expect(window.location.pathname).toBe("/sign-in");
     expect(sessionStorage.length).toBe(0);
   });

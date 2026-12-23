@@ -35,6 +35,7 @@ export function toAuthError(error: BetterAuthError): AuthClientError {
     INVALID_EMAIL: "invalid_credentials",
     USER_ALREADY_EXISTS: "user_exists",
     USER_ALREADY_EXISTS_USE_ANOTHER_EMAIL: "user_exists",
+    EMAIL_PASSWORD_SIGN_UP_DISABLED: "sign_up_closed",
     PASSWORD_TOO_SHORT: "weak_password",
     PASSWORD_TOO_LONG: "weak_password",
     EMAIL_NOT_VERIFIED: "email_not_verified",

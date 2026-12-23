@@ -32,7 +32,7 @@ async def current_user(
     session: Annotated[AsyncSession, Depends(get_session)],
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)],
 ) -> CurrentUser:
-    """The verified, allowlisted user behind the bearer token; 401/403/503 otherwise."""
+    """The user behind a verified bearer token; 401/429/503 otherwise."""
     if credentials is None or credentials.scheme.lower() != "bearer":
         raise ProblemError(401, detail="Sign in first.", headers=_UNAUTHORIZED)
     try:
@@ -46,9 +46,7 @@ async def current_user(
         raise ProblemError(
             401, detail="Session expired or invalid.", headers=_UNAUTHORIZED
         ) from exc
-    return await UserService(session, settings.allowed_email_set).current_user(
-        claims, client_address(request)
-    )
+    return await UserService(session).current_user(claims, client_address(request))
 
 
 CurrentUserDep = Annotated[CurrentUser, Depends(current_user)]
