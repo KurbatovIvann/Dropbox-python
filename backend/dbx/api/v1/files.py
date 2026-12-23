@@ -85,9 +85,13 @@ class DownloadLinkOut(BaseModel):
     description=(
         "Only signs: the browser fetches the bytes from storage, which answers with "
         "`Content-Disposition: attachment` and the original name. 404 when the id is not one "
-        "of the caller's ready files (another user's, unknown, deleted, trashed or pending)."
+        "of the caller's ready files (another user's, unknown, deleted, trashed or pending). "
+        "429 after 600 downloads and previews in an hour."
     ),
-    responses=_NOT_FOUND_OR_UNAVAILABLE,
+    responses={
+        **_NOT_FOUND_OR_UNAVAILABLE,
+        429: {"model": Problem, "content": {PROBLEM_JSON: {}}},
+    },
 )
 async def download_file(
     file_id: uuid.UUID,
