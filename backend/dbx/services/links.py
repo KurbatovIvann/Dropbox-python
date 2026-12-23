@@ -16,13 +16,22 @@ from typing import Annotated, Literal
 from fastapi import Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from dbx.core.config import Settings, get_settings
 from dbx.core.db import get_session
 from dbx.core.problems import ProblemError
 from dbx.repositories.links import LinkRepository
 from dbx.repositories.models import Node, NodeKind, NodeStatus, ShareLink
 from dbx.repositories.nodes import NodeRepository
+from dbx.repositories.storage import ObjectStorage, S3Storage, StorageError
 from dbx.repositories.users import UserRepository
-from dbx.services.rate_limits import LINK_REPORTS, LINK_VIEWS, NEW_LINKS, RateLimiter
+from dbx.services.files import DOWNLOAD_URL_TTL, DownloadLink
+from dbx.services.rate_limits import (
+    LINK_DOWNLOADS,
+    LINK_REPORTS,
+    LINK_VIEWS,
+    NEW_LINKS,
+    RateLimiter,
+)
 
 TOKEN_BYTES = 24  # 192 random bits, 32 characters
 _TOKEN = re.compile(r"[A-Za-z0-9_-]{1,64}")
@@ -30,6 +39,8 @@ MAX_ACTIVE_LINKS = 50  # per account
 MAX_DOWNLOADS = 100  # per link: a link is not a hosting service
 REPORTS_TO_PAUSE = 3  # from different IP addresses
 EMAIL_NOT_VERIFIED = "email_not_verified"  # the interface asks for the code when it sees this
+
+DEAD_LINK = "This link no longer works."
 
 Reason = Literal["malware", "phishing", "illegal", "other"]
 
@@ -101,6 +112,12 @@ class LinkService:
                 detail="Confirm your email address to create public links.",
                 code=EMAIL_NOT_VERIFIED,
             )
+        if await self._links.has_paused(node.id):
+            raise ProblemError(
+                409,
+                title="Reported file",
+                detail="A link to this file was paused after reports, so it cannot be shared.",
+            )
         now = self._clock()
         # Counted under the user row lock, so two requests at once cannot pass the limit.
         if len(await self._links.list_active(owner_id, now)) >= MAX_ACTIVE_LINKS:
@@ -138,8 +155,14 @@ class LinkService:
 class PublicLinkService:
     """The visitor's side: no sign-in, limited by IP address."""
 
-    def __init__(self, session: AsyncSession, clock: Callable[[], datetime] = _now) -> None:
+    def __init__(
+        self,
+        session: AsyncSession,
+        storage: ObjectStorage | None = None,
+        clock: Callable[[], datetime] = _now,
+    ) -> None:
         self._session = session
+        self._storage = storage
         self._links = LinkRepository(session)
         self._limiter = RateLimiter(session, clock)
         self._clock = clock
@@ -149,6 +172,24 @@ class PublicLinkService:
         await self._session.commit()  # a miss counts too
         link, node = await self._find(token)
         return SharedFile(node.name, node.size, node.content_type, link.expires_at)
+
+    async def download(self, token: str, address: str) -> DownloadLink:
+        """Count one download and sign it. A signed URL counts, used or not: storage does not
+        tell us, and the URL works for anybody until it expires."""
+        if self._storage is None:
+            raise ProblemError(503, detail="File storage is unavailable.")
+        await self._limiter.use_by_ip(LINK_DOWNLOADS, address)
+        await self._session.commit()
+        # Under the row lock, so downloads at once cannot pass the limit of the link.
+        link, node = await self._find(token, for_update=True)
+        if node.storage_key is None:
+            raise ProblemError(404, detail=DEAD_LINK)
+        get = self._storage.presign_get(
+            node.storage_key, filename=node.name, expires_in=DOWNLOAD_URL_TTL, now=self._clock()
+        )
+        link.download_count += 1
+        await self._session.commit()
+        return DownloadLink(get.url, get.expires_at)
 
     async def report(self, token: str, address: str, reason: Reason) -> None:
         """Note the report; the link stops working once enough visitors have reported it.
@@ -170,7 +211,7 @@ class PublicLinkService:
                 token, self._clock(), max_downloads=MAX_DOWNLOADS, for_update=for_update
             )
         if found is None:
-            raise ProblemError(404, detail="This link no longer works.")
+            raise ProblemError(404, detail=DEAD_LINK)
         return found
 
 
@@ -182,3 +223,15 @@ def get_public_link_service(
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> PublicLinkService:
     return PublicLinkService(session)
+
+
+def get_public_link_service_with_storage(
+    settings: Annotated[Settings, Depends(get_settings)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> PublicLinkService:
+    """For downloads: storage is configured or the request is 503."""
+    try:
+        storage = S3Storage.from_settings(settings)
+    except StorageError as exc:
+        raise ProblemError(503, detail="File storage is unavailable.") from exc
+    return PublicLinkService(session, storage)

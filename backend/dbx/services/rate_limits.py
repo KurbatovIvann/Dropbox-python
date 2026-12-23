@@ -44,6 +44,9 @@ ACCOUNTS = Limit(
 )
 NEW_LINKS = Limit("link", 20, DAY, "You can create 20 links a day. Try again tomorrow.")
 LINK_VIEWS = Limit("link-view-ip", 600, HOUR, "Too many requests. Try again a little later.")
+LINK_DOWNLOADS = Limit(
+    "link-download-ip", 60, HOUR, "Too many downloads from your network. Try again a little later."
+)
 LINK_REPORTS = Limit("link-report-ip", 20, DAY, "Too many reports. Try again tomorrow.")
 
 

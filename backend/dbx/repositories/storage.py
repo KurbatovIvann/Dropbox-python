@@ -149,7 +149,8 @@ class S3Storage:
         """A GET URL whose response is saved as `filename` (local, no I/O).
 
         The disposition is a signed `response-content-disposition` query parameter, so storage
-        sends `Content-Disposition: attachment` and the browser saves instead of rendering.
+        sends `Content-Disposition: attachment` and the browser saves instead of rendering. The
+        type is forced too: what the uploader claimed (HTML, SVG) must never decide that.
         """
         url = self._client.generate_presigned_url(
             "get_object",
@@ -157,6 +158,7 @@ class S3Storage:
                 "Bucket": self._bucket,
                 "Key": key,
                 "ResponseContentDisposition": content_disposition(filename),
+                "ResponseContentType": "application/octet-stream",
             },
             ExpiresIn=int(expires_in.total_seconds()),
         )
