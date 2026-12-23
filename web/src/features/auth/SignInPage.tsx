@@ -8,7 +8,7 @@ import { AuthClientError, sendVerificationCode, signIn } from "@/lib/auth";
 
 import { AuthScreen } from "./AuthScreen";
 import { FormField } from "./FormField";
-import { errorMessage } from "./messages";
+import { errorMessage } from "@/lib/auth-messages";
 import { finishSignIn } from "./session";
 import { field, secret, useSubmit } from "./use-submit";
 import { VerifyEmailStep, type Credentials } from "./VerifyEmailStep";

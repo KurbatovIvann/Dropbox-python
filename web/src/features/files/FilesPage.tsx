@@ -12,7 +12,7 @@ import { meQuery, type Me } from "@/lib/me";
 import { readChoice, saveChoice } from "@/lib/stored-choice";
 
 import { Breadcrumbs } from "./Breadcrumbs";
-import { ItemMenu } from "./ItemMenu";
+import { ItemMenu, type ShareFile } from "./ItemMenu";
 import { NewFolder } from "./NewFolder";
 import { filesQuery, folderQuery, type FolderContents } from "./queries";
 import { FilesSkeleton, NoFiles, NoSuchFolder } from "./states";
@@ -23,8 +23,13 @@ const VIEWS = ["list", "grid"] as const;
 type View = (typeof VIEWS)[number];
 const VIEW_KEY = "komora-files-view";
 
+interface FilesPageProps {
+  folderId?: string | null;
+  onShare: ShareFile;
+}
+
 /** `/` (`folderId` null) and `/folders/<id>`: folders by name, then files, newest first. */
-export function FilesPage({ folderId = null }: { folderId?: string | null }) {
+export function FilesPage({ folderId = null, onShare }: FilesPageProps) {
   const isTop = folderId === null;
   const folder = useQuery(folderQuery(folderId));
   // Every file, for the storage strip at the top level.
@@ -82,6 +87,7 @@ export function FilesPage({ folderId = null }: { folderId?: string | null }) {
           all={isTop ? (all.data ?? []) : []}
           space={space}
           view={view}
+          onShare={onShare}
         />
       )}
     </Page>
@@ -136,9 +142,10 @@ interface ContentsProps {
   all: FolderContents["files"];
   space: Me | null;
   view: View;
+  onShare: ShareFile;
 }
 
-function Contents({ contents, all, space, view }: ContentsProps) {
+function Contents({ contents, all, space, view, onShare }: ContentsProps) {
   const [chosen, setChosen] = useState<FileKind | null>(null);
   const size = sizeOf(all);
   const groups = groupByKind(all, Math.max(size, space?.quota_bytes ?? 0));
@@ -161,9 +168,9 @@ function Contents({ contents, all, space, view }: ContentsProps) {
         />
       )}
       {view === "list" ? (
-        <FileTable {...shown} menu={(item) => <ItemMenu item={item} />} />
+        <FileTable {...shown} menu={(item) => <ItemMenu item={item} onShare={onShare} />} />
       ) : (
-        <FileGrid {...shown} menu={(item) => <ItemMenu item={item} />} />
+        <FileGrid {...shown} menu={(item) => <ItemMenu item={item} onShare={onShare} />} />
       )}
     </>
   );

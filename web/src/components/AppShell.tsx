@@ -1,7 +1,14 @@
 import { Link, useLocation } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 
-import { FilesIcon, LogoMark, RecentIcon, SignOutIcon, TrashIcon } from "@/components/icons";
+import {
+  FilesIcon,
+  LinkIcon,
+  LogoMark,
+  RecentIcon,
+  SignOutIcon,
+  TrashIcon,
+} from "@/components/icons";
 import { ThemeSelect } from "@/components/ThemeSelect";
 import { Button } from "@/components/ui/button";
 
@@ -18,6 +25,8 @@ interface AppShellProps {
 const DESTINATIONS = [
   { to: "/", label: "Files", Icon: FilesIcon },
   { to: "/recent", label: "Recent", Icon: RecentIcon },
+  // The tab bar of a phone has room for one word only.
+  { to: "/links", label: "Shared links", short: "Links", Icon: LinkIcon },
   { to: "/trash", label: "Trash", Icon: TrashIcon },
 ] as const;
 
@@ -42,7 +51,7 @@ export function AppShell({ email, onSignOut, action, search, children }: AppShel
           aria-label="Library"
           className="max-md:fixed max-md:inset-x-0 max-md:bottom-0 max-md:z-10 max-md:flex max-md:border-t max-md:bg-background md:space-y-0.5"
         >
-          {DESTINATIONS.map(({ to, label, Icon }) => (
+          {DESTINATIONS.map(({ to, label, Icon, ...rest }) => (
             <Link
               key={to}
               to={to}
@@ -52,7 +61,16 @@ export function AppShell({ email, onSignOut, action, search, children }: AppShel
               className="flex items-center font-medium outline-none focus-visible:ring-[3px] focus-visible:ring-ring aria-[current]:font-semibold max-md:h-15 max-md:flex-1 max-md:flex-col max-md:justify-center max-md:gap-0.5 max-md:text-[0.8125rem] max-md:text-muted-foreground max-md:focus-visible:ring-inset max-md:aria-[current]:text-foreground md:h-11 md:gap-3 md:rounded-lg md:px-3 md:hover:bg-accent md:aria-[current]:bg-selected"
             >
               <Icon />
-              {label}
+              {"short" in rest ? (
+                <>
+                  <span className="max-md:sr-only">{label}</span>
+                  <span aria-hidden="true" className="md:hidden">
+                    {rest.short}
+                  </span>
+                </>
+              ) : (
+                label
+              )}
             </Link>
           ))}
         </nav>

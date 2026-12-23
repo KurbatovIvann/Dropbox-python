@@ -10,18 +10,21 @@ export class ApiError extends Error {
   readonly status: number;
   readonly title: string;
   readonly detail: string | null;
+  /** For the code to act on, where the API gives one. */
+  readonly code: string | null;
 
-  constructor(status: number, title: string, detail: string | null) {
+  constructor(status: number, title: string, detail: string | null, code: string | null = null) {
     super(detail ?? title);
     this.name = "ApiError";
     this.status = status;
     this.title = title;
     this.detail = detail;
+    this.code = code;
   }
 }
 
 async function toApiError(response: Response): Promise<ApiError> {
-  let problem: { title?: unknown; detail?: unknown } = {};
+  let problem: { title?: unknown; detail?: unknown; code?: unknown } = {};
   try {
     problem = (await response.json()) as typeof problem;
   } catch {
@@ -29,7 +32,8 @@ async function toApiError(response: Response): Promise<ApiError> {
   }
   const title = typeof problem.title === "string" ? problem.title : response.statusText;
   const detail = typeof problem.detail === "string" ? problem.detail : null;
-  return new ApiError(response.status, title || `HTTP ${String(response.status)}`, detail);
+  const code = typeof problem.code === "string" ? problem.code : null;
+  return new ApiError(response.status, title || `HTTP ${String(response.status)}`, detail, code);
 }
 
 /** `fetch` for /api/v1 paths with the bearer token. The body must be replayable (string, Blob…). */
