@@ -1,6 +1,6 @@
 import { useState, type SubmitEvent } from "react";
 
-import { errorMessage } from "./messages";
+import { errorMessage } from "@/lib/auth-messages";
 
 /** Form submit state: one request at a time, the error as a readable sentence. */
 export function useSubmit(action: (form: FormData) => Promise<void>) {

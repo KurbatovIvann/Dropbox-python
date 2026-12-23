@@ -109,6 +109,7 @@ describe("menu", () => {
     await openMenu(PLAN.name, path);
     const menu = within(screen.getByRole("dialog", { name: `Actions for ${PLAN.name}` }));
     expect(menu.getAllByRole("button").map((button) => button.textContent)).toEqual([
+      "Share link",
       "Rename",
       "Move to folder",
       "Move to trash",

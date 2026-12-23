@@ -7,7 +7,7 @@ import { refreshSession, sendVerificationCode, signIn, verifyEmail } from "@/lib
 
 import { AuthScreen } from "./AuthScreen";
 import { FormField } from "./FormField";
-import { errorMessage } from "./messages";
+import { errorMessage } from "@/lib/auth-messages";
 import { finishSignIn } from "./session";
 import { field, useSubmit } from "./use-submit";
 
