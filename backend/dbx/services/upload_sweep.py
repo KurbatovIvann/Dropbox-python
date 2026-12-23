@@ -1,4 +1,4 @@
-"""Stale-upload sweep (DRO-38, DRO-118): the only releaser of uploads `complete` never saw.
+"""Stale-upload sweep (DRO-38, DRO-118, DRO-120): the only releaser of uploads `complete` never saw.
 
 A pending upload holds its `size` in `users.reserved_bytes` until it is counted (`ready`) or
 released (`released_at` set). The sweep settles it once its URL expired
@@ -23,6 +23,10 @@ the next run retries it, since only a confirmed release sets `released_at`.
 A PUT that began before the URL expired can still end after an early release. So every run looks
 at the keys of released uploads again and deletes what landed there, until `min_age` has passed.
 Then the node gives up its key (`storage_key` null) and is never looked at again.
+
+A file deleted forever is watched the same way: its upload URL may still have been valid, so the
+same PUT could put the object back after its bytes were given back. This also deletes the object
+of a file whose own DELETE failed.
 """
 
 import enum
@@ -61,7 +65,7 @@ class SweepReport:
     counted: int = 0  # the object was there with the reserved size: node ready, reserved → used
     released: int = 0  # key deleted and confirmed gone, reservation released
     skipped: int = 0  # settled by a concurrent request (e.g. complete) since it was selected
-    failed: int = 0  # also a released upload whose late object could not be deleted
+    failed: int = 0  # also a late object that could not be deleted
     failed_ids: list[uuid.UUID] = field(default_factory=list)
 
 
@@ -107,14 +111,19 @@ class UploadSweeper:
         return self._clock() - UPLOAD_URL_TTL - UPLOAD_URL_GRACE
 
     async def run(self) -> SweepReport:
-        """Settle at most `batch_size` uploads, then check as many released ones, oldest first."""
-        released = await NodeRepository(self._session).list_released_uploads(self._batch_size)
-        watched = [self._candidate(n) for n in released]
-        nodes = await NodeRepository(self._session).list_unreleased_uploads(
+        """Settle at most `batch_size` uploads, then check the keys of as many released ones and
+        of as many deleted files."""
+        repo = NodeRepository(self._session)
+        released = await repo.list_released_uploads(self._batch_size)
+        deleted = await repo.take_deleted_files(
+            self.hidden_cutoff(), self._batch_size, self._clock()
+        )
+        watched = [self._candidate(n) for n in (*released, *deleted)]
+        nodes = await repo.list_unreleased_uploads(
             self.cutoff(), self.hidden_cutoff(), self._batch_size
         )
         candidates = [self._candidate(n) for n in nodes]
-        await self._session.commit()  # end the read transaction before any network call
+        await self._session.commit()  # end the transaction before any network call
         report = SweepReport(scanned=len(candidates))
         for candidate in candidates:
             try:
@@ -141,7 +150,7 @@ class UploadSweeper:
         )
 
     async def _delete_late_object(self, c: _Candidate) -> bool:
-        """Delete what landed after the release; False when it is still there."""
+        """Delete what landed after the release or the delete; False when it is still there."""
         final = c.created_at < self.cutoff()  # read before the HEAD: no PUT can end after it
         if await self._storage.object_size(c.key) is not None:
             await self._storage.delete(c.key)

@@ -10,6 +10,7 @@ from dbx.core.config import Settings
 from dbx.core.problems import ProblemError
 from dbx.repositories.models import NodeStatus
 from dbx.repositories.storage import StorageError
+from dbx.services.files import FileService
 from dbx.services.upload_sweep import (
     SweepConfigError,
     SweepReport,
@@ -462,3 +463,64 @@ def test_build_reads_age_and_batch_size_from_settings(db: FakeSession) -> None:
 
     assert built._batch_size == 7
     assert built.cutoff() < built._clock() - timedelta(hours=48)
+
+
+async def deleted_file(db: FakeSession, storage: FakeStorage) -> uuid.UUID:
+    """Uploaded, completed and deleted forever at NOW; then the same PUT is sent again."""
+    file_id = await upload(db, storage)
+    storage.objects[key(file_id)] = 100
+    await uploads(db, storage).complete("alice", file_id)
+    await FileService(db, storage, lambda: NOW).delete("alice", file_id)  # type: ignore[arg-type]
+    assert storage.objects == {}
+    storage.objects[key(file_id)] = 100
+    return file_id
+
+
+async def test_a_put_repeated_after_the_file_was_deleted_is_swept(
+    db: FakeSession, storage: FakeStorage
+) -> None:
+    file_id = await deleted_file(db, storage)
+    in_time, expired = NOW + UPLOAD_URL_TTL, NOW + UPLOAD_URL_TTL + timedelta(minutes=2)
+
+    await sweeper(db, storage, at=in_time).run()
+    assert storage.objects  # the URL still works: checked once it does not
+    assert await sweeper(db, storage, at=expired).run() == SweepReport()
+    assert (storage.objects, counters(db)) == ({}, (0, 0))
+
+    storage.objects[key(file_id)] = 100  # that PUT began in time and ended only now
+    await sweeper(db, storage).run()
+    assert storage.objects == {}
+    assert db.nodes[file_id].storage_key is None  # nothing left to watch
+
+
+async def test_a_visible_or_trashed_file_is_never_watched(
+    db: FakeSession, storage: FakeStorage
+) -> None:
+    visible, trashed = await upload(db, storage), await upload(db, storage)
+    for file_id in (visible, trashed):
+        storage.objects[key(file_id)] = 100
+        await uploads(db, storage).complete("alice", file_id)
+    db.nodes[trashed].trashed_at = NOW
+    db.nodes[trashed].purge_started_at = NOW
+
+    await sweeper(db, storage).run()
+
+    assert set(storage.objects) == {key(visible), key(trashed)}
+    assert counters(db) == (200, 0)
+
+
+async def test_a_late_object_of_a_deleted_file_that_stays_is_reported_and_retried(
+    db: FakeSession, storage: FakeStorage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    file_id = await deleted_file(db, storage)
+
+    async def fail(key: str) -> None:
+        raise StorageError("down")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(storage, "delete", fail)
+        assert await sweeper(db, storage).run() == SweepReport(failed=1, failed_ids=[file_id])
+    assert db.nodes[file_id].storage_key is not None
+
+    assert await sweeper(db, storage).run() == SweepReport()
+    assert storage.objects == {}
