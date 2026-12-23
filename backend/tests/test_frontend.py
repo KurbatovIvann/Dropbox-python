@@ -1,3 +1,4 @@
+import tomllib
 from collections.abc import AsyncIterator
 from pathlib import Path
 
@@ -67,3 +68,11 @@ async def test_app_starts_without_built_spa(tmp_path: Path) -> None:
         response = await ac.get("/", headers=HTML)
 
     assert response.status_code == 404
+
+
+def test_vercel_puts_the_spa_on_the_cdn_although_the_app_has_middleware() -> None:
+    """Without `cdn = true` Vercel builds no SPA files and the deploy fails (DRO-124)."""
+    pyproject = Path(__file__).parents[2] / "pyproject.toml"
+    static = tomllib.loads(pyproject.read_text())["tool"]["vercel"]["fastapi"]["static"]
+
+    assert not create_app(Settings()).user_middleware or static.get("cdn") is True
