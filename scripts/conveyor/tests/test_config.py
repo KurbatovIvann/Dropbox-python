@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+from conveyor import config
 from conveyor.config import (
     CLAIM_TOOLS,
     IMPLEMENT_TOOLS,
@@ -75,3 +76,52 @@ def test_bad_settings_are_refused(env: dict[str, str]) -> None:
 def test_caps_follow_kyiv_by_default() -> None:
     assert Config.from_env({}).timezone == "Europe/Kyiv"
     assert Config.from_env({"CONVEYOR_TIMEZONE": "UTC"}).tz.key == "UTC"
+
+
+READ = {
+    "get_project", "list_issues", "get_issue", "list_comments", "get_document", "list_documents",
+    "ListProjects", "ListIssues", "ListDocuments",
+    "RetrieveEntities", "SearchEntities", "QueryIssueActivity",
+}  # fmt: skip
+WRITE = {"save_issue", "UpdateIssue", "save_comment", "PostComment"}
+
+
+def linear_tools(tools: tuple[str, ...]) -> set[str]:
+    """The Linear tool names of a session, checked to be the same for both server prefixes."""
+    by_server = {
+        server: {
+            t.removeprefix(f"mcp__{server}__") for t in tools if t.startswith(f"mcp__{server}__")
+        }
+        for server in ("linear", "Linear")
+    }
+    assert by_server["linear"] == by_server["Linear"]
+    assert all(
+        not t.startswith("mcp__") or t.startswith(("mcp__linear__", "mcp__Linear__")) for t in tools
+    )
+    return by_server["linear"]
+
+
+@pytest.mark.parametrize(
+    ("tools", "expected"),
+    [
+        (config.PICK_TOOLS, READ),
+        (config.CLAIM_TOOLS, READ | WRITE | {"GetCurrentUser"}),
+        (
+            config.REPORT_TOOLS,
+            {"get_issue", "list_comments", "RetrieveEntities", "SearchEntities"}
+            | {"QueryIssueActivity"}
+            | WRITE,
+        ),
+        (config.IMPLEMENT_TOOLS, READ | WRITE),
+        (config.REVIEW_READ_TOOLS, READ | {"save_comment", "PostComment"}),
+        (config.QA_TOOLS, READ | {"save_comment", "PostComment"}),
+        (config.READY_CHECK_TOOLS, {"get_issue", "get_project", "RetrieveEntities"}),
+    ],
+    ids=["pick", "claim", "report", "implement", "review", "qa", "ready-check"],
+)
+def test_each_session_gets_exactly_its_linear_tools(
+    tools: tuple[str, ...], expected: set[str]
+) -> None:
+    # mcp.linear.app renamed its tools (2026-12-23); the old names stay for claude.ai sessions.
+    # An exact set, so a broader tool (BulkUpdateIssue, Delete*, CreateIssue) fails the test.
+    assert linear_tools(tools) == expected
