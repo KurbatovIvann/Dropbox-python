@@ -70,6 +70,16 @@ class Node(Base):
     __table_args__ = (
         CheckConstraint("size >= 0", name="size_non_negative"),
         Index("ix_nodes_owner_id_parent_id", "owner_id", "parent_id"),
+        # One folder name per place; the root (null parent) is one place too (DRO-101).
+        Index(
+            "uq_nodes_folder_name",
+            "owner_id",
+            "parent_id",
+            "name",
+            unique=True,
+            postgresql_where=text("kind = 'folder' AND deleted_at IS NULL"),
+            postgresql_nulls_not_distinct=True,
+        ),
         # The stale-upload sweep's candidates (DRO-38).
         Index(
             "ix_nodes_unreleased_uploads",

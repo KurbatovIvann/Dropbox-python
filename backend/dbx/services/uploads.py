@@ -6,7 +6,6 @@ global cap holds when two users reserve at once.
 """
 
 import re
-import unicodedata
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -24,13 +23,14 @@ from dbx.repositories.nodes import NodeRepository
 from dbx.repositories.storage import ObjectStorage, S3Storage, StorageError, object_key
 from dbx.repositories.users import UserRepository
 from dbx.services.files import FileInfo
+from dbx.services.nodes import check_place, validate_name
 
 MAX_FILE_BYTES = 100 * 1024**2  # per file; bigger files need multipart (out of scope)
 GLOBAL_CAP_BYTES = 8 * 1024**3  # all users together, below the R2 free tier
 UPLOAD_URL_TTL = timedelta(minutes=15)
 # Margin for clock skew between the app, the database (node.created_at) and storage.
 UPLOAD_URL_GRACE = timedelta(seconds=60)
-MAX_NAME_CHARS = 255
+MAX_CONTENT_TYPE_CHARS = 255
 DEFAULT_CONTENT_TYPE = "application/octet-stream"
 _MIME_PART = r"[!#$%&'*+.^_`|~0-9A-Za-z-]+"
 # `type/subtype`, optionally followed by parameters in printable ASCII.
@@ -45,21 +45,12 @@ class UploadTicket:
     expires_at: datetime
 
 
-def validate_name(name: str) -> str:
-    """1-255 characters, no `/`, no control characters; 422 otherwise."""
-    if not name or len(name) > MAX_NAME_CHARS:
-        raise ProblemError(422, detail=f"A file name has 1 to {MAX_NAME_CHARS} characters.")
-    if "/" in name or any(unicodedata.category(ch) == "Cc" for ch in name):
-        raise ProblemError(422, detail="A file name cannot contain '/' or control characters.")
-    return name
-
-
 def normalize_content_type(content_type: str) -> str:
     """A MIME type; empty (what browsers send for unknown types) means binary."""
     content_type = content_type.strip()
     if not content_type:
         return DEFAULT_CONTENT_TYPE
-    if len(content_type) > MAX_NAME_CHARS or not _CONTENT_TYPE.fullmatch(content_type):
+    if len(content_type) > MAX_CONTENT_TYPE_CHARS or not _CONTENT_TYPE.fullmatch(content_type):
         raise ProblemError(422, detail="The content type is not a valid MIME type.")
     return content_type
 
@@ -92,8 +83,16 @@ class UploadService:
         self._storage = storage
         self._clock = clock
 
-    async def start(self, user_id: str, name: str, size: int, content_type: str) -> UploadTicket:
-        """Reserve `size` bytes, create a pending file and sign a PUT of exactly that size."""
+    async def start(
+        self,
+        user_id: str,
+        name: str,
+        size: int,
+        content_type: str,
+        parent_id: uuid.UUID | None = None,
+    ) -> UploadTicket:
+        """Reserve `size` bytes, create a pending file in the folder `parent_id` (null = root)
+        and sign a PUT of exactly that size."""
         name = validate_name(name)
         content_type = normalize_content_type(content_type)
         check_size(size)
@@ -102,12 +101,15 @@ class UploadService:
         user = await users.get_for_update(user_id)
         if user is None:  # current_user creates the row first
             raise ProblemError(404, detail="User not found.")
+        nodes = NodeRepository(self._session)
+        await check_place(nodes, user_id, parent_id)
         check_quota(user, size, await users.total_bytes())
         file_id = uuid.uuid4()
         key = object_key(user_id, file_id)
         node = Node(
             id=file_id,
             owner_id=user_id,
+            parent_id=parent_id,
             kind=NodeKind.FILE,
             name=name,
             size=size,
@@ -115,7 +117,7 @@ class UploadService:
             storage_key=key,
             status=NodeStatus.PENDING,
         )
-        await NodeRepository(self._session).add(node)
+        await nodes.add(node)
         user.reserved_bytes += size
         await self._session.commit()
         # Signed only after the reservation is committed: a refused request signs nothing.

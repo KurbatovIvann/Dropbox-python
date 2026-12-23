@@ -9,6 +9,7 @@ import pytest
 from dbx.core.problems import ProblemError
 from dbx.repositories.models import DEFAULT_QUOTA_BYTES, Node, NodeKind, NodeStatus
 from dbx.services.files import FileService
+from dbx.services.nodes import validate_name
 from dbx.services.uploads import (
     GLOBAL_CAP_BYTES,
     MAX_FILE_BYTES,
@@ -16,7 +17,6 @@ from dbx.services.uploads import (
     UPLOAD_URL_TTL,
     UploadService,
     normalize_content_type,
-    validate_name,
 )
 from tests.fake_repositories import NOW, FakeSession, use_fake_repositories
 from tests.fake_storage import FakeStorage

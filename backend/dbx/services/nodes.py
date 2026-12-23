@@ -1,0 +1,44 @@
+"""Rules shared by everything that puts a file or a folder somewhere (DRO-101)."""
+
+import unicodedata
+import uuid
+
+from dbx.core.problems import ProblemError
+from dbx.repositories.models import Node, NodeKind
+from dbx.repositories.nodes import NodeRepository
+
+MAX_NAME_CHARS = 255
+MAX_NODES = 2000  # files and folders per account; bounds the list and the folder sizes
+
+
+def validate_name(name: str, what: str = "file") -> str:
+    """1-255 characters, no `/`, no control characters; 422 otherwise."""
+    if not name or len(name) > MAX_NAME_CHARS:
+        raise ProblemError(422, detail=f"A {what} name has 1 to {MAX_NAME_CHARS} characters.")
+    if "/" in name or any(unicodedata.category(ch) == "Cc" for ch in name):
+        raise ProblemError(422, detail=f"A {what} name cannot contain '/' or control characters.")
+    return name
+
+
+async def get_folder(nodes: NodeRepository, owner_id: str, folder_id: uuid.UUID) -> Node:
+    """The owner's folder; 404 for a file, another user's id or an unknown id."""
+    node = await nodes.get_owned(folder_id, owner_id)
+    if node is None or node.kind != NodeKind.FOLDER:
+        raise ProblemError(404, detail="Folder not found.")
+    return node
+
+
+async def check_place(nodes: NodeRepository, owner_id: str, parent_id: uuid.UUID | None) -> None:
+    """Whether one more item fits in the account and `parent_id` (null = root) can hold it.
+
+    Call it under the user row lock, so that two requests cannot both take the last place.
+    """
+    if parent_id is not None:
+        await get_folder(nodes, owner_id, parent_id)
+    if await nodes.count_owned(owner_id) >= MAX_NODES:
+        raise ProblemError(
+            409,
+            title="Too many items",
+            detail=f"An account holds at most {MAX_NODES:,} files and folders. "
+            "Delete something first.",
+        )

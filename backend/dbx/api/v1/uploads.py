@@ -25,6 +25,7 @@ class UploadRequest(BaseModel):
     name: str
     size: StrictInt = Field(ge=0, description="Exact size in bytes; the URL signs it")
     content_type: str = Field(default="", description="MIME type; empty = binary")
+    parent_id: uuid.UUID | None = Field(default=None, description="The folder; null = the root")
 
 
 class UploadTicketOut(BaseModel):
@@ -38,12 +39,12 @@ class UploadTicketOut(BaseModel):
     "/uploads",
     status_code=status.HTTP_201_CREATED,
     summary="Reserve quota and get a presigned PUT URL (15 minutes)",
-    responses=_problems(413, 422, 503, 507),
+    responses=_problems(404, 409, 413, 422, 503, 507),
 )
 async def start_upload(
     body: UploadRequest, user: CurrentUserDep, service: UploadServiceDep
 ) -> UploadTicketOut:
-    ticket = await service.start(user.id, body.name, body.size, body.content_type)
+    ticket = await service.start(user.id, body.name, body.size, body.content_type, body.parent_id)
     return UploadTicketOut(
         file_id=ticket.file_id,
         upload_url=ticket.upload_url,
