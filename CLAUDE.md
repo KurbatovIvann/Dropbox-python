@@ -76,9 +76,10 @@ tracking (DRO-126), the release stage (DRO-79), and a shared `require_access` he
 the signed-in user and the owner of the row themselves). These exist now: `merge-policy` and auto-merge
 (DRO-14), the deploy workflow (ADR-007), migrations and auth (ADR-006), and the conveyor
 (`docs/runbooks/conveyor.md`). The GitHub App (DRO-3) opens agent PRs and posts review statuses through
-relay workflows, and auto-merge uses it to merge PRs up to tier `high`; everything else
-agents do is under Ivan's GitHub and Linear account, so the assignee field cannot tell agents apart: the
-claim comment and the handoff are the record. Every role gets all Linear tools, so Linear-side "never" rules (H1, accepted ADRs, tiers) are enforced by prompt only.
+relay workflows, and auto-merge uses it to merge PRs up to tier `high`; everything else agents
+do is under Ivan's GitHub and Linear account, so the assignee field cannot tell agents apart: the claim
+comment and the handoff are the record. Every role gets all Linear tools, so Linear-side "never" rules
+(H1, accepted ADRs, tiers) are enforced by prompt only.
 
 ## Repo map
 
