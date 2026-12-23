@@ -12,8 +12,13 @@ from dbx.core.config import Settings, get_settings
 from tests.auth_helpers import AUDIENCE, ISSUER, JWKS_URL, FakeNeonAuth
 
 UNREACHABLE_DB = "postgresql+asyncpg://dbx:dbx@127.0.0.1:1/dbx"
-# Routes that work without a user: health only.
-PUBLIC_PATHS = {"/api/v1/healthz", "/api/v1/readyz"}
+# Routes that work without a user: health, and what a visitor with a public link needs.
+PUBLIC_PATHS = {
+    "/api/v1/healthz",
+    "/api/v1/readyz",
+    "/api/v1/public/links/{token}",
+    "/api/v1/public/links/{token}/report",
+}
 
 
 @pytest.fixture
@@ -96,7 +101,7 @@ async def test_me_without_a_database_is_503(app: FastAPI, client: AsyncClient) -
     assert response.headers["content-type"] == "application/problem+json"
 
 
-def test_every_api_route_except_health_requires_a_signed_in_user(app: FastAPI) -> None:
+def test_every_api_route_except_the_public_ones_requires_a_signed_in_user(app: FastAPI) -> None:
     # The OpenAPI schema is the public view of the route table: FastAPI 0.168 nests included
     # routers, so app.routes no longer lists their APIRoutes. `current_user` uses HTTPBearer,
     # which marks each guarded operation with that security scheme.

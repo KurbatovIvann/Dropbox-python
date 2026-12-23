@@ -24,7 +24,12 @@ from dbx.core.problems import ProblemError
 from tests.auth_helpers import AUDIENCE, ISSUER, JWKS_URL, FakeNeonAuth
 
 UNREACHABLE_DB = "postgresql+asyncpg://dbx:dbx@127.0.0.1:1/dbx"
-PUBLIC_PATHS = {"/api/v1/healthz", "/api/v1/readyz"}
+PUBLIC_PATHS = {
+    "/api/v1/healthz",
+    "/api/v1/readyz",
+    "/api/v1/public/links/{token}",
+    "/api/v1/public/links/{token}/report",
+}
 NOT_INVITED = "mallory@example.com"
 
 

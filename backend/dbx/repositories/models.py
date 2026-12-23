@@ -149,3 +149,32 @@ class RateSalt(Base):
 
     day: Mapped[date] = mapped_column(Date, primary_key=True)
     salt: Mapped[bytes] = mapped_column(LargeBinary)
+
+
+class ShareLink(Base):
+    """A public link to one file. It works until it expires, is turned off or is paused after
+    reports, and only while its file is visible."""
+
+    __tablename__ = "share_links"
+    __table_args__ = (Index("ix_share_links_node_id", "node_id"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    node_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("nodes.id"))
+    # Whoever knows it can open the file: never log it.
+    token: Mapped[str] = mapped_column(Text, unique=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    paused_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    download_count: Mapped[int] = mapped_column(Integer, server_default=text("0"))
+
+
+class LinkReport(Base):
+    """One visitor's report about a link; `reporter` is a hashed IP address."""
+
+    __tablename__ = "link_reports"
+
+    link_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("share_links.id"), primary_key=True)
+    reporter: Mapped[str] = mapped_column(Text, primary_key=True)
+    reason: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
