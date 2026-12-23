@@ -8,7 +8,9 @@ from dbx.repositories.models import Node, NodeKind
 from dbx.repositories.nodes import NodeRepository
 
 MAX_NAME_CHARS = 255
-MAX_NODES = 2000  # files and folders per account; bounds the list and the folder sizes
+MAX_NODES = (
+    2000  # files and folders per account, trash included; bounds the list and the folder sizes
+)
 
 
 def validate_name(name: str, what: str = "file") -> str:
@@ -39,8 +41,8 @@ async def check_place(nodes: NodeRepository, owner_id: str, parent_id: uuid.UUID
         raise ProblemError(
             409,
             title="Too many items",
-            detail=f"An account holds at most {MAX_NODES:,} files and folders. "
-            "Delete something first.",
+            detail=f"An account holds at most {MAX_NODES:,} files and folders, "
+            "trash included. Delete something forever first.",
         )
 
 
@@ -54,7 +56,7 @@ async def check_folder_name(
 ) -> None:
     """409 when another folder than `ignore` has this name in `parent_id` (null = root).
 
-    Call it under the user row lock; the unique index `uq_nodes_folder_name` guards the rule
+    Call it under the user row lock; the unique index `uq_nodes_visible_folder_name` guards the rule
     against any code that skips the lock.
     """
     if await nodes.folder_name_taken(owner_id, parent_id, name, ignore=ignore):

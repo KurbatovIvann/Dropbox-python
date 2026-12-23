@@ -145,7 +145,7 @@ async def test_the_index_refuses_a_second_folder_even_without_the_lock(
                 status=NodeStatus.READY,
             )
         )
-        with pytest.raises(IntegrityError, match="uq_nodes_folder_name"):
+        with pytest.raises(IntegrityError, match="uq_nodes_visible_folder_name"):
             await session.commit()
         await session.rollback()
 

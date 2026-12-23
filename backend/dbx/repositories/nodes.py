@@ -4,7 +4,7 @@ import uuid
 from collections.abc import Sequence
 from datetime import datetime
 
-from sqlalchemy import and_, func, literal, or_, select
+from sqlalchemy import ColumnElement, and_, func, literal, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
@@ -23,15 +23,23 @@ class NodeRepository:
         return node
 
     async def get_owned(
-        self, node_id: uuid.UUID, owner_id: str, *, for_update: bool = False
+        self,
+        node_id: uuid.UUID,
+        owner_id: str,
+        *,
+        for_update: bool = False,
+        with_trashed: bool = False,
     ) -> Node | None:
-        """The node if it exists, is not deleted and belongs to `owner_id`; else None.
+        """The node if it exists, belongs to `owner_id` and is neither deleted nor (unless
+        `with_trashed`) in trash; else None.
 
         `for_update` locks the row until the transaction ends and reloads its columns.
         """
         query = select(Node).where(
             Node.id == node_id, Node.owner_id == owner_id, Node.deleted_at.is_(None)
         )
+        if not with_trashed:
+            query = query.where(Node.trashed_at.is_(None))
         if for_update:
             query = query.with_for_update().execution_options(populate_existing=True)
         return await self._session.scalar(query)
@@ -88,19 +96,12 @@ class NodeRepository:
     async def list_ready_files(self, owner_id: str) -> Sequence[Node]:
         """The owner's ready, non-deleted files, newest first."""
         result = await self._session.scalars(
-            select(Node)
-            .where(
-                Node.owner_id == owner_id,
-                Node.kind == NodeKind.FILE,
-                Node.status == NodeStatus.READY,
-                Node.deleted_at.is_(None),
-            )
-            .order_by(Node.created_at.desc(), Node.id)
+            select(Node).where(*_ready_files_of(owner_id)).order_by(Node.created_at.desc(), Node.id)
         )
         return result.all()
 
     async def count_owned(self, owner_id: str) -> int:
-        """The owner's files (unfinished uploads included) and folders that are not deleted."""
+        """The owner's files (unfinished uploads included) and folders, trash included."""
         count = await self._session.scalar(
             select(func.count())
             .select_from(Node)
@@ -124,6 +125,7 @@ class NodeRepository:
             Node.kind == NodeKind.FOLDER,
             Node.name == name,
             Node.deleted_at.is_(None),
+            Node.trashed_at.is_(None),
         )
         if ignore is not None:
             query = query.where(Node.id != ignore)
@@ -135,13 +137,7 @@ class NodeRepository:
         """The ready files directly in the folder (null = root), newest first."""
         result = await self._session.scalars(
             select(Node)
-            .where(
-                Node.owner_id == owner_id,
-                Node.parent_id == folder_id,
-                Node.kind == NodeKind.FILE,
-                Node.status == NodeStatus.READY,
-                Node.deleted_at.is_(None),
-            )
+            .where(*_ready_files_of(owner_id), Node.parent_id == folder_id)
             .order_by(Node.created_at.desc(), Node.id)
         )
         return result.all()
@@ -176,6 +172,7 @@ class NodeRepository:
                 Node.parent_id == folder_id,
                 Node.kind == NodeKind.FOLDER,
                 Node.deleted_at.is_(None),
+                Node.trashed_at.is_(None),
             )
             .cte("tree", recursive=True)
         )
@@ -186,6 +183,7 @@ class NodeRepository:
                 below.owner_id == owner_id,
                 below.kind == NodeKind.FOLDER,
                 below.deleted_at.is_(None),
+                below.trashed_at.is_(None),
             )
         )
         file = aliased(Node)
@@ -201,6 +199,7 @@ class NodeRepository:
                 file.kind == NodeKind.FILE,
                 file.status == NodeStatus.READY,
                 file.deleted_at.is_(None),
+                file.trashed_at.is_(None),
             )
             .group_by(tree.c.top_id)
             .subquery()
@@ -213,7 +212,19 @@ class NodeRepository:
                 Node.parent_id == folder_id,
                 Node.kind == NodeKind.FOLDER,
                 Node.deleted_at.is_(None),
+                Node.trashed_at.is_(None),
             )
             .order_by(func.lower(Node.name), Node.name)
         )
         return [(node, int(count), int(size)) for node, count, size in rows]
+
+
+def _ready_files_of(owner_id: str) -> tuple[ColumnElement[bool], ...]:
+    """What makes a node one of the owner's visible files."""
+    return (
+        Node.owner_id == owner_id,
+        Node.kind == NodeKind.FILE,
+        Node.status == NodeStatus.READY,
+        Node.deleted_at.is_(None),
+        Node.trashed_at.is_(None),
+    )
