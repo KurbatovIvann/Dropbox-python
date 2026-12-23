@@ -498,8 +498,10 @@ refuses an existing branch or path), and Linear sessions run in the clone, fresh
 both: a later session started in a worktree would load the settings, `.mcp.json` and agent
 definitions the earlier one could edit.
 
-**Review findings live in Linear.** Role sessions have no GitHub access, so findings go to the
-Linear handoff comment, not to inline PR comments; the status description carries a one-line
+**Review findings live in Linear.** Role sessions hold no GitHub credential, so findings go to
+the Linear handoff comment, not to inline PR comments. Linear's `PostComment` tool can also
+comment on pull requests that Linear syncs to GitHub; only the appended system prompt
+(`LINEAR_RULE`) limits it to the given issue, a prompt-only limit; the status description carries a one-line
 summary. Agent files `reviewer.md` and `security.md` limit Bash with a hook, and hooks are off
 in conveyor sessions: there the `--allowedTools` list (git read commands only) and the sandbox
 are the limit. The verdict is a model's judgement of untrusted code; merge-policy, CODEOWNERS

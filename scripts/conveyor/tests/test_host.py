@@ -181,7 +181,8 @@ def test_runs_claude_as_the_session_user_with_a_clean_env(
     assert settings["disableAllHooks"] is True
     assert "--dangerously-skip-permissions" not in args
     assert args[args.index("--allowedTools") + 1] == "Read,Bash(make:*)"
-    assert "no pipes" in args[args.index("--append-system-prompt") + 1]
+    appended = args[args.index("--append-system-prompt") + 1]
+    assert "no pipes" in appended and "never on a pull request" in appended
     env = dict(line.split("=", 1) for line in env_file.read_text().splitlines() if "=" in line)
     assert "GH_TOKEN" not in env and "OWNER_ONLY" not in env
     assert env["HOME"] == str(tmp_path / "agent")

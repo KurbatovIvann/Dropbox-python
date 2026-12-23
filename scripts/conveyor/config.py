@@ -34,8 +34,10 @@ _LINEAR_NEW: dict[str, tuple[str, ...]] = {
     "list_comments": ("list_comments", *_READ_NEW),
     "get_document": ("get_document", *_READ_NEW),
     "list_documents": ("list_documents", "ListDocuments", *_READ_NEW),
-    # save_issue both creates and updates.
-    "save_issue": ("save_issue", "UpdateIssue", "CreateIssue"),
+    # No conveyor prompt creates an issue, so save_issue maps to UpdateIssue only.
+    "save_issue": ("save_issue", "UpdateIssue"),
+    # PostComment can also target pull requests, which Linear syncs to GitHub: every session's
+    # appended system prompt (host.LINEAR_RULE) limits it to the given issue; prompt-only.
     "save_comment": ("save_comment", "PostComment"),
 }
 
@@ -56,7 +58,8 @@ LINEAR_WRITE = _linear("save_issue", "save_comment")
 # These lists bound the Linear sessions; for the Implementer they are NOT a security boundary:
 # make, uv, pnpm and git aliases can run any command (see the runbook, "Known limit").
 PICK_TOOLS = LINEAR_READ
-CLAIM_TOOLS = LINEAR_READ + LINEAR_WRITE
+# "Assign yourself": UpdateIssue takes a user id, which only GetCurrentUser gives.
+CLAIM_TOOLS = LINEAR_READ + LINEAR_WRITE + _linear("GetCurrentUser")
 REPORT_TOOLS = _dedupe(_linear("get_issue", "list_comments") + LINEAR_WRITE)
 IMPLEMENT_TOOLS = (
     "Read",
@@ -75,7 +78,8 @@ IMPLEMENT_TOOLS = (
 # Review roles (DRO-75). Their agent files' Bash hook is off with every other hook, so the
 # allowlist is the bound: Reviewer and Security read the diff with git and write only their
 # Linear handoff; QA writes tests and runs them like the Implementer (the host pushes only test
-# paths). None has GitHub access: the conveyor relays their verdicts.
+# paths). None has a GitHub credential: the conveyor relays their verdicts. Linear's PostComment
+# could still comment on a synced pull request; only the prompt (host.LINEAR_RULE) forbids it.
 REVIEW_READ_TOOLS = (
     "Read",
     "Grep",
