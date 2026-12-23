@@ -28,10 +28,13 @@ class FileInfo:
     size: int
     content_type: str | None
     created_at: datetime
+    parent_id: uuid.UUID | None  # null = the root
 
     @classmethod
     def of(cls, node: Node) -> "FileInfo":
-        return cls(node.id, node.name, node.size, node.content_type, node.created_at)
+        return cls(
+            node.id, node.name, node.size, node.content_type, node.created_at, node.parent_id
+        )
 
 
 def _now() -> datetime:

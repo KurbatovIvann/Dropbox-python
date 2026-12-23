@@ -427,7 +427,7 @@ async def test_ac3_complete_moves_reserved_to_used_and_is_idempotent(
     async with httpx.AsyncClient() as http:
         file = await upload(client, http, headers, "a.txt")
 
-    assert set(file) == {"id", "name", "size", "content_type", "created_at"}
+    assert set(file) == {"id", "name", "size", "content_type", "created_at", "parent_id"}
     assert (file["name"], file["size"], file["content_type"]) == (
         "a.txt",
         len(BODY),
@@ -528,7 +528,7 @@ async def test_ac5_list_shows_only_the_callers_ready_live_files_newest_first(
     items = alice_list.json()["items"]
     assert [f["name"] for f in items] == ["newest.txt", "middle.txt", "oldest.txt"]
     for item in items:
-        assert set(item) == {"id", "name", "size", "content_type", "created_at"}
+        assert set(item) == {"id", "name", "size", "content_type", "created_at", "parent_id"}
         assert item["size"] == len(BODY)
     assert items[0]["created_at"].startswith("2026-01-01T02:00:00")
     assert [f["name"] for f in bob_list.json()["items"]] == ["bobs.txt"]

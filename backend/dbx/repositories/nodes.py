@@ -4,8 +4,9 @@ import uuid
 from collections.abc import Sequence
 from datetime import datetime
 
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, func, literal, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from dbx.repositories.models import Node, NodeKind, NodeStatus
 
@@ -97,3 +98,116 @@ class NodeRepository:
             .order_by(Node.created_at.desc(), Node.id)
         )
         return result.all()
+
+    async def count_owned(self, owner_id: str) -> int:
+        """The owner's files (unfinished uploads included) and folders that are not deleted."""
+        count = await self._session.scalar(
+            select(func.count())
+            .select_from(Node)
+            .where(Node.owner_id == owner_id, Node.deleted_at.is_(None))
+        )
+        return int(count or 0)
+
+    async def folder_name_taken(
+        self, owner_id: str, parent_id: uuid.UUID | None, name: str
+    ) -> bool:
+        """Whether the owner has a folder called exactly `name` in `parent_id` (null = root)."""
+        found = await self._session.scalar(
+            select(Node.id).where(
+                Node.owner_id == owner_id,
+                Node.parent_id == parent_id,  # None renders as IS NULL
+                Node.kind == NodeKind.FOLDER,
+                Node.name == name,
+                Node.deleted_at.is_(None),
+            )
+        )
+        return found is not None
+
+    async def list_files_in_folder(
+        self, owner_id: str, folder_id: uuid.UUID | None
+    ) -> Sequence[Node]:
+        """The ready files directly in the folder (null = root), newest first."""
+        result = await self._session.scalars(
+            select(Node)
+            .where(
+                Node.owner_id == owner_id,
+                Node.parent_id == folder_id,
+                Node.kind == NodeKind.FILE,
+                Node.status == NodeStatus.READY,
+                Node.deleted_at.is_(None),
+            )
+            .order_by(Node.created_at.desc(), Node.id)
+        )
+        return result.all()
+
+    async def list_path(self, owner_id: str, folder_id: uuid.UUID) -> Sequence[Node]:
+        """The folder and the folders above it, the topmost first."""
+        path = (
+            select(Node.id, Node.parent_id, literal(0).label("depth"))
+            .where(Node.id == folder_id, Node.owner_id == owner_id)
+            .cte("path", recursive=True)
+        )
+        above = aliased(Node)
+        path = path.union_all(
+            select(above.id, above.parent_id, path.c.depth + 1).where(
+                above.id == path.c.parent_id, above.owner_id == owner_id
+            )
+        )
+        result = await self._session.scalars(
+            select(Node).join(path, Node.id == path.c.id).order_by(path.c.depth.desc())
+        )
+        return result.all()
+
+    async def list_subfolders(
+        self, owner_id: str, folder_id: uuid.UUID | None
+    ) -> list[tuple[Node, int, int]]:
+        """The folders directly in `folder_id` (null = root) by name, each with the number and
+        total size of the ready files in it and everything below it."""
+        tree = (
+            select(Node.id.label("top_id"), Node.id.label("id"))
+            .where(
+                Node.owner_id == owner_id,
+                Node.parent_id == folder_id,
+                Node.kind == NodeKind.FOLDER,
+                Node.deleted_at.is_(None),
+            )
+            .cte("tree", recursive=True)
+        )
+        below = aliased(Node)
+        tree = tree.union(
+            select(tree.c.top_id, below.id).where(
+                below.parent_id == tree.c.id,
+                below.owner_id == owner_id,
+                below.kind == NodeKind.FOLDER,
+                below.deleted_at.is_(None),
+            )
+        )
+        file = aliased(Node)
+        totals = (
+            select(
+                tree.c.top_id,
+                func.count().label("file_count"),
+                func.sum(file.size).label("size"),
+            )
+            .join(file, file.parent_id == tree.c.id)
+            .where(
+                file.owner_id == owner_id,
+                file.kind == NodeKind.FILE,
+                file.status == NodeStatus.READY,
+                file.deleted_at.is_(None),
+            )
+            .group_by(tree.c.top_id)
+            .subquery()
+        )
+        rows = await self._session.execute(
+            select(Node, func.coalesce(totals.c.file_count, 0), func.coalesce(totals.c.size, 0))
+            .outerjoin(totals, totals.c.top_id == Node.id)
+            .where(
+                Node.owner_id == owner_id,
+                Node.parent_id == folder_id,
+                Node.kind == NodeKind.FOLDER,
+                Node.deleted_at.is_(None),
+            )
+            .order_by(func.lower(Node.name), Node.name)
+        )
+        return [(node, int(count), int(size)) for node, count, size in rows]

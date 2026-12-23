@@ -5,7 +5,7 @@ from datetime import datetime
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Response, status
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from dbx.api.deps import CurrentUserDep
 from dbx.core.problems import PROBLEM_JSON, Problem
@@ -29,6 +29,7 @@ class FileOut(BaseModel):
     size: int
     content_type: str | None
     created_at: datetime
+    parent_id: uuid.UUID | None = Field(description="The folder it is in; null = the root")
 
     @classmethod
     def of(cls, info: FileInfo) -> "FileOut":
@@ -38,6 +39,7 @@ class FileOut(BaseModel):
             size=info.size,
             content_type=info.content_type,
             created_at=info.created_at,
+            parent_id=info.parent_id,
         )
 
 

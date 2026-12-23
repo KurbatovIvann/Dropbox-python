@@ -6,8 +6,8 @@ from datetime import UTC, datetime
 
 import pytest
 
-from dbx.repositories.models import DEFAULT_QUOTA_BYTES, Node, NodeStatus, User
-from dbx.services import files, upload_sweep, uploads
+from dbx.repositories.models import DEFAULT_QUOTA_BYTES, Node, NodeKind, NodeStatus, User
+from dbx.services import files, folders, upload_sweep, uploads
 
 NOW = datetime(2026, 12, 13, 12, 0, tzinfo=UTC)
 
@@ -101,10 +101,52 @@ class FakeNodeRepository:
     async def list_ready_files(self, owner_id: str) -> list[Node]:
         ready = [
             n
-            for n in self._s.nodes.values()
-            if n.owner_id == owner_id and n.status == NodeStatus.READY and n.deleted_at is None
+            for n in self._live(owner_id)
+            if n.kind == NodeKind.FILE and n.status == NodeStatus.READY
         ]
         return sorted(ready, key=lambda n: n.created_at, reverse=True)
+
+    def _live(self, owner_id: str) -> list[Node]:
+        return [
+            n for n in self._s.nodes.values() if n.owner_id == owner_id and n.deleted_at is None
+        ]
+
+    async def count_owned(self, owner_id: str) -> int:
+        return len(self._live(owner_id))
+
+    async def folder_name_taken(
+        self, owner_id: str, parent_id: uuid.UUID | None, name: str
+    ) -> bool:
+        return any(
+            n.kind == NodeKind.FOLDER and n.parent_id == parent_id and n.name == name
+            for n in self._live(owner_id)
+        )
+
+    async def list_files_in_folder(self, owner_id: str, folder_id: uuid.UUID | None) -> list[Node]:
+        return [n for n in await self.list_ready_files(owner_id) if n.parent_id == folder_id]
+
+    async def list_path(self, owner_id: str, folder_id: uuid.UUID) -> list[Node]:
+        path: list[Node] = []
+        step: uuid.UUID | None = folder_id
+        while step is not None:
+            path.insert(0, self._s.nodes[step])
+            step = path[0].parent_id
+        return path
+
+    async def list_subfolders(
+        self, owner_id: str, folder_id: uuid.UUID | None
+    ) -> list[tuple[Node, int, int]]:
+        """Totals of direct files only; the whole subtree is an integration test's job."""
+        found = [
+            n
+            for n in self._live(owner_id)
+            if n.kind == NodeKind.FOLDER and n.parent_id == folder_id
+        ]
+        out = []
+        for folder in sorted(found, key=lambda n: n.name.lower()):
+            inside = await self.list_files_in_folder(owner_id, folder.id)
+            out.append((folder, len(inside), sum(n.size for n in inside)))
+        return out
 
 
 def use_fake_repositories(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -112,5 +154,7 @@ def use_fake_repositories(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(uploads, "NodeRepository", FakeNodeRepository)
     monkeypatch.setattr(files, "NodeRepository", FakeNodeRepository)
     monkeypatch.setattr(files, "UserRepository", FakeUserRepository)
+    monkeypatch.setattr(folders, "UserRepository", FakeUserRepository)
+    monkeypatch.setattr(folders, "NodeRepository", FakeNodeRepository)
     monkeypatch.setattr(upload_sweep, "UserRepository", FakeUserRepository)
     monkeypatch.setattr(upload_sweep, "NodeRepository", FakeNodeRepository)
