@@ -29,8 +29,9 @@ export function DropArea({ uploads }: { uploads: Uploads }) {
   const { start } = uploads;
 
   useEffect(() => {
-    // Every element on the way fires enter and leave: the drag is gone when they cancel out.
-    let depth = 0;
+    // Entering an element fires before leaving the last one, so a leave from the element entered
+    // last means the drag is gone. Counting the two would miss an element removed under the cursor.
+    let entered: EventTarget | null = null;
     const listeners = new AbortController();
     const on = (
       type: "dragenter" | "dragover" | "dragleave" | "drop",
@@ -40,7 +41,7 @@ export function DropArea({ uploads }: { uploads: Uploads }) {
     };
     on("dragenter", (event) => {
       if (!hasFiles(event)) return;
-      depth += 1;
+      entered = event.target;
       setOver(true);
     });
     on("dragover", (event) => {
@@ -48,14 +49,11 @@ export function DropArea({ uploads }: { uploads: Uploads }) {
       if (hasFiles(event)) event.preventDefault();
     });
     on("dragleave", (event) => {
-      if (!hasFiles(event)) return;
-      depth -= 1;
-      if (depth <= 0) setOver(false);
+      if (hasFiles(event) && event.target === entered) setOver(false);
     });
     on("drop", (event) => {
       if (!hasFiles(event)) return;
       event.preventDefault();
-      depth = 0;
       setOver(false);
       start(readDrop(event.dataTransfer));
     });
