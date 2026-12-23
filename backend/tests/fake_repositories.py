@@ -75,16 +75,28 @@ class FakeNodeRepository:
         self._s.locks.append(f"node:{node_id}")
         return self._s.nodes.get(node_id)
 
-    async def list_unreleased_uploads(self, created_before: datetime, limit: int) -> list[Node]:
+    async def list_unreleased_uploads(
+        self, created_before: datetime, hidden_created_before: datetime, limit: int
+    ) -> list[Node]:
         held = [
             n
             for n in self._s.nodes.values()
             if n.status == NodeStatus.PENDING
             and n.released_at is None
             and n.storage_key is not None
-            and n.created_at < created_before
+            and n.created_at < (hidden_created_before if n.deleted_at else created_before)
         ]
         return sorted(held, key=lambda n: n.created_at)[:limit]
+
+    async def list_released_uploads(self, limit: int) -> list[Node]:
+        released = [
+            n
+            for n in self._s.nodes.values()
+            if n.status == NodeStatus.PENDING
+            and n.released_at is not None
+            and n.storage_key is not None
+        ]
+        return sorted(released, key=lambda n: n.created_at)[:limit]
 
     async def list_ready_files(self, owner_id: str) -> list[Node]:
         ready = [

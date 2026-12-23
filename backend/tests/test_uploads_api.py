@@ -330,3 +330,42 @@ async def test_delete_without_storage_configured_is_503(
 
     assert response.status_code == 503
     assert response.headers["content-type"] == "application/problem+json"
+
+
+# ---------------------------------------------------------------- DELETE /uploads/{id} (DRO-118)
+
+
+async def start_upload(client: AsyncClient) -> str:
+    response = await client.post("/api/v1/uploads", json={"name": "a.txt", "size": 3})
+    return str(response.json()["file_id"])
+
+
+@pytest.mark.usefixtures("signed_in")
+async def test_a_cancelled_upload_cannot_be_completed_and_keeps_its_bytes_for_the_sweep(
+    client: AsyncClient, db: FakeSession, storage: FakeStorage
+) -> None:
+    file_id = await start_upload(client)
+    storage.objects[f"users/alice/{file_id}"] = 3
+
+    assert (await client.delete(f"/api/v1/uploads/{file_id}")).status_code == 204
+
+    assert (await client.post(f"/api/v1/uploads/{file_id}/complete")).status_code == 404
+    assert (await client.delete(f"/api/v1/uploads/{file_id}")).status_code == 404
+    assert db.users["alice"].reserved_bytes == 3
+
+
+async def test_only_the_owner_cancels_and_only_an_unfinished_upload(
+    client: AsyncClient, db: FakeSession, storage: FakeStorage, signed_in: dict[str, str]
+) -> None:
+    file_id = await start_upload(client)
+    signed_in["id"] = "bob"
+    assert (await client.delete(f"/api/v1/uploads/{file_id}")).status_code == 404
+    signed_in["id"] = "alice"
+    storage.objects[f"users/alice/{file_id}"] = 3
+    await client.post(f"/api/v1/uploads/{file_id}/complete")
+
+    response = await client.delete(f"/api/v1/uploads/{file_id}")
+
+    assert response.status_code == 409
+    assert db.nodes[uuid.UUID(file_id)].deleted_at is None
+    assert db.users["alice"].used_bytes == 3

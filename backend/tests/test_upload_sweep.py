@@ -1,7 +1,7 @@
 """UploadSweeper with in-memory repositories and storage (DRO-38)."""
 
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 import pytest
 from pydantic import SecretStr
@@ -43,13 +43,15 @@ def storage() -> FakeStorage:
     return FakeStorage()
 
 
-def sweeper(db: FakeSession, storage: FakeStorage, batch_size: int = 100) -> UploadSweeper:
+def sweeper(
+    db: FakeSession, storage: FakeStorage, batch_size: int = 100, at: datetime = LATER
+) -> UploadSweeper:
     return UploadSweeper(
         db,  # type: ignore[arg-type]
         storage,
         min_age=MIN_AGE,
         batch_size=batch_size,
-        clock=lambda: LATER,
+        clock=lambda: at,
     )
 
 
@@ -303,6 +305,71 @@ async def test_counters_that_drop_before_the_release_are_left_for_a_human(
 
     assert result == SweepReport(scanned=1, failed=1, failed_ids=[file_id])
     assert db.nodes[file_id].released_at is None
+
+
+# ---------------------------------------------------------------- hidden uploads (DRO-118)
+
+URL_EXPIRED = NOW + UPLOAD_URL_TTL + UPLOAD_URL_GRACE + timedelta(seconds=1)
+
+
+async def test_a_cancelled_upload_is_released_once_its_url_expired(
+    db: FakeSession, storage: FakeStorage
+) -> None:
+    cancelled, running = await upload(db, storage), await upload(db, storage)
+    await uploads(db, storage).cancel("alice", cancelled)
+    storage.objects[key(cancelled)] = 100
+
+    before = await sweeper(db, storage, at=NOW + UPLOAD_URL_TTL).run()
+    assert before == SweepReport()  # a PUT may still start
+    assert counters(db) == (0, 200)
+
+    after = await sweeper(db, storage, at=URL_EXPIRED).run()
+
+    assert after == SweepReport(scanned=1, released=1)
+    assert storage.objects == {}
+    assert counters(db) == (0, 100)  # the running upload is left alone
+    assert db.nodes[running].deleted_at is None
+
+
+async def test_an_object_that_lands_after_an_early_release_is_deleted(
+    db: FakeSession, storage: FakeStorage
+) -> None:
+    file_id = await upload(db, storage)
+    await uploads(db, storage).cancel("alice", file_id)
+    await sweeper(db, storage, at=URL_EXPIRED).run()
+    storage.objects[key(file_id)] = 100  # a PUT that began before the URL expired
+
+    assert await sweeper(db, storage, at=URL_EXPIRED + timedelta(hours=1)).run() == SweepReport()
+    assert storage.objects == {}
+    assert db.nodes[file_id].storage_key == key(file_id)  # still watched
+
+    storage.objects[key(file_id)] = 100  # an even slower one
+    await sweeper(db, storage).run()
+
+    assert storage.objects == {}
+    assert db.nodes[file_id].storage_key is None  # for good
+    assert counters(db) == (0, 0)
+
+
+async def test_a_late_object_that_cannot_be_deleted_is_reported_and_retried(
+    db: FakeSession,
+) -> None:
+    storage = FlakyStorage()
+    file_id = await upload(db, storage)
+    await uploads(db, storage).cancel("alice", file_id)
+    await sweeper(db, storage, at=URL_EXPIRED).run()
+    storage.objects[key(file_id)] = 100
+    storage.undeletable.add(key(file_id))
+
+    assert await sweeper(db, storage).run() == SweepReport(failed=1, failed_ids=[file_id])
+    storage.undeletable.clear()
+    storage.fail_delete = True
+    assert await sweeper(db, storage).run() == SweepReport(failed=1, failed_ids=[file_id])
+    storage.fail_delete = False
+
+    assert await sweeper(db, storage).run() == SweepReport()
+    assert storage.objects == {}
+    assert db.nodes[file_id].storage_key is None
 
 
 # ---------------------------------------------------------------- concurrency with complete
