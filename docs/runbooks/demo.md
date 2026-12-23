@@ -22,6 +22,9 @@ It makes a random password, signs `demo@komora.example` up and uploads the files
 file in an agent session, and never copy it to the repository, Linear or a chat. The owner opens it
 and gives the login to the reviewer.
 
+If the connection breaks during sign-up, the account may exist all the same. Its login is then in
+`demo.env.new` beside that file, until the next `create`: rename it to `demo.env` and run `restore`.
+
 ## Put the content back
 
 ```bash
