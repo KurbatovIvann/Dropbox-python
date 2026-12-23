@@ -115,6 +115,23 @@ class FakeNodeRepository:
         ]
         return sorted(released, key=lambda n: n.created_at)[:limit]
 
+    async def take_deleted_files(
+        self, created_before: datetime, limit: int, at: datetime
+    ) -> list[Node]:
+        watched = [
+            n
+            for n in self._s.nodes.values()
+            if n.status == NodeStatus.READY
+            and n.deleted_at is not None
+            and n.kind == NodeKind.FILE
+            and n.storage_key is not None
+            and n.created_at < created_before
+        ]
+        watched.sort(key=lambda n: (n.released_at is not None, n.released_at or at))
+        for node in watched[:limit]:
+            node.released_at = at
+        return watched[:limit]
+
     async def list_ready_files(self, owner_id: str) -> list[Node]:
         ready = [
             n

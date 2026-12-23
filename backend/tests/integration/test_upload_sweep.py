@@ -13,9 +13,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from dbx.core.config import Settings
 from dbx.core.problems import ProblemError
 from dbx.jobs import sweep_uploads
-from dbx.repositories.models import Node, User
+from dbx.repositories.models import Node, NodeKind, NodeStatus, User
+from dbx.repositories.nodes import NodeRepository
 from dbx.repositories.storage import S3Storage
 from dbx.repositories.users import UserRepository
+from dbx.services.files import FileService
 from dbx.services.trash_purge import PurgeReport
 from dbx.services.upload_sweep import SweepReport, build_upload_sweeper
 from dbx.services.uploads import UploadService, UploadTicket
@@ -203,3 +205,69 @@ async def test_the_job_runs_one_sweep(
     assert result == SweepReport(scanned=1, released=1)
     node, _ = await state(session, ticket.file_id)
     assert node.released_at is not None
+
+
+async def test_the_same_put_after_a_delete_is_swept(
+    session: AsyncSession,
+    storage_settings: Settings,
+    uploads: UploadService,
+    bucket: Bucket,
+    http: httpx.AsyncClient,
+) -> None:
+    ticket = await start(uploads, session, age=timedelta())
+
+    async def put() -> None:
+        response = await http.put(ticket.upload_url, content=BODY, headers=ticket.headers)
+        assert response.status_code == 200, response.text
+
+    await put()
+    await uploads.complete(USER, ticket.file_id)
+    await FileService(session, S3Storage.from_settings(storage_settings)).delete(
+        USER, ticket.file_id
+    )
+    await put()
+    assert bucket.has(key(ticket.file_id))
+
+    for age in (timedelta(minutes=17), OLD):  # soon after the URL expired; the last look
+        await put()
+        await session.execute(
+            update(Node).where(Node.id == ticket.file_id).values(created_at=datetime.now(UTC) - age)
+        )
+        await session.commit()
+        assert await sweep(session, storage_settings) == SweepReport()
+        assert not bucket.has(key(ticket.file_id))
+
+    node, user = await state(session, ticket.file_id)
+    assert (node.storage_key, user.used_bytes, user.reserved_bytes) == (None, 0, 0)
+
+
+async def test_deleted_files_are_checked_owner_by_owner_and_longest_unchecked_first(
+    session: AsyncSession,
+) -> None:
+    start_at = datetime.now(UTC) - timedelta(hours=2)
+    for owner in ("many", "one"):
+        await UserRepository(session).get_or_create(owner, f"{owner}@example.com")
+    for n, owner in enumerate(("many", "many", "many", "one")):
+        session.add(
+            Node(
+                owner_id=owner,
+                kind=NodeKind.FILE,
+                name=str(n),
+                storage_key=f"users/{owner}/{n}",
+                status=NodeStatus.READY,
+                created_at=start_at + timedelta(minutes=n),
+                deleted_at=start_at + timedelta(minutes=10),
+            )
+        )
+    await session.commit()
+
+    async def take(minute: int) -> set[str]:
+        now = datetime.now(UTC)
+        nodes = await NodeRepository(session).take_deleted_files(
+            now, 2, now + timedelta(minutes=minute)
+        )
+        await session.commit()
+        return {n.name for n in nodes}
+
+    assert [await take(n) for n in range(3)] == [{"0", "3"}, {"1", "3"}, {"2", "3"}]
+    assert await take(3) == {"0", "3"}
