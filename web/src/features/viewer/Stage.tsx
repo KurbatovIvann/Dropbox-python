@@ -15,7 +15,15 @@ const showsPdfInPage = () =>
 /** The file itself, or why it is not there. Download is always in the bar above. */
 export function Stage({ file }: { file: FileItem }) {
   const kind = previewKind(file.name, file.content_type);
-  const link = useQuery({ ...previewQuery(file.id), enabled: kind !== null });
+  const opensApart = kind === "pdf" && !showsPdfInPage();
+  const link = useQuery({
+    ...previewQuery(file.id),
+    enabled: kind !== null,
+    // The "Open" button may be pressed much later, so its link is renewed before it expires.
+    ...(opensApart && { refetchInterval: 3.5 * 60_000, refetchOnWindowFocus: true }),
+  });
+  // A link kept from the last time may have expired: wait for the new one.
+  const url = link.isStale && link.isFetching ? undefined : link.data;
   const [state, setState] = useState<"loading" | "shown" | "broken">("loading");
   const onLoad = () => {
     setState("shown");
@@ -26,11 +34,11 @@ export function Stage({ file }: { file: FileItem }) {
   }
   if (link.isError) return <Instead file={file}>{reasonOf(link.error)}</Instead>;
   if (state === "broken") return <Instead file={file}>This file could not be shown.</Instead>;
-  if (kind === "pdf" && link.data && !showsPdfInPage()) {
+  if (opensApart && url) {
     return (
       <Instead file={file}>
         <Button asChild>
-          <a href={link.data} target="_blank" rel="noreferrer" data-testid="viewer-open">
+          <a href={url} target="_blank" rel="noreferrer" data-testid="viewer-open">
             Open
           </a>
         </Button>
@@ -46,9 +54,9 @@ export function Stage({ file }: { file: FileItem }) {
           className="absolute inset-0 m-auto size-9 animate-spin rounded-full border-3 border-border border-t-foreground motion-reduce:animate-none"
         />
       )}
-      {link.data && kind === "image" && (
+      {url && kind === "image" && (
         <img
-          src={link.data}
+          src={url}
           alt={file.name}
           className="absolute inset-0 size-full object-contain md:p-6"
           onLoad={onLoad}
@@ -57,9 +65,9 @@ export function Stage({ file }: { file: FileItem }) {
           }}
         />
       )}
-      {link.data && kind === "pdf" && (
+      {url && kind === "pdf" && (
         <iframe
-          src={link.data}
+          src={url}
           title={file.name}
           data-testid="viewer-pdf"
           className="absolute inset-0 size-full"

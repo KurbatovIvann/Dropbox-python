@@ -14,7 +14,8 @@ export function Thumbnail({ file }: { file: FileItem }) {
   const isPicture = previewKind(file.name, file.content_type) === "image" && file.size <= MAX_BYTES;
   const box = useRef<HTMLDivElement>(null);
   const [isSeen, setIsSeen] = useState(false);
-  const [isBroken, setIsBroken] = useState(false);
+  // The link that failed, not the file: an old link fails, and the next one works.
+  const [brokenUrl, setBrokenUrl] = useState<string>();
   const { data: url } = useQuery({ ...previewQuery(file.id), enabled: isPicture && isSeen });
 
   useEffect(() => {
@@ -38,14 +39,14 @@ export function Thumbnail({ file }: { file: FileItem }) {
       ref={box}
       className="flex h-32 items-center justify-center overflow-hidden rounded-xl bg-secondary md:h-40"
     >
-      {url && !isBroken ? (
+      {url && url !== brokenUrl ? (
         <img
           src={url}
           alt=""
           data-testid="thumbnail"
           className="size-full object-cover"
           onError={() => {
-            setIsBroken(true);
+            setBrokenUrl(url);
           }}
         />
       ) : (
