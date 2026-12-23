@@ -62,6 +62,7 @@ async def test_a_match_comes_with_its_folder(client: AsyncClient, db: FakeSessio
         "size": 3,
         "content_type": "text/plain",
         "created_at": "2026-12-13T12:00:00Z",
+        "parent_id": str(folder.id),
         "folder": {"id": str(folder.id), "name": "Contracts"},
     }
 

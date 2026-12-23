@@ -2,7 +2,7 @@
 
 from fastapi import APIRouter
 
-from dbx.api.v1 import files, health, me, search, uploads
+from dbx.api.v1 import files, folders, health, me, search, uploads
 
 api_router = APIRouter(prefix="/api/v1")
 api_router.include_router(health.router)
@@ -10,4 +10,5 @@ api_router.include_router(health.router)
 api_router.include_router(me.router)
 api_router.include_router(uploads.router)
 api_router.include_router(files.router)
+api_router.include_router(folders.router)
 api_router.include_router(search.router)

@@ -125,6 +125,7 @@ async def test_complete_then_list(
         "size": 3,
         "content_type": "application/octet-stream",
         "created_at": "2026-12-13T12:00:00Z",
+        "parent_id": None,
     }
     assert (done.status_code, done.json()) == (200, file)
     assert listed.json() == {"items": [file]}
