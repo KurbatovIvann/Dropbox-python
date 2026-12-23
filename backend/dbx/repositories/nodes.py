@@ -123,19 +123,25 @@ class NodeRepository:
         return int(count or 0)
 
     async def folder_name_taken(
-        self, owner_id: str, parent_id: uuid.UUID | None, name: str
+        self,
+        owner_id: str,
+        parent_id: uuid.UUID | None,
+        name: str,
+        *,
+        ignore: uuid.UUID | None = None,
     ) -> bool:
-        """Whether the owner has a folder called exactly `name` in `parent_id` (null = root)."""
-        found = await self._session.scalar(
-            select(Node.id).where(
-                Node.owner_id == owner_id,
-                Node.parent_id == parent_id,  # None renders as IS NULL
-                Node.kind == NodeKind.FOLDER,
-                Node.name == name,
-                Node.deleted_at.is_(None),
-            )
+        """Whether the owner has a folder, other than `ignore`, called exactly `name` in
+        `parent_id` (null = root)."""
+        query = select(Node.id).where(
+            Node.owner_id == owner_id,
+            Node.parent_id == parent_id,  # None renders as IS NULL
+            Node.kind == NodeKind.FOLDER,
+            Node.name == name,
+            Node.deleted_at.is_(None),
         )
-        return found is not None
+        if ignore is not None:
+            query = query.where(Node.id != ignore)
+        return await self._session.scalar(query) is not None
 
     async def list_files_in_folder(
         self, owner_id: str, folder_id: uuid.UUID | None

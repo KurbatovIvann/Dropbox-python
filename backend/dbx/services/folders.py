@@ -14,7 +14,7 @@ from dbx.repositories.models import Node, NodeKind, NodeStatus
 from dbx.repositories.nodes import NodeRepository
 from dbx.repositories.users import UserRepository
 from dbx.services.files import FileInfo
-from dbx.services.nodes import check_place, get_folder, validate_name
+from dbx.services.nodes import check_folder_name, check_place, get_folder, validate_name
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,20 +49,13 @@ class FolderService:
         self._session = session
 
     async def create(self, owner_id: str, name: str, parent_id: uuid.UUID | None) -> FolderInfo:
-        """Create a folder in `parent_id` (null = root); 409 when the name is taken there.
-
-        The user row lock serialises creates, so the check cannot race; the unique index
-        `uq_nodes_folder_name` guards the rule against any code that skips the lock.
-        """
+        """Create a folder in `parent_id` (null = root); 409 when the name is taken there."""
         name = validate_name(name, "folder")
         nodes = NodeRepository(self._session)
         if await UserRepository(self._session).get_for_update(owner_id) is None:
             raise ProblemError(404, detail="User not found.")  # current_user creates it first
         await check_place(nodes, owner_id, parent_id)
-        if await nodes.folder_name_taken(owner_id, parent_id, name):
-            raise ProblemError(
-                409, title="Name taken", detail="A folder with this name already exists here."
-            )
+        await check_folder_name(nodes, owner_id, parent_id, name)
         folder = await nodes.add(
             Node(
                 id=uuid.uuid4(),
