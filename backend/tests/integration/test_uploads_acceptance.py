@@ -57,7 +57,6 @@ def neon(
             "auth_jwks_url": JWKS_URL,
             "auth_issuer": ISSUER,
             "auth_audience": AUDIENCE,
-            "allowed_emails": "alice@example.com,bob@example.com",
         }
     )
     app.dependency_overrides[get_settings] = lambda: settings

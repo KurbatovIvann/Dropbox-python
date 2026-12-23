@@ -1,6 +1,6 @@
 """Neon Auth JWT verification (ADR-006): EdDSA signature via a cached JWKS, `exp`, `iss`, `aud`.
 
-Only the cryptographic check lives here. Who may use the API (allowlist, users row) is the
+Only the cryptographic check lives here. The users row and the limits on new accounts are the
 service layer's job (`dbx.services.users`).
 """
 

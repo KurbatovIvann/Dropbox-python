@@ -63,7 +63,7 @@ async def test_parallel_sign_ups_from_one_address_stop_at_20(session: AsyncSessi
 
     async def sign_up(n: int) -> int:
         async with factory() as s:
-            service = UserService(s, frozenset({"a@example.com"}))
+            service = UserService(s)
             try:
                 # Every account asks twice at once, as the web app does; it counts once.
                 await service.current_user(
