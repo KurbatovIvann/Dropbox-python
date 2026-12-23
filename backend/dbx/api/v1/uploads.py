@@ -62,3 +62,15 @@ async def complete_upload(
     file_id: uuid.UUID, user: CurrentUserDep, service: UploadServiceDep
 ) -> FileOut:
     return FileOut.of(await service.complete(user.id, file_id))
+
+
+@router.delete(
+    "/uploads/{file_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Cancel an unfinished upload; its bytes are released after its URL expires",
+    responses=_problems(404, 409, 503),
+)
+async def cancel_upload(
+    file_id: uuid.UUID, user: CurrentUserDep, service: UploadServiceDep
+) -> None:
+    await service.cancel(user.id, file_id)

@@ -97,6 +97,7 @@ class Node(Base):
     name: Mapped[str] = mapped_column(String(255))
     size: Mapped[int] = mapped_column(BigInteger, server_default=text("0"))
     content_type: Mapped[str | None] = mapped_column(Text)
+    # Null for a folder, and for a released upload once no late object can land under its key.
     storage_key: Mapped[str | None] = mapped_column(Text)
     status: Mapped[NodeStatus] = mapped_column(
         Enum(NodeStatus, name="node_status", values_callable=lambda e: [m.value for m in e])

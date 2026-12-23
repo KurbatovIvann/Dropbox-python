@@ -1,8 +1,13 @@
-"""Stale-upload sweep (DRO-38): the only releaser of uploads that `complete` never saw.
+"""Stale-upload sweep (DRO-38, DRO-118): the only releaser of uploads `complete` never saw.
 
 A pending upload holds its `size` in `users.reserved_bytes` until it is counted (`ready`) or
-released (`released_at` set). Once its URL expired long ago (`min_age`, longer than any
-plausible PUT), the sweep settles it:
+released (`released_at` set). The sweep settles it once its URL expired
+
+* long ago (`min_age`, longer than any plausible PUT), while it is visible: a slow upload may
+  still be on its way and must not be lost;
+* at all, when it is hidden (cancelled by its owner, or "Upload expired"): nobody waits for it.
+
+Settling means:
 
 * the object is there with the reserved size and the upload is still visible → count it
   (`ready`, reserved → used), as `complete` would;
@@ -14,6 +19,10 @@ after every lock, and no transaction stays open across a storage call. Hiding th
 the DELETE means a concurrent `complete` can no longer make it `ready` (it gets 409), so a file
 is never counted after its object was deleted. A storage error skips the node and is reported;
 the next run retries it, since only a confirmed release sets `released_at`.
+
+A PUT that began before the URL expired can still end after an early release. So every run looks
+at the keys of released uploads again and deletes what landed there, until `min_age` has passed.
+Then the node gives up its key (`storage_key` null) and is never looked at again.
 """
 
 import enum
@@ -52,7 +61,7 @@ class SweepReport:
     counted: int = 0  # the object was there with the reserved size: node ready, reserved → used
     released: int = 0  # key deleted and confirmed gone, reservation released
     skipped: int = 0  # settled by a concurrent request (e.g. complete) since it was selected
-    failed: int = 0
+    failed: int = 0  # also a released upload whose late object could not be deleted
     failed_ids: list[uuid.UUID] = field(default_factory=list)
 
 
@@ -62,7 +71,7 @@ class _Candidate:
     owner_id: str
     key: str
     size: int
-    hidden: bool  # soft-deleted, e.g. "Upload expired": never counted, only released
+    created_at: datetime
 
 
 def _now() -> datetime:
@@ -91,17 +100,20 @@ class UploadSweeper:
 
     def cutoff(self) -> datetime:
         """Uploads created before this have had an expired URL for at least `min_age`."""
-        return self._clock() - UPLOAD_URL_TTL - UPLOAD_URL_GRACE - self._min_age
+        return self.hidden_cutoff() - self._min_age
+
+    def hidden_cutoff(self) -> datetime:
+        """Uploads created before this can no longer start a PUT."""
+        return self._clock() - UPLOAD_URL_TTL - UPLOAD_URL_GRACE
 
     async def run(self) -> SweepReport:
-        """Settle at most `batch_size` stale uploads, oldest first."""
+        """Settle at most `batch_size` uploads, then check as many released ones, oldest first."""
+        released = await NodeRepository(self._session).list_released_uploads(self._batch_size)
+        watched = [self._candidate(n) for n in released]
         nodes = await NodeRepository(self._session).list_unreleased_uploads(
-            self.cutoff(), self._batch_size
+            self.cutoff(), self.hidden_cutoff(), self._batch_size
         )
-        candidates = [
-            _Candidate(n.id, n.owner_id, n.storage_key or "", n.size, n.deleted_at is not None)
-            for n in nodes
-        ]
+        candidates = [self._candidate(n) for n in nodes]
         await self._session.commit()  # end the read transaction before any network call
         report = SweepReport(scanned=len(candidates))
         for candidate in candidates:
@@ -112,7 +124,35 @@ class UploadSweeper:
             if outcome is _Outcome.FAILED:
                 report.failed_ids.append(candidate.id)
             setattr(report, outcome.value, getattr(report, outcome.value) + 1)
+        for candidate in watched:
+            try:
+                clean = await self._delete_late_object(candidate)
+            except StorageError:
+                clean = False
+            if not clean:
+                report.failed += 1
+                report.failed_ids.append(candidate.id)
         return report
+
+    @staticmethod
+    def _candidate(node: Node) -> _Candidate:
+        return _Candidate(
+            node.id, node.owner_id, node.storage_key or "", node.size, node.created_at
+        )
+
+    async def _delete_late_object(self, c: _Candidate) -> bool:
+        """Delete what landed after the release; False when it is still there."""
+        final = c.created_at < self.cutoff()  # read before the HEAD: no PUT can end after it
+        if await self._storage.object_size(c.key) is not None:
+            await self._storage.delete(c.key)
+            if await self._storage.object_size(c.key) is not None:
+                return False
+        if final:
+            _, node = await self._lock(c)
+            if node is not None:
+                node.storage_key = None
+            await self._session.commit()
+        return True
 
     async def _settle(self, c: _Candidate) -> _Outcome:
         stored = await self._storage.object_size(c.key)
@@ -149,6 +189,8 @@ class UploadSweeper:
             return _Outcome.FAILED
         user.reserved_bytes -= node.size
         node.released_at = self._clock()
+        if c.created_at < self.cutoff():
+            node.storage_key = None  # no PUT can still be running: nothing left to watch
         await self._session.commit()
         return _Outcome.RELEASED
 

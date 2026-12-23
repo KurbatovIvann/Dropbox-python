@@ -184,6 +184,22 @@ class UploadService:
         await self._session.commit()
         raise ProblemError(409, detail="The size does not match. Start a new upload.")
 
+    async def cancel(self, user_id: str, file_id: uuid.UUID) -> None:
+        """Hide an unfinished upload, so it can never be completed.
+
+        Its bytes stay reserved: the signed URL still works until it expires. The next sweep
+        after that deletes the key and releases them, without the long wait it gives an upload
+        that may still be on its way.
+        """
+        node = await NodeRepository(self._session).get_owned(file_id, user_id, for_update=True)
+        if node is None or node.kind != NodeKind.FILE:
+            raise ProblemError(404, detail="Upload not found.")  # also another user's id
+        if node.status == NodeStatus.READY:
+            await self._session.commit()  # ends the transaction and its lock
+            raise ProblemError(409, detail="This upload is already finished.")
+        node.deleted_at = self._clock()
+        await self._session.commit()
+
     def _url_may_be_used(self, node: Node) -> bool:
         """True until the PUT URL signed at `start` has expired, plus a grace for clock skew."""
         return self._clock() < node.created_at + UPLOAD_URL_TTL + UPLOAD_URL_GRACE
