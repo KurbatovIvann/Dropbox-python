@@ -77,6 +77,14 @@
   --color-ring: var(--ring);
   /* The same in both themes. */
   --color-kind-image: #e5487a;
+  --color-kind-document: #4f62d9;
+  --color-kind-sheet: #1f8f6a;
+  --color-kind-video: #ef7d32;
+  --color-kind-audio: #1aa3bd;
+  --color-kind-archive: #83778d;
+  --color-kind-other: #b3a7bc;
+  --color-folder: #ffc233;
+  --color-folder-back: #d99a10;
   --color-avatar: #b52a59;
 }
 
