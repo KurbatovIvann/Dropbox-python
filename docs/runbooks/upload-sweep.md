@@ -8,6 +8,11 @@ Owner: a human for the first run and for secrets (outside agent rights, ADR-002)
 - **Hourly sweep.** The workflow `sweep-uploads` (`.github/workflows/sweep-uploads.yml`) runs at
   minute 17 of every hour, and on demand (Run workflow), in the GitHub Environment `production`.
   It runs `python -m dbx.jobs.sweep_uploads` once through `scripts/deploy/sweep.sh`.
+- **Cancelled uploads** (DRO-118), and those that `complete` answered with "Upload expired", are
+  released by the first run after their URL expires (15 minutes), not a day later. A PUT that
+  began in time can still end after that, so every run checks the keys of released uploads
+  again and deletes what landed there. After the 24 hours the node loses its `storage_key`
+  and is left alone.
 - **What a run does.** Uploads whose presigned URL expired more than 24 hours ago and that still
   hold a reservation are either counted (the object landed with the reserved size: the node
   becomes `ready`) or their object is deleted, confirmed gone with a HEAD, and the reservation

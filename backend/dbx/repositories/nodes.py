@@ -4,7 +4,7 @@ import uuid
 from collections.abc import Sequence
 from datetime import datetime
 
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from dbx.repositories.models import Node, NodeKind, NodeStatus
@@ -44,8 +44,14 @@ class NodeRepository:
             .execution_options(populate_existing=True)
         )
 
-    async def list_unreleased_uploads(self, created_before: datetime, limit: int) -> Sequence[Node]:
-        """Pending files that still hold their reservation, soft-deleted or not, oldest first."""
+    async def list_unreleased_uploads(
+        self, created_before: datetime, hidden_created_before: datetime, limit: int
+    ) -> Sequence[Node]:
+        """Pending files that still hold their reservation, oldest first.
+
+        Soft-deleted ones qualify from `hidden_created_before` on, the others from
+        `created_before` on.
+        """
         result = await self._session.scalars(
             select(Node)
             .where(
@@ -53,7 +59,25 @@ class NodeRepository:
                 Node.released_at.is_(None),
                 Node.kind == NodeKind.FILE,
                 Node.storage_key.is_not(None),
-                Node.created_at < created_before,
+                or_(
+                    Node.created_at < created_before,
+                    and_(Node.deleted_at.is_not(None), Node.created_at < hidden_created_before),
+                ),
+            )
+            .order_by(Node.created_at, Node.id)
+            .limit(limit)
+        )
+        return result.all()
+
+    async def list_released_uploads(self, limit: int) -> Sequence[Node]:
+        """Released uploads whose key is still watched for a late object, oldest first."""
+        result = await self._session.scalars(
+            select(Node)
+            .where(
+                Node.status == NodeStatus.PENDING,
+                Node.released_at.is_not(None),
+                Node.kind == NodeKind.FILE,
+                Node.storage_key.is_not(None),
             )
             .order_by(Node.created_at, Node.id)
             .limit(limit)

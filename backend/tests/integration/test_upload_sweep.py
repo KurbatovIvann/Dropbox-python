@@ -163,6 +163,34 @@ async def test_a_size_mismatch_released_by_complete_is_not_released_twice(
     assert (user.used_bytes, user.reserved_bytes) == (0, len(BODY))
 
 
+async def test_a_cancelled_upload_is_released_after_its_url_and_its_late_object_deleted(
+    session: AsyncSession, storage_settings: Settings, uploads: UploadService, bucket: Bucket
+) -> None:
+    cancelled = await start(uploads, session, age=timedelta(minutes=30))
+    still_signed = await start(uploads, session, age=timedelta(minutes=5))
+    await start(uploads, session, age=timedelta(minutes=30))  # slow, but not given up
+    for ticket in (cancelled, still_signed):
+        await uploads.cancel(USER, ticket.file_id)
+
+    assert await sweep(session, storage_settings) == SweepReport(scanned=1, released=1)
+    _, user = await state(session, cancelled.file_id)
+    assert (user.used_bytes, user.reserved_bytes) == (0, 2 * len(BODY))
+
+    bucket.put(key(cancelled.file_id), BODY)  # a PUT that began in time ends only now
+    assert await sweep(session, storage_settings) == SweepReport()
+    assert not bucket.has(key(cancelled.file_id))
+    node, _ = await state(session, cancelled.file_id)
+    assert node.storage_key is not None
+
+    await session.execute(
+        update(Node).where(Node.id == cancelled.file_id).values(created_at=datetime.now(UTC) - OLD)
+    )
+    await session.commit()
+    assert await sweep(session, storage_settings) == SweepReport()
+    node, _ = await state(session, cancelled.file_id)
+    assert node.storage_key is None
+
+
 async def test_the_job_runs_one_sweep(
     session: AsyncSession, storage_settings: Settings, uploads: UploadService
 ) -> None:

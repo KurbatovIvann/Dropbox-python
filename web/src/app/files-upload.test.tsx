@@ -45,6 +45,7 @@ interface Calls {
   start: { name: string; size: number; content_type: string }[];
   put: { type: string | null; size: number; auth: string | null }[];
   complete: string[];
+  cancel: string[];
 }
 
 /** A fake API and storage. `answers` overrides one step with an error response. */
@@ -58,7 +59,7 @@ function serveUploads(
   } = {},
 ) {
   const files: FileItem[] = [EXISTING];
-  const calls: Calls = { start: [], put: [], complete: [] };
+  const calls: Calls = { start: [], put: [], complete: [], cancel: [] };
   server.use(
     http.get("*/api/v1/files", () => HttpResponse.json({ items: [...files] })),
     http.post("*/api/v1/uploads", async ({ request }) => {
@@ -95,6 +96,10 @@ function serveUploads(
       });
       await answers.hold;
       return answers.put ? answers.put() : new HttpResponse(null, { status: 200, headers: CORS });
+    }),
+    http.delete("*/api/v1/uploads/:id", ({ params }) => {
+      calls.cancel.push(String(params.id));
+      return new HttpResponse(null, { status: 204 });
     }),
     http.post("*/api/v1/uploads/:id/complete", ({ params }) => {
       calls.complete.push(String(params.id));
@@ -224,7 +229,23 @@ describe("upload from /", () => {
 
     expect(await screen.findByRole("heading", { name: "Uploads finished" })).toBeInTheDocument();
     expect(calls.complete).toEqual(["new-b.txt"]);
+    expect(calls.cancel).toEqual(["new-a.txt"]);
     expect(screen.queryByText("a.txt")).not.toBeInTheDocument();
+  });
+
+  it("gives the reservation back after a failed PUT", async () => {
+    const calls = serveUploads({
+      put: () => new HttpResponse(null, { status: 403, headers: CORS }),
+    });
+    const user = await openHome();
+
+    await user.upload(screen.getByTestId("upload-input"), pick());
+
+    await screen.findByRole("alert");
+    await waitFor(() => {
+      expect(calls.cancel).toEqual(["new-hello.txt"]);
+    });
+    expect(calls.complete).toEqual([]);
   });
 
   it("never starts a waiting file that was cancelled", async () => {
