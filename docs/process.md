@@ -4,7 +4,7 @@ Agents write the code, test it, review it and put it into production. The proces
 exists to answer one question: when is it safe to let them do that without a person looking?
 
 This page shows the path of a task, who decides what, what stops a bad change, the numbers, and
-what went wrong. The numbers were counted on 23 December 2026 at 18:05 UTC.
+what went wrong. The numbers were counted on 23 December 2026 at 19:04 UTC.
 
 ## The path of a task
 
@@ -74,7 +74,15 @@ downloading a file (DRO-80, 23 December).
 It was not hands-free. According to its run log and the thread that watched it, Ivan was needed
 five times, mostly during set-up: for administrator rights and sign-ins, a restart, approving
 changes to the pipeline's own code, and the git login. The last update and the merge were done
-outside the conveyor. Its second task, DRO-31, is waiting in the queue.
+outside the conveyor.
+
+Its second task is DRO-31, keeping the database password out of possible logs
+([PR #86](https://github.com/KurbatovIvann/Dropbox-python/pull/86)). It took the issue at 18:16,
+opened the pull request at 18:25 and had three green reviews at 18:41, with no action by Ivan. The
+lint check in CI is red, though: a rule against passwords in code objects to a value in a test. Before
+the conveyor could try to fix that, it stopped itself. It runs only code that Ivan has confirmed, and
+an unrelated new package in `scripts/` had changed what that check covers. It needs one command from
+Ivan. The task was still open when this was written.
 
 ## What stops a bad change
 
@@ -106,16 +114,16 @@ outside the conveyor. Its second task, DRO-31, is waiting in the queue.
 | -- | -- | -- | -- | -- |
 | 13 December | 27 | 25 min | 9 | 9 |
 | 14 December | 16 | 21 min | 15 | 10 |
-| 23 December | 26 | 11 min | 26 | 6 |
-| **All** | **69** | **15 min** | **50** | **25** |
+| 23 December | 31 | 13 min | 31 | 9 |
+| **All** | **74** | **16 min** | **55** | **28** |
 
-- 83 were opened: 69 merged, 6 are open and 8 were closed without a merge, four of them trials.
+- 87 were opened: 74 merged, 5 are open and 8 were closed without a merge, four of them trials.
 - The 19 without review statuses are 18 from the first day, before the statuses worked, and one that
   only added tests. Some of them were reviewed in comments.
 - Reviewers gave 43 red verdicts on 28 commits: 22 from code review, 14 from security, 7 from
   acceptance testing. PR #44, the core of the conveyor, took 8 of those 28 commits.
-- 30 of the 69 changed more than 400 lines without tests, which is above our own guideline.
-- Reviewers asked for changes in 10 of 16 on 14 December and 6 of 26 on 23 December. That does not
+- 32 of the 74 changed more than 400 lines without tests, which is above our own guideline.
+- Reviewers asked for changes in 10 of 16 on 14 December and 9 of 31 on 23 December. That does not
   prove that the code got better: 14 December was mostly the conveyor and deploys, 23 December
   mostly features, and the review had become lighter, as described above.
 
@@ -123,12 +131,12 @@ outside the conveyor. Its second task, DRO-31, is waiting in the queue.
 
 | What | Count |
 | -- | -- |
-| Deploy runs since 13 December | 45 |
-| Passed | 27, with a median of 16 minutes |
-| Cancelled because a newer merge replaced them in the queue | 10 |
-| Failed | 6. All stopped before visitors got the new version |
-| Still running or waiting at the time of the count | 2 |
-| Releases since version tags were added on 14 December | 18, from v0.1.0 to v0.12.0 |
+| Deploy runs since 13 December | 50 |
+| Passed | 30, with a median of 17 minutes |
+| Cancelled because a newer merge replaced them in the queue | 12 |
+| Failed | 7. Six stopped before visitors got the new version. In the seventh the deploy itself passed and only the step that adds the version tag failed |
+| Still running at the time of the count | 1 |
+| Releases since version tags were added on 14 December | 21, from v0.1.0 to v0.15.0 |
 | Scheduled daily backups | 9, all passed |
 
 The automatic return to an older version has not been needed in production. Switching back was
@@ -136,7 +144,7 @@ tried by hand in a trial on 13 December.
 
 ### Issues
 
-123 issues in Linear: 65 done, 46 in the backlog, 9 planned or in progress, 3 closed as duplicate or
+127 issues in Linear: 69 done, 49 in the backlog, 6 planned or in progress, 3 closed as duplicate or
 no longer needed. Most of the backlog is small findings from reviews, which are filed instead of
 being added to the pull request under review.
 
@@ -145,7 +153,7 @@ being added to the pull request under review.
 | Number | Source |
 | -- | -- |
 | Pull requests, times | GitHub API, `pulls?state=all`; `merged_at` minus `created_at`, including the time as a draft |
-| Reviewer asked for changes | A red review status, or a review comment that asks for changes. Read one by one, because ten pull requests have only the comment |
+| Reviewer asked for changes | A red review status, or a review comment that asks for changes. Read one by one, because 13 pull requests have only the comment |
 | Red verdicts | Statuses `qa`, `ai-review` and `security-review` with the state `failure` on the commits of merged pull requests. A commit shared by two pull requests counts for the first. This is a minimum: findings sent as comments, and commits later rewritten, are missing |
 | Size | Changed lines without tests, lock files, generated routes and demo content; documentation and configuration count |
 | Deploys, backups | Runs of `deploy.yml` and `backup.yml`; releases from the GitHub API |
@@ -193,10 +201,10 @@ no check on a pull request builds the app the way production does.
   show who acted. The handoff comments do.
 - **Browser tests do not run on pull requests** (DRO-49). They run during a deploy and by hand.
 - **Some planned parts are missing:** automatic release notes (DRO-79), a generated API client,
-  comparison of screenshots, and error tracking in
-  the app (DRO-126).
-- **The automatic fix stage of the conveyor has not been used on a real task.** Its only task so far
-  got no red verdict.
-- **The conveyor needs Ivan's computer to be on**, and it cannot update a branch that falls behind
+  comparison of screenshots, and error tracking in the app (DRO-126).
+- **The automatic fix stage of the conveyor has not been used on a real task.** Neither of
+  its two tasks got a red verdict, and it stopped before it could fix the lint error in the second.
+- **The conveyor needs Ivan's computer to be on.** It also stops until he confirms any change to the
+  code it checks, even an unrelated one, and it cannot update a branch that falls behind
   `main`.
 - **Reviews are done by models.** They miss things; the build problem above passed them.
