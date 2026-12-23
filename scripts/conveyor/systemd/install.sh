@@ -68,7 +68,7 @@ agent_claude() {
 linear_connected() {
   local out
   out=$(agent_claude mcp list 2>/dev/null) || return 1
-  grep -Eq '^linear: .* - ✓ Connected$' <<<"$out"
+  grep -Eq '^linear: .* - (✓|✔) Connected$' <<<"$out"
 }
 
 if ! linear_connected; then

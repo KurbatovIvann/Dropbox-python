@@ -22,8 +22,9 @@ case "$1" in
        echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
 esac""",
     # `sudo -n -u dbx-agent -- env -i ... claude mcp list`
+    # Claude Code prints the mark as U+2713 or U+2714 depending on the version.
     "sudo": 'echo "sudo $*" >> "$LOG"; [ "$FAKE_LINEAR" = 1 ] && '
-    'echo "linear: https://mcp.linear.app/mcp (HTTP) - ✓ Connected"; exit 0',
+    'echo "linear: https://mcp.linear.app/mcp (HTTP) - ${FAKE_MARK:-✓} Connected"; exit 0',
     "make": 'echo "make $*" >> "$LOG"; exit "${FAKE_SMOKE_RC:-0}"',
 }
 
@@ -107,6 +108,12 @@ def test_no_linear_login_stops_before_the_smoke_test(tmp_path: Path) -> None:
     code, out, calls = install(tmp_path, FAKE_PAUSED="false")
     assert code == 1 and "make conveyor-setup" in out
     assert "make" not in calls and units(tmp_path) == []
+
+
+def test_heavy_check_mark_counts_as_connected(tmp_path: Path) -> None:
+    code, out, calls = install(tmp_path, FAKE_LINEAR="1", FAKE_PAUSED="false", FAKE_MARK="✔")
+    assert code == 0, out
+    assert "make" in calls
 
 
 def test_missing_kill_switch_variable_is_created_as_false(tmp_path: Path) -> None:
