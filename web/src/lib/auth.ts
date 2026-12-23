@@ -17,7 +17,6 @@ export interface AuthSession {
 export type AuthErrorCode =
   | "invalid_credentials"
   | "user_exists"
-  | "sign_up_closed"
   | "weak_password"
   | "email_not_verified"
   | "invalid_code"

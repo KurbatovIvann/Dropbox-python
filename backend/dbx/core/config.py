@@ -63,6 +63,8 @@ class Settings(BaseSettings):
     auth_jwks_url: str = ""
     auth_issuer: str = ""
     auth_audience: str = ""
+    # Closed sign-up: comma-separated emails that may use the API (case-insensitive).
+    allowed_emails: str = ""
     # S3-compatible endpoint (R2 in the cloud, MinIO locally). Empty = not configured.
     storage_endpoint_url: str = ""
     # Object storage (ADR-004). Uploads and /readyz need endpoint, bucket and both keys; the
@@ -101,6 +103,10 @@ class Settings(BaseSettings):
                 self.storage_secret_access_key.get_secret_value(),
             )
         )
+
+    @property
+    def allowed_email_set(self) -> frozenset[str]:
+        return frozenset(e.strip().lower() for e in self.allowed_emails.split(",") if e.strip())
 
     @model_validator(mode="after")
     def _resolve_database_url(self) -> Self:

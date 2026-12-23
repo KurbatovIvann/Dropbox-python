@@ -1,7 +1,7 @@
 """QA acceptance tests for DRO-23 against real Postgres (written from the spec, not the code).
 
 Covers the users-row criteria: `{id, email}` with `id = sub`, one row under concurrent first
-calls, no row for a 401, and an account for everybody who signed up.
+calls, no row for a 403 or a 401, and a case-insensitive comma-separated allowlist.
 """
 
 import asyncio
@@ -32,6 +32,8 @@ pytestmark = pytest.mark.skipif(
     os.environ.get("DBX_INTEGRATION") != "1", reason="needs DBX_INTEGRATION=1 with Postgres"
 )
 
+ALLOWLIST = " carol@example.com , Alice@Example.COM "
+
 
 @pytest.fixture
 def neon(app: FastAPI, monkeypatch: pytest.MonkeyPatch, session: AsyncSession) -> FakeNeonAuth:
@@ -45,6 +47,7 @@ def neon(app: FastAPI, monkeypatch: pytest.MonkeyPatch, session: AsyncSession) -
             "auth_jwks_url": JWKS_URL,
             "auth_issuer": ISSUER,
             "auth_audience": AUDIENCE,
+            "allowed_emails": ALLOWLIST,
         }
     )
     return fake
@@ -106,7 +109,7 @@ async def test_concurrent_first_calls_from_separate_clients_create_one_row(
     assert await count_users(session) == 1
 
 
-async def test_emails_are_kept_in_lower_case(
+async def test_allowlist_is_case_insensitive_and_comma_separated(
     client: AsyncClient, neon: FakeNeonAuth, session: AsyncSession
 ) -> None:
     alice = await client.get(
@@ -122,6 +125,20 @@ async def test_emails_are_kept_in_lower_case(
     assert carol.status_code == 200
     assert carol.json()["id"] == "sub-c"
     assert await count_users(session) == 2
+
+
+async def test_not_invited_email_is_403_problem_and_no_row(
+    client: AsyncClient, neon: FakeNeonAuth, session: AsyncSession
+) -> None:
+    headers = bearer(neon.token(sub="sub-mallory", email="mallory@example.com"))
+
+    responses = await asyncio.gather(*(client.get("/api/v1/me", headers=headers) for _ in range(3)))
+
+    for response in responses:
+        assert response.status_code == 403
+        assert response.headers["content-type"] == "application/problem+json"
+        assert response.json()["status"] == 403
+    assert await count_users(session) == 0
 
 
 async def test_invalid_token_creates_no_row(

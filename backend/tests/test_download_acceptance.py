@@ -357,6 +357,7 @@ def neon(app: FastAPI, monkeypatch: pytest.MonkeyPatch, storage: SpyStorage) -> 
         auth_jwks_url=JWKS_URL,
         auth_issuer=ISSUER,
         auth_audience=AUDIENCE,
+        allowed_emails="alice@example.com",
     )
     app.dependency_overrides[get_file_service_with_storage] = lambda: FileService(
         FakeSession(),  # type: ignore[arg-type]

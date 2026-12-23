@@ -19,9 +19,7 @@ describe("errorMessage", () => {
     expect(errorMessage(new ApiError(403, "Forbidden", "Verify your email address first."))).toBe(
       "Verify your email address first.",
     );
-    expect(errorMessage(new ApiError(403, "Forbidden", null))).toBe(
-      "You cannot sign in to this site right now.",
-    );
+    expect(errorMessage(new ApiError(403, "Forbidden", null))).toBe("This account is not invited.");
     expect(errorMessage(new ApiError(401, "Unauthorized", null))).toBe(
       "Your session expired. Sign in again.",
     );

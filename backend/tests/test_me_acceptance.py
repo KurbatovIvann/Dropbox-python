@@ -1,6 +1,6 @@
 """QA acceptance tests for DRO-23 (written from the spec, not the code).
 
-HTTP-level checks that need no database: the 401 matrix,
+HTTP-level checks that need no database: the 401 matrix, the 403 shape, allowlist parsing,
 JWKS caching through the API and the route-table guard. The users-row criteria are in
 `integration/test_me_acceptance.py`.
 """
@@ -21,7 +21,6 @@ from dbx.core import auth
 from dbx.core.auth import TokenVerifier
 from dbx.core.config import Settings, get_settings
 from dbx.core.problems import ProblemError
-from dbx.services.users import UserService
 from tests.auth_helpers import AUDIENCE, ISSUER, JWKS_URL, FakeNeonAuth
 
 UNREACHABLE_DB = "postgresql+asyncpg://dbx:dbx@127.0.0.1:1/dbx"
@@ -32,8 +31,7 @@ PUBLIC_PATHS = {
     "/api/v1/public/links/{token}/download",
     "/api/v1/public/links/{token}/report",
 }
-# What a request answers once its token is verified (see `verified_only`).
-VERIFIED = 418
+NOT_INVITED = "mallory@example.com"
 
 
 @pytest.fixture
@@ -48,18 +46,9 @@ def neon(app: FastAPI, monkeypatch: pytest.MonkeyPatch) -> FakeNeonAuth:
         auth_jwks_url=JWKS_URL,
         auth_issuer=ISSUER,
         auth_audience=AUDIENCE,
+        allowed_emails="alice@example.com",
     )
     return fake
-
-
-@pytest.fixture
-def verified_only(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Stop right after the token check, before the database (it is unreachable here)."""
-
-    async def stop(*_: object) -> None:
-        raise ProblemError(VERIFIED, detail="token verified")
-
-    monkeypatch.setattr(UserService, "current_user", stop)
 
 
 def bearer(token: str) -> dict[str, str]:
@@ -165,6 +154,52 @@ async def test_bad_or_missing_token_is_401_problem_with_bearer_challenge(
     assert response.headers["www-authenticate"].split()[0] == "Bearer"
 
 
+# --- Criterion 3: email not on the allowlist -> 403 problem+json ------------------------------
+
+
+async def test_not_invited_email_is_403_problem(client: AsyncClient, neon: FakeNeonAuth) -> None:
+    response = await client.get("/api/v1/me", headers=bearer(neon.token(email=NOT_INVITED)))
+
+    assert_problem(response, 403)
+    assert "www-authenticate" not in response.headers
+
+
+async def test_empty_allowlist_rejects_everyone(
+    app: FastAPI, client: AsyncClient, neon: FakeNeonAuth
+) -> None:
+    app.dependency_overrides[get_settings] = lambda: Settings(
+        _env_file=None,
+        database_url=UNREACHABLE_DB,
+        auth_jwks_url=JWKS_URL,
+        auth_issuer=ISSUER,
+        auth_audience=AUDIENCE,
+        allowed_emails="",
+    )
+
+    response = await client.get("/api/v1/me", headers=bearer(neon.token()))
+
+    assert_problem(response, 403)
+
+
+def test_allowed_emails_env_is_comma_separated_and_case_insensitive(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("DBX_ALLOWED_EMAILS", " Alice@Example.com ,, BOB@example.ORG ,")
+
+    settings = Settings(_env_file=None)
+
+    assert settings.allowed_email_set == {"alice@example.com", "bob@example.org"}
+
+
+def test_allowlist_entry_does_not_match_by_substring(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DBX_ALLOWED_EMAILS", "alice@example.com")
+
+    allowed = Settings(_env_file=None).allowed_email_set
+
+    assert "ice@example.com" not in allowed
+    assert "alice@example.co" not in allowed
+
+
 # --- Criterion 4: JWKS fetched once; unknown kid -> one rate-limited refresh ------------------
 
 
@@ -184,39 +219,37 @@ def clock(monkeypatch: pytest.MonkeyPatch) -> Iterator[Clock]:
     yield fake
 
 
-@pytest.mark.usefixtures("verified_only")
 async def test_jwks_is_fetched_once_across_many_api_requests(
     client: AsyncClient, neon: FakeNeonAuth
 ) -> None:
-    headers = bearer(neon.token())
+    # A not-invited email gets past verification and stops before the database.
+    headers = bearer(neon.token(email=NOT_INVITED))
 
     for _ in range(10):
-        assert (await client.get("/api/v1/me", headers=headers)).status_code == VERIFIED
+        assert (await client.get("/api/v1/me", headers=headers)).status_code == 403
 
     assert neon.fetches == 1
 
 
-@pytest.mark.usefixtures("verified_only")
 async def test_concurrent_first_requests_fetch_the_jwks_once(
     client: AsyncClient, neon: FakeNeonAuth
 ) -> None:
-    headers = bearer(neon.token())
+    headers = bearer(neon.token(email=NOT_INVITED))
 
     responses = await asyncio.gather(
         *(client.get("/api/v1/me", headers=headers) for _ in range(20))
     )
 
-    assert [r.status_code for r in responses] == [VERIFIED] * 20
+    assert [r.status_code for r in responses] == [403] * 20
     assert neon.fetches == 1
 
 
-@pytest.mark.usefixtures("verified_only")
 async def test_unknown_kid_triggers_one_rate_limited_refresh(
     client: AsyncClient, neon: FakeNeonAuth, clock: Clock
 ) -> None:
-    good = bearer(neon.token())
-    forged = bearer(neon.token(kid="forged"))
-    assert (await client.get("/api/v1/me", headers=good)).status_code == VERIFIED
+    good = bearer(neon.token(email=NOT_INVITED))
+    forged = bearer(neon.token(kid="forged", email=NOT_INVITED))
+    assert (await client.get("/api/v1/me", headers=good)).status_code == 403
     assert neon.fetches == 1
 
     # Within the refresh interval: a flood of unknown kids fetches nothing.
@@ -234,21 +267,22 @@ async def test_unknown_kid_triggers_one_rate_limited_refresh(
     # Known kids never refresh.
     clock.now += 1
     for _ in range(5):
-        assert (await client.get("/api/v1/me", headers=good)).status_code == VERIFIED
+        assert (await client.get("/api/v1/me", headers=good)).status_code == 403
     assert neon.fetches == 2
 
 
-@pytest.mark.usefixtures("verified_only")
 async def test_rotated_key_is_accepted_after_one_refresh(
     client: AsyncClient, neon: FakeNeonAuth, clock: Clock
 ) -> None:
-    assert (await client.get("/api/v1/me", headers=bearer(neon.token()))).status_code == VERIFIED
+    assert (
+        await client.get("/api/v1/me", headers=bearer(neon.token(email=NOT_INVITED)))
+    ).status_code == 403
     neon.kid = "rotated"
     clock.now += auth.JWKS_MIN_REFRESH_S + 1
 
-    response = await client.get("/api/v1/me", headers=bearer(neon.token()))
+    response = await client.get("/api/v1/me", headers=bearer(neon.token(email=NOT_INVITED)))
 
-    assert response.status_code == VERIFIED  # with the new key
+    assert response.status_code == 403  # verified with the new key, then allowlist-checked
     assert neon.fetches == 2
 
 
