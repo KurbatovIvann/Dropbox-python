@@ -47,9 +47,15 @@ const server = setupServer(
   ),
   http.get("*/api/v1/folders/:id", ({ params }) => {
     const id = params.id === "root" ? null : String(params.id);
-    const opened = folders.find((item) => item.id === id);
+    const breadcrumbs: { id: string; name: string }[] = [];
+    let step = folders.find((item) => item.id === id);
+    while (step) {
+      const { id: stepId, name, parent_id } = step;
+      breadcrumbs.unshift({ id: stepId, name });
+      step = folders.find((item) => item.id === parent_id);
+    }
     return HttpResponse.json({
-      breadcrumbs: opened ? [{ id: opened.id, name: opened.name }] : [],
+      breadcrumbs,
       folders: folders.filter((item) => item.parent_id === id),
       files: files.filter((item) => item.parent_id === id),
     });
@@ -109,6 +115,8 @@ describe("menu", () => {
     await openMenu(PLAN.name, path);
     const menu = within(screen.getByRole("dialog", { name: `Actions for ${PLAN.name}` }));
     expect(menu.getAllByRole("button").map((button) => button.textContent)).toEqual([
+      "Details",
+      "Download",
       "Share link",
       "Rename",
       "Move to folder",
@@ -186,6 +194,16 @@ describe("move", () => {
     await waitFor(() => {
       expect(changes).toEqual([{ id: "plan", parent_id: null }]);
     });
+  });
+
+  it("opens the tree down to where the file is now", async () => {
+    files = [{ ...PLAN, parent_id: "y26" }];
+    const user = await openMenu(PLAN.name, "/recent");
+    await user.click(screen.getByRole("button", { name: "Move to folder" }));
+    expect(await screen.findByRole("radio", { name: "2026" })).toBeChecked();
+    // It can still be closed.
+    await user.click(await folderIn("Work"));
+    expect(screen.queryByRole("radio", { name: "2026" })).not.toBeInTheDocument();
   });
 
   it("does not offer a folder to itself", async () => {
