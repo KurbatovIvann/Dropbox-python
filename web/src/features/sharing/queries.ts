@@ -1,6 +1,6 @@
 import { queryOptions } from "@tanstack/react-query";
 
-import { apiJson, apiSend } from "@/lib/api";
+import { apiJson, apiSend, publicSend } from "@/lib/api";
 
 export interface SharedLink {
   id: string;
@@ -57,3 +57,54 @@ export function whyStopped(link: SharedLink): { short: string; long: string } | 
 
 /** The address to send to someone. */
 export const linkAddress = ({ token }: SharedLink) => `${window.location.origin}/s/${token}`;
+
+/** What a visitor learns about a shared file. Never whose it is. */
+export interface PublicFile {
+  name: string;
+  size: number;
+  content_type: string | null;
+  expires_at: string;
+}
+
+const publicPath = (token: string) => `/links/${encodeURIComponent(token)}`;
+
+export const publicFileQuery = (token: string) =>
+  queryOptions({
+    queryKey: ["public-link", token],
+    queryFn: async () => (await (await publicSend(publicPath(token))).json()) as PublicFile,
+  });
+
+/** The picture itself. It is not counted as a download. */
+export const publicPreviewQuery = (token: string) =>
+  queryOptions({
+    queryKey: ["public-link", token, "preview"],
+    queryFn: async () => {
+      const response = await publicSend(`${publicPath(token)}/preview`);
+      return ((await response.json()) as { url: string }).url;
+    },
+    // The address works for 5 minutes, but what is on screen has loaded already.
+    staleTime: Infinity,
+    gcTime: 0,
+  });
+
+/** Saves the file. The answer is an attachment, so the page stays where it is. */
+export async function downloadPublicFile(token: string): Promise<void> {
+  const response = await publicSend(`${publicPath(token)}/download`, { method: "POST" });
+  window.location.assign(((await response.json()) as { url: string }).url);
+}
+
+export const REPORT_REASONS = {
+  malware: "It has a virus or other malware",
+  phishing: "It tries to trick people, for example out of a password",
+  illegal: "It is against the law",
+  other: "Something else",
+} as const;
+export type ReportReason = keyof typeof REPORT_REASONS;
+
+export async function reportFile(token: string, reason: ReportReason): Promise<void> {
+  await publicSend(`${publicPath(token)}/report`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ reason }),
+  });
+}

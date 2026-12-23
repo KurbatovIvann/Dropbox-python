@@ -71,6 +71,18 @@ export async function apiJson<T>(path: string, init: RequestInit = {}): Promise<
   return (await (await apiSend(path, init)).json()) as T;
 }
 
+/** For what anyone may ask: nothing in the request says who is asking, or from which page. */
+export async function publicSend(path: string, init: RequestInit = {}): Promise<Response> {
+  const url = new URL(`${API_PREFIX}/public${path}`, window.location.origin);
+  const response = await fetch(url, {
+    ...init,
+    credentials: "omit",
+    referrerPolicy: "no-referrer",
+  });
+  if (!response.ok) throw await toApiError(response);
+  return response;
+}
+
 /** A ready file as the API returns it (`GET /files`, `POST /uploads/{id}/complete`). */
 export interface FileItem {
   id: string;
