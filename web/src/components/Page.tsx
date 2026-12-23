@@ -5,19 +5,27 @@ interface PageProps {
   /** A short line next to the title, e.g. how many files there are. */
   note?: ReactNode;
   actions?: ReactNode;
+  /** Above the title, e.g. the way up from a folder. */
+  above?: ReactNode;
   children: ReactNode;
 }
 
 /** A signed-in page. On a phone the room at the end keeps the last row clear of the tab bar. */
-export function Page({ title, note, actions, children }: PageProps) {
+export function Page({ title, note, actions, above, children }: PageProps) {
   return (
     <main className="flex min-w-0 flex-1 flex-col gap-6 px-5 pt-5 pb-40 md:px-10 md:pt-6 md:pb-8">
+      {above}
       <div className="flex items-center justify-between gap-4">
-        <div className="flex min-w-0 gap-x-4 max-md:flex-col md:items-baseline">
-          <h1 className="font-display text-4xl font-semibold tracking-tight">{title}</h1>
-          {note}
+        <div className="flex min-w-0 gap-x-4 max-xl:flex-col xl:items-baseline">
+          <h1
+            title={title}
+            className="line-clamp-2 min-w-0 pb-1 font-display text-4xl font-semibold tracking-tight wrap-anywhere"
+          >
+            {title}
+          </h1>
+          {note && <div className="min-w-0 xl:shrink-0">{note}</div>}
         </div>
-        <div className="flex items-center gap-2">{actions}</div>
+        <div className="flex shrink-0 items-center gap-2">{actions}</div>
       </div>
       {children}
     </main>

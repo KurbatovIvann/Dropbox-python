@@ -1,10 +1,31 @@
-import { FileIcon } from "@/components/FileIcon";
-import type { FileItem } from "@/lib/api";
+import { Link } from "@tanstack/react-router";
+
+import { FileIcon, FolderIcon } from "@/components/FileIcon";
+import type { FileItem, FolderItem } from "@/lib/api";
 import { fileKind } from "@/lib/file-kind";
-import { formatSize, formatUploadedAt } from "@/lib/format";
+import { formatFileCount, formatSize, formatUploadedAt } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
+const ROW =
+  "relative border-b hover:bg-accent max-xl:flex max-xl:flex-wrap max-xl:gap-x-3 max-xl:py-2.5 max-xl:pl-12 xl:h-14";
+
+/** Covers the row or the tile it is in, so a click anywhere there opens the folder. */
+function FolderLink({ folder }: { folder: FolderItem }) {
+  return (
+    <Link
+      to="/folders/$folderId"
+      params={{ folderId: folder.id }}
+      title={folder.name}
+      className="truncate outline-none after:absolute after:inset-0 after:rounded-lg focus-visible:after:ring-[3px] focus-visible:after:ring-ring"
+    >
+      {folder.name}
+    </Link>
+  );
+}
+
 interface FileTableProps {
+  /** Come first. */
+  folders?: FolderItem[];
   items: (FileItem & { folder?: { name: string } | null })[];
   /** For a table under its own heading: the column names stay for screen readers only. */
   hideHead?: boolean;
@@ -16,7 +37,7 @@ interface FileTableProps {
  * One table for both widths: without room for columns, the size and the date drop under the name.
  * That is up to `xl`, because the sidebar takes its share from `md` on.
  */
-export function FileTable({ items, hideHead, foundText }: FileTableProps) {
+export function FileTable({ folders = [], items, hideHead, foundText }: FileTableProps) {
   return (
     <table className="w-full table-fixed max-xl:block" data-testid="files-table">
       <colgroup className="max-xl:hidden">
@@ -49,12 +70,30 @@ export function FileTable({ items, hideHead, foundText }: FileTableProps) {
         </tr>
       </thead>
       <tbody className="max-xl:block">
+        {folders.map((folder) => (
+          <tr key={folder.id} data-testid="folder-row" className={ROW}>
+            <td className="font-medium max-xl:w-full xl:px-2">
+              <div className="flex items-center gap-3.5">
+                <FolderIcon className="max-xl:absolute max-xl:top-3.5 max-xl:left-0" />
+                <FolderLink folder={folder} />
+                <span className="shrink-0 text-sm font-normal text-muted-foreground max-xl:hidden">
+                  {formatFileCount(folder.file_count)}
+                </span>
+              </div>
+            </td>
+            <td className="text-muted-foreground tabular-nums max-xl:text-sm xl:px-2 xl:text-right">
+              {formatSize(folder.size)}
+            </td>
+            <td className="text-muted-foreground max-xl:text-sm xl:px-2 xl:text-right">
+              <span className="xl:hidden">{formatFileCount(folder.file_count)}</span>
+              <time dateTime={folder.created_at} className="max-xl:hidden">
+                {formatUploadedAt(folder.created_at)}
+              </time>
+            </td>
+          </tr>
+        ))}
         {items.map((file) => (
-          <tr
-            key={file.id}
-            data-testid="file-row"
-            className="border-b hover:bg-accent max-xl:relative max-xl:flex max-xl:flex-wrap max-xl:gap-x-3 max-xl:py-2.5 max-xl:pl-12 xl:h-14"
-          >
+          <tr key={file.id} data-testid="file-row" className={ROW}>
             <td className="font-medium max-xl:w-full xl:px-2" title={file.name}>
               <div className="flex items-center gap-3.5">
                 <FileIcon
@@ -85,12 +124,30 @@ export function FileTable({ items, hideHead, foundText }: FileTableProps) {
   );
 }
 
-export function FileGrid({ items }: { items: FileItem[] }) {
+interface FileGridProps {
+  folders: FolderItem[];
+  items: FileItem[];
+}
+
+export function FileGrid({ folders, items }: FileGridProps) {
   return (
     <ul
       data-testid="files-grid"
       className="grid grid-cols-2 gap-x-4 gap-y-6 md:grid-cols-[repeat(auto-fill,minmax(10rem,1fr))] md:gap-x-5 lg:grid-cols-[repeat(auto-fill,minmax(13rem,1fr))]"
     >
+      {folders.map((folder) => (
+        <li key={folder.id} data-testid="folder-tile" className="relative min-w-0">
+          <div className="flex h-32 items-center justify-center rounded-xl bg-secondary md:h-40">
+            <FolderIcon className="size-20" />
+          </div>
+          <p className="mt-2.5 truncate font-medium">
+            <FolderLink folder={folder} />
+          </p>
+          <p className="truncate text-sm text-muted-foreground">
+            {formatFileCount(folder.file_count)}, {formatSize(folder.size)}
+          </p>
+        </li>
+      ))}
       {items.map((file) => (
         <li key={file.id} data-testid="file-tile" className="min-w-0">
           <div className="flex h-32 items-center justify-center rounded-xl bg-secondary md:h-40">

@@ -37,6 +37,9 @@ function serve() {
   server.use(
     http.get("*/api/v1/me", () => HttpResponse.json({ id: "u1", email: EMAIL })),
     http.get("*/api/v1/files", () => HttpResponse.json({ items: [] })),
+    http.get("*/api/v1/folders/root", () =>
+      HttpResponse.json({ breadcrumbs: [], folders: [], files: [] }),
+    ),
     http.post("*/api/v1/uploads", async ({ request }) => {
       const { name } = (await request.json()) as { name: string };
       if (name.startsWith("refused"))

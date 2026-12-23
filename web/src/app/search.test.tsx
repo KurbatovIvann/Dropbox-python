@@ -31,6 +31,9 @@ let answer: (q: string) => Response = () => HttpResponse.json({ items: [] });
 const server = setupServer(
   http.get("*/api/v1/me", () => HttpResponse.json({ id: "u1", email: "ann@example.com" })),
   http.get("*/api/v1/files", () => HttpResponse.json({ items: files })),
+  http.get("*/api/v1/folders/root", () =>
+    HttpResponse.json({ breadcrumbs: [], folders: [], files: files }),
+  ),
   http.get("*/api/v1/search", ({ request }) => {
     const q = new URL(request.url).searchParams.get("q") ?? "";
     asked.push(q);
