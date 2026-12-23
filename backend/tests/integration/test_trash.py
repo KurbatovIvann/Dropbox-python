@@ -1,8 +1,10 @@
-"""Trash against real Postgres and MinIO: groups, restore, delete, races (DRO-107)."""
+"""Trash against real Postgres and MinIO: groups, restore, delete, races (DRO-107), purge
+after 30 days (DRO-109)."""
 
 import asyncio
 import os
 import uuid
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from sqlalchemy import select, text
@@ -11,13 +13,15 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from dbx.core.config import Settings
 from dbx.core.db import get_engine
 from dbx.core.problems import ProblemError
+from dbx.jobs import sweep_uploads
 from dbx.repositories.models import Node, NodeKind, NodeStatus
 from dbx.repositories.nodes import NodeRepository
-from dbx.repositories.storage import S3Storage
+from dbx.repositories.storage import S3Storage, StorageError
 from dbx.repositories.users import UserRepository
 from dbx.services.folders import FolderService
 from dbx.services.search import SearchService
-from dbx.services.trash import TrashService
+from dbx.services.trash import KEEP_FOR, TrashService
+from dbx.services.trash_purge import PurgeReport, TrashPurger
 from tests.integration.test_uploads import Bucket, bucket
 
 __all__ = ["bucket"]  # fixture
@@ -59,6 +63,12 @@ class Drive:
         self.bucket.put(f"users/alice/{file_id}", b"x" * size)
         return file_id
 
+    async def trashed(self, node_id: uuid.UUID, days: int) -> uuid.UUID:
+        """Put it in trash that many days ago."""
+        at = datetime.now(UTC) - timedelta(days=days)
+        await TrashService(self.session, clock=lambda: at).put("alice", node_id)
+        return node_id
+
     async def used(self) -> int:
         user = await UserRepository(self.session).get_for_update("alice")
         await self.session.commit()
@@ -77,7 +87,7 @@ class Drive:
 @pytest.fixture
 async def drive(session: AsyncSession, bucket: Bucket, storage_settings: Settings) -> Drive:
     for name in ("alice", "bob"):
-        await UserRepository(session).get_or_create(name, f"{name}@example.com")
+        await UserRepository(session).create(name, f"{name}@example.com")
     await session.commit()
     return Drive(session, bucket, S3Storage.from_settings(storage_settings))
 
@@ -229,3 +239,79 @@ async def test_the_trash_columns_are_consistent(drive: Drive) -> None:
         )
     )
     assert bad == 0
+
+
+async def test_the_job_purges_what_is_over_30_days_old(
+    drive: Drive, storage_settings: Settings
+) -> None:
+    docs = await drive.folder("docs")
+    sub = await drive.folder("sub", docs)
+    along = await drive.file("along", sub, 1)
+    # Trashed on its own, later than its folder will expire: it has its own 30 days.
+    alone = await drive.trashed(await drive.file("alone", docs, 2), 29)
+    await drive.trashed(docs, 31)
+    recent = await drive.trashed(await drive.file("recent", None, 4), 29)
+    visible = await drive.file("visible", None, 8)
+
+    _, report = await sweep_uploads.sweep(storage_settings)
+
+    assert report == PurgeReport(expired=1, purged=1)
+    assert [drive.stored(f) for f in (along, alone, recent, visible)] == [False, True, True, True]
+    assert await drive.used() == 14
+    assert {i.item.id for i in await drive.trash.list_items("alice")} == {alone, recent}
+    assert (await drive.trash.restore("alice", alone)).parent_id is None
+    _, report = await sweep_uploads.sweep(storage_settings)
+    assert report == PurgeReport()
+
+
+async def test_a_storage_that_fails_keeps_the_item_until_the_next_run(
+    drive: Drive, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    file_id = await drive.trashed(await drive.file("old"), 31)
+
+    async def fail(key: str) -> None:
+        raise StorageError("down")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(drive.storage, "delete", fail)
+        report = await TrashPurger(drive.session, drive.storage).run()
+
+    assert report == PurgeReport(expired=1, unpurged=1)
+    assert (drive.stored(file_id), await drive.used()) == (True, 3)
+    assert len(await drive.trash.list_items("alice")) == 1
+
+    report = await TrashPurger(drive.session, drive.storage).run()
+    assert report == PurgeReport(expired=1, purged=1)
+    assert (drive.stored(file_id), await drive.used()) == (False, 0)
+
+
+async def test_a_restore_racing_the_purge_keeps_the_file_whole_or_loses_cleanly(
+    drive: Drive,
+) -> None:
+    factory = async_sessionmaker(get_engine(Settings()), expire_on_commit=False)
+
+    async def restore(file_id: uuid.UUID) -> int:
+        async with factory() as s:
+            try:
+                await TrashService(s).restore("alice", file_id)
+            except ProblemError as exc:
+                return exc.status
+            return 200
+
+    async def purge(file_id: uuid.UUID) -> bool:
+        async with factory() as s:
+            before = datetime.now(UTC) - KEEP_FOR
+            service = TrashService(s, drive.storage)
+            return await service.purge_expired("alice", file_id, before) is not None
+
+    for n in range(8):
+        file_id = await drive.trashed(await drive.file(f"f{n}"), 31)
+
+        if n % 2:
+            purged, status = await asyncio.gather(purge(file_id), restore(file_id))
+        else:
+            status, purged = await asyncio.gather(restore(file_id), purge(file_id))
+
+        assert purged == (status != 200)
+        assert drive.stored(file_id) == (status == 200)
+        assert await drive.used() == 3 * len(await drive.names())

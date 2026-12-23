@@ -145,7 +145,8 @@ describe("auth flow", () => {
   it("returns to /sign-in when the API rejects the refreshed token too", async () => {
     const seen = serveMe("unauthorized");
     sessionStorage.setItem("dbx-auth-mock-session", EMAIL);
-    renderAt("/");
+    // Not "/": that page asks for /me itself, and only the request below is counted.
+    renderAt("/recent");
     await screen.findByTestId("header-email");
 
     await act(() => apiFetch("/me"));

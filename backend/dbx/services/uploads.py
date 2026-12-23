@@ -24,9 +24,11 @@ from dbx.repositories.storage import ObjectStorage, S3Storage, StorageError, obj
 from dbx.repositories.users import UserRepository
 from dbx.services.files import FileInfo
 from dbx.services.nodes import check_place, validate_name
+from dbx.services.rate_limits import UPLOAD_STARTS, RateLimiter
 
 MAX_FILE_BYTES = 100 * 1024**2  # per file; bigger files need multipart (out of scope)
 GLOBAL_CAP_BYTES = 8 * 1024**3  # all users together, below the R2 free tier
+UNVERIFIED_CAP_BYTES = 2 * 1024**3  # all users with an unverified email together (ADR-011)
 UPLOAD_URL_TTL = timedelta(minutes=15)
 # Margin for clock skew between the app, the database (node.created_at) and storage.
 UPLOAD_URL_GRACE = timedelta(seconds=60)
@@ -68,6 +70,18 @@ def check_quota(user: User, size: int, global_total: int) -> None:
         raise ProblemError(507, detail="The service is out of storage space.")
 
 
+def check_unverified_pool(size: int, unverified_total: int) -> None:
+    """409 when accounts with an unverified email would together hold too much, so throwaway
+    accounts can never fill the space of everybody else."""
+    if unverified_total + size > UNVERIFIED_CAP_BYTES:
+        raise ProblemError(
+            409,
+            title="Verify your email to upload",
+            detail="Space for accounts without a verified email is used up. "
+            "Verify your email address to go on.",
+        )
+
+
 def _now() -> datetime:
     return datetime.now(UTC)
 
@@ -96,6 +110,7 @@ class UploadService:
         name = validate_name(name)
         content_type = normalize_content_type(content_type)
         check_size(size)
+        await RateLimiter(self._session, self._clock).use(UPLOAD_STARTS, user_id)
         users = UserRepository(self._session)
         await users.lock_global_quota()
         user = await users.get_for_update(user_id)
@@ -104,6 +119,8 @@ class UploadService:
         nodes = NodeRepository(self._session)
         await check_place(nodes, user_id, parent_id)
         check_quota(user, size, await users.total_bytes())
+        if not user.email_verified:
+            check_unverified_pool(size, await users.unverified_bytes())
         file_id = uuid.uuid4()
         key = object_key(user_id, file_id)
         node = Node(

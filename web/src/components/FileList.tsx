@@ -1,4 +1,5 @@
 import { Link } from "@tanstack/react-router";
+import type { ReactNode } from "react";
 
 import { FileIcon, FolderIcon } from "@/components/FileIcon";
 import type { FileItem, FolderItem } from "@/lib/api";
@@ -7,7 +8,10 @@ import { formatFileCount, formatSize, formatUploadedAt } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
 const ROW =
-  "relative border-b hover:bg-accent max-xl:flex max-xl:flex-wrap max-xl:gap-x-3 max-xl:py-2.5 max-xl:pl-12 xl:h-14";
+  "relative border-b hover:bg-accent max-xl:flex max-xl:flex-wrap max-xl:gap-x-2.5 max-xl:py-2.5 max-xl:pr-7 max-xl:pl-12 xl:h-14";
+/** Above the folder link that covers the row. */
+const MENU_CELL =
+  "z-1 max-xl:absolute max-xl:top-2 max-xl:-right-3 xl:relative xl:pl-2 xl:text-right";
 
 /** Covers the row or the tile it is in, so a click anywhere there opens the folder. */
 function FolderLink({ folder }: { folder: FolderItem }) {
@@ -23,10 +27,14 @@ function FolderLink({ folder }: { folder: FolderItem }) {
   );
 }
 
+/** The "…" button of an item. The features know what can be done with it. */
+export type RenderMenu = (item: FileItem | FolderItem) => ReactNode;
+
 interface FileTableProps {
   /** Come first. */
   folders?: FolderItem[];
   items: (FileItem & { folder?: { name: string } | null })[];
+  menu: RenderMenu;
   /** For a table under its own heading: the column names stay for screen readers only. */
   hideHead?: boolean;
   /** For search results: marks this text in the names and says which folder a file is in. */
@@ -37,7 +45,7 @@ interface FileTableProps {
  * One table for both widths: without room for columns, the size and the date drop under the name.
  * That is up to `xl`, because the sidebar takes its share from `md` on.
  */
-export function FileTable({ folders = [], items, hideHead, foundText }: FileTableProps) {
+export function FileTable({ folders = [], items, menu, hideHead, foundText }: FileTableProps) {
   return (
     <table className="w-full table-fixed max-xl:block" data-testid="files-table">
       <colgroup className="max-xl:hidden">
@@ -45,6 +53,7 @@ export function FileTable({ folders = [], items, hideHead, foundText }: FileTabl
         {foundText && <col className="w-44" />}
         <col className="w-28" />
         <col className="w-60" />
+        <col className="w-13" />
       </colgroup>
       <thead
         className={cn(
@@ -66,6 +75,9 @@ export function FileTable({ folders = [], items, hideHead, foundText }: FileTabl
           </th>
           <th scope="col" className="px-2 text-right font-medium">
             Added
+          </th>
+          <th scope="col">
+            <span className="sr-only">Actions</span>
           </th>
         </tr>
       </thead>
@@ -90,6 +102,7 @@ export function FileTable({ folders = [], items, hideHead, foundText }: FileTabl
                 {formatUploadedAt(folder.created_at)}
               </time>
             </td>
+            <td className={MENU_CELL}>{menu(folder)}</td>
           </tr>
         ))}
         {items.map((file) => (
@@ -117,6 +130,7 @@ export function FileTable({ folders = [], items, hideHead, foundText }: FileTabl
             <td className="text-muted-foreground max-xl:text-sm xl:px-2 xl:text-right">
               <time dateTime={file.created_at}>{formatUploadedAt(file.created_at)}</time>
             </td>
+            <td className={MENU_CELL}>{menu(file)}</td>
           </tr>
         ))}
       </tbody>
@@ -124,12 +138,16 @@ export function FileTable({ folders = [], items, hideHead, foundText }: FileTabl
   );
 }
 
+const TILE_NAME = "mt-2.5 truncate pr-11 font-medium";
+const TILE_MENU = "absolute -right-1.5 bottom-0 z-1";
+
 interface FileGridProps {
+  menu: RenderMenu;
   folders: FolderItem[];
   items: FileItem[];
 }
 
-export function FileGrid({ folders, items }: FileGridProps) {
+export function FileGrid({ folders, items, menu }: FileGridProps) {
   return (
     <ul
       data-testid="files-grid"
@@ -140,26 +158,28 @@ export function FileGrid({ folders, items }: FileGridProps) {
           <div className="flex h-32 items-center justify-center rounded-xl bg-secondary md:h-40">
             <FolderIcon className="size-20" />
           </div>
-          <p className="mt-2.5 truncate font-medium">
+          <p className={TILE_NAME}>
             <FolderLink folder={folder} />
           </p>
-          <p className="truncate text-sm text-muted-foreground">
+          <p className="truncate pr-11 text-sm text-muted-foreground">
             {formatFileCount(folder.file_count)}, {formatSize(folder.size)}
           </p>
+          <div className={TILE_MENU}>{menu(folder)}</div>
         </li>
       ))}
       {items.map((file) => (
-        <li key={file.id} data-testid="file-tile" className="min-w-0">
+        <li key={file.id} data-testid="file-tile" className="relative min-w-0">
           <div className="flex h-32 items-center justify-center rounded-xl bg-secondary md:h-40">
             <FileIcon kind={fileKind(file.name, file.content_type)} className="size-16" />
           </div>
-          <p className="mt-2.5 truncate font-medium" title={file.name}>
+          <p className={TILE_NAME} title={file.name}>
             {file.name}
           </p>
-          <p className="truncate text-sm text-muted-foreground">
+          <p className="truncate pr-11 text-sm text-muted-foreground">
             {formatSize(file.size)},{" "}
             <time dateTime={file.created_at}>{formatUploadedAt(file.created_at)}</time>
           </p>
+          <div className={TILE_MENU}>{menu(file)}</div>
         </li>
       ))}
     </ul>

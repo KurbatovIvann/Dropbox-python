@@ -20,6 +20,14 @@ from dbx.core.config import Settings, get_settings
 from dbx.repositories.models import User
 from tests.auth_helpers import AUDIENCE, ISSUER, JWKS_URL, FakeNeonAuth
 
+# What /me says besides who it is (ADR-011).
+NEW_ACCOUNT = {
+    "email_verified": True,
+    "quota_bytes": 250 * 1024**2,
+    "used_bytes": 0,
+    "reserved_bytes": 0,
+}
+
 pytestmark = pytest.mark.skipif(
     os.environ.get("DBX_INTEGRATION") != "1", reason="needs DBX_INTEGRATION=1 with Postgres"
 )
@@ -64,7 +72,7 @@ async def test_valid_token_returns_id_and_email_and_creates_the_row(
 
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("application/json")
-    assert response.json() == {"id": "sub-alice", "email": "alice@example.com"}
+    assert response.json() == {"id": "sub-alice", "email": "alice@example.com", **NEW_ACCOUNT}
     assert await count_users(session, "sub-alice") == 1
 
 
@@ -94,7 +102,10 @@ async def test_concurrent_first_calls_from_separate_clients_create_one_row(
     results = await asyncio.gather(*(call() for _ in range(20)))
 
     assert {status for status, _ in results} == {200}
-    assert all(body == {"id": "sub-race", "email": "alice@example.com"} for _, body in results)
+    assert all(
+        body == {"id": "sub-race", "email": "alice@example.com", **NEW_ACCOUNT}
+        for _, body in results
+    )
     assert await count_users(session) == 1
 
 

@@ -39,6 +39,38 @@ export function NewFolderIcon(props: IconProps) {
   );
 }
 
+export function MoreIcon(props: IconProps) {
+  return (
+    <Icon {...props} strokeWidth={2.5}>
+      <path d="M5 12h.01M12 12h.01M19 12h.01" />
+    </Icon>
+  );
+}
+
+export function RenameIcon(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <path d="M4 20l1-4L16.5 4.5a2.1 2.1 0 0 1 3 3L8 19z" />
+    </Icon>
+  );
+}
+
+export function TrashIcon(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <path d="M4.5 7h15M9.5 7V4.5h5V7M6.5 7l1 12.5h9l1-12.5M10.5 11v5M13.5 11v5" />
+    </Icon>
+  );
+}
+
+export function RestoreIcon(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <path d="M5 5v4.5h4.5M5.5 9.5A7.5 7.5 0 1 1 4.5 13" />
+    </Icon>
+  );
+}
+
 export function RecentIcon(props: IconProps) {
   return (
     <Icon {...props}>

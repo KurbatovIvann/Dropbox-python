@@ -1,7 +1,7 @@
 import { Link, useLocation } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 
-import { FilesIcon, LogoMark, RecentIcon, SignOutIcon } from "@/components/icons";
+import { FilesIcon, LogoMark, RecentIcon, SignOutIcon, TrashIcon } from "@/components/icons";
 import { ThemeSelect } from "@/components/ThemeSelect";
 import { Button } from "@/components/ui/button";
 
@@ -18,6 +18,7 @@ interface AppShellProps {
 const DESTINATIONS = [
   { to: "/", label: "Files", Icon: FilesIcon },
   { to: "/recent", label: "Recent", Icon: RecentIcon },
+  { to: "/trash", label: "Trash", Icon: TrashIcon },
 ] as const;
 
 /** Everything around a signed-in page: a sidebar on a wide screen, a top bar on a phone. */

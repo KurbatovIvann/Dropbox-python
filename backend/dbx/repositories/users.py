@@ -17,15 +17,15 @@ class UserRepository:
     async def get(self, user_id: str) -> User | None:
         return await self._session.get(User, user_id)
 
-    async def get_or_create(self, user_id: str, email: str) -> User:
-        """Insert the user if missing; safe under concurrent first requests."""
-        await self._session.execute(
+    async def create(self, user_id: str, email: str, *, email_verified: bool = False) -> bool:
+        """Insert the user; False when a concurrent first request has done it already."""
+        created = await self._session.scalar(
             insert(User)
-            .values(id=user_id, email=email)
+            .values(id=user_id, email=email, email_verified=email_verified)
             .on_conflict_do_nothing(index_elements=["id"])
+            .returning(User.id)
         )
-        # Just inserted or already present: exactly one row.
-        return (await self._session.scalars(select(User).where(User.id == user_id))).one()
+        return created is not None
 
     async def get_for_update(self, user_id: str) -> User | None:
         """The user row, locked until the transaction ends (quota changes go through it)."""
@@ -47,5 +47,14 @@ class UserRepository:
         """Used plus reserved bytes over all users."""
         total = await self._session.scalar(
             select(func.coalesce(func.sum(User.used_bytes + User.reserved_bytes), 0))
+        )
+        return int(total or 0)
+
+    async def unverified_bytes(self) -> int:
+        """Used plus reserved bytes over the users whose email is not verified."""
+        total = await self._session.scalar(
+            select(func.coalesce(func.sum(User.used_bytes + User.reserved_bytes), 0)).where(
+                User.email_verified.is_(False)
+            )
         )
         return int(total or 0)

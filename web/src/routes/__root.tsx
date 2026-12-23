@@ -5,11 +5,13 @@ import {
   redirect,
   useLocation,
   useMatch,
+  useMatches,
   useNavigate,
 } from "@tanstack/react-router";
 import { useCallback, useEffect } from "react";
 
 import { AppShell } from "@/components/AppShell";
+import { NoticeProvider } from "@/components/Notice";
 import { addUploadedFile, folderQuery } from "@/features/files/queries";
 import { searchQueryKey, searchText } from "@/features/search/queries";
 import { SearchBox } from "@/features/search/SearchBox";
@@ -18,6 +20,7 @@ import { UploadButton } from "@/features/upload/UploadButton";
 import { UploadTray } from "@/features/upload/UploadTray";
 import { useUploads } from "@/features/upload/use-uploads";
 import type { FileItem } from "@/lib/api";
+import { refreshSpace } from "@/lib/me";
 import { ensureSession, signOut, useAuthState } from "@/lib/auth";
 
 export interface RouterContext {
@@ -40,6 +43,10 @@ export const Route = createRootRouteWithContext<RouterContext>()({
 function RootLayout() {
   const auth = useAuthState();
   const { pathname } = useLocation();
+  // The location is already the next page while that one loads; this is the page on the screen.
+  const isShownPublic = useMatches({
+    select: (matches) => PUBLIC_PATHS.has(matches.at(-1)?.pathname ?? ""),
+  });
   const navigate = useNavigate();
   const isPublic = PUBLIC_PATHS.has(pathname);
 
@@ -51,6 +58,8 @@ function RootLayout() {
   if (auth.status === "signed-in" && !isPublic) {
     return <SignedInLayout key={auth.user.id} email={auth.user.email} />;
   }
+  // On the way to the sign-in page. Without a session the old page would only ask for data in vain.
+  if (auth.status === "signed-out" && !isShownPublic) return null;
   return <Outlet />;
 }
 
@@ -65,22 +74,25 @@ function SignedInLayout({ email }: { email: string }) {
     (file: FileItem) => {
       void addUploadedFile(queryClient, file);
       void queryClient.invalidateQueries({ queryKey: searchQueryKey });
+      void refreshSpace(queryClient);
     },
     [queryClient],
   );
   const uploads = useUploads(onUploaded, folderId);
 
   return (
-    <AppShell
-      email={email}
-      onSignOut={() => void signOut()}
-      action={<UploadButton uploads={uploads} />}
-      search={<Search />}
-    >
-      <Outlet />
-      <UploadTray uploads={uploads} />
-      <DropArea uploads={uploads} folderName={folder?.breadcrumbs.at(-1)?.name ?? "Files"} />
-    </AppShell>
+    <NoticeProvider>
+      <AppShell
+        email={email}
+        onSignOut={() => void signOut()}
+        action={<UploadButton uploads={uploads} />}
+        search={<Search />}
+      >
+        <Outlet />
+        <UploadTray uploads={uploads} />
+        <DropArea uploads={uploads} folderName={folder?.breadcrumbs.at(-1)?.name ?? "Files"} />
+      </AppShell>
+    </NoticeProvider>
   );
 }
 
