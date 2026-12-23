@@ -106,7 +106,7 @@ describe("apiFetch", () => {
     const adapter = fakeAdapter();
     recordAuthHeaders(() =>
       HttpResponse.json(
-        { title: "Forbidden", status: 403, detail: "This account is not invited." },
+        { title: "Forbidden", status: 403, detail: "This is not yours." },
         { status: 403, headers: { "Content-Type": "application/problem+json" } },
       ),
     );
@@ -114,7 +114,7 @@ describe("apiFetch", () => {
     const error = await apiJson("/me").catch((e: unknown) => e);
 
     expect(error).toBeInstanceOf(ApiError);
-    expect(error).toMatchObject({ status: 403, detail: "This account is not invited." });
+    expect(error).toMatchObject({ status: 403, detail: "This is not yours." });
     expect(adapter.signOut).not.toHaveBeenCalled();
   });
 

@@ -60,7 +60,7 @@ export function SignUpPage() {
   return (
     <AuthScreen
       title="Create an account"
-      description="Sign-up is open to invited emails only."
+      description="250 MB of space, files up to 100 MB each. No code, no waiting."
       footer={footer}
     >
       <form
