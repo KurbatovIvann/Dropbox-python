@@ -1,4 +1,4 @@
-import type { QueryClient } from "@tanstack/react-query";
+import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import {
   createRootRouteWithContext,
   Outlet,
@@ -6,9 +6,15 @@ import {
   useLocation,
   useNavigate,
 } from "@tanstack/react-router";
-import { useEffect } from "react";
+import { useCallback, useEffect } from "react";
 
 import { AppShell } from "@/components/AppShell";
+import { addUploadedFile } from "@/features/files/queries";
+import { DropArea } from "@/features/upload/DropArea";
+import { UploadButton } from "@/features/upload/UploadButton";
+import { UploadTray } from "@/features/upload/UploadTray";
+import { useUploads } from "@/features/upload/use-uploads";
+import type { FileItem } from "@/lib/api";
 import { ensureSession, signOut, useAuthState } from "@/lib/auth";
 
 export interface RouterContext {
@@ -40,11 +46,29 @@ function RootLayout() {
   }, [auth.status, isPublic, navigate]);
 
   if (auth.status === "signed-in" && !isPublic) {
-    return (
-      <AppShell email={auth.user.email} onSignOut={() => void signOut()}>
-        <Outlet />
-      </AppShell>
-    );
+    return <SignedInLayout key={auth.user.id} email={auth.user.email} />;
   }
   return <Outlet />;
+}
+
+/** Holds the uploads, so they go on while the person moves between pages. */
+function SignedInLayout({ email }: { email: string }) {
+  const queryClient = useQueryClient();
+  const onUploaded = useCallback(
+    (file: FileItem) => void addUploadedFile(queryClient, file),
+    [queryClient],
+  );
+  const uploads = useUploads(onUploaded);
+
+  return (
+    <AppShell
+      email={email}
+      onSignOut={() => void signOut()}
+      action={<UploadButton uploads={uploads} />}
+    >
+      <Outlet />
+      <UploadTray uploads={uploads} />
+      <DropArea uploads={uploads} />
+    </AppShell>
+  );
 }

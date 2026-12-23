@@ -13,15 +13,17 @@ interface UploadTicket {
  */
 export async function uploadFile(
   file: File,
-  onProgress: (fraction: number) => void,
+  { signal, onProgress }: { signal: AbortSignal; onProgress: (fraction: number) => void },
 ): Promise<FileItem> {
   const ticket = await apiJson<UploadTicket>("/uploads", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ name: file.name, size: file.size, content_type: file.type }),
+    signal,
   });
-  await putToStorage(ticket.upload_url, file, { headers: ticket.headers, onProgress });
+  await putToStorage(ticket.upload_url, file, { headers: ticket.headers, onProgress, signal });
   return apiJson<FileItem>(`/uploads/${encodeURIComponent(ticket.file_id)}/complete`, {
     method: "POST",
+    signal,
   });
 }
