@@ -1,6 +1,7 @@
-"""FileService.delete with in-memory repositories and storage (DRO-61)."""
+"""FileService delete (DRO-61) and download (DRO-80) with in-memory repositories and storage."""
 
 import uuid
+from datetime import timedelta
 from typing import Any
 
 import pytest
@@ -204,3 +205,90 @@ async def test_delete_without_storage_is_503_and_changes_nothing(
 
     assert exc.status == 503
     assert db.nodes[file_id].deleted_at is None
+
+
+# ---------------------------------------------------------------- download (DRO-80)
+
+
+async def test_download_signs_a_get_for_5_minutes_under_the_original_name(
+    service: FileService, db: FakeSession, storage: FakeStorage
+) -> None:
+    file_id = add_file(db, storage)
+    db.nodes[file_id].name = "Отчёт 2026 «финал».pdf"
+
+    link = await service.download("alice", file_id)
+
+    key = object_key("alice", file_id)
+    assert link.url == f"https://storage.test/{key}?get-sig"
+    assert link.expires_at == NOW + timedelta(minutes=5)
+    assert storage.presigned_gets == [(key, "Отчёт 2026 «финал».pdf", timedelta(minutes=5))]
+    assert db.commits == 0  # a read: nothing changes
+
+
+async def test_download_of_another_users_file_is_404_like_an_unknown_id(
+    service: FileService, db: FakeSession, storage: FakeStorage
+) -> None:
+    theirs = await problem(service.download("alice", add_file(db, storage, owner="bob")))
+    unknown = await problem(service.download("alice", uuid.uuid4()))
+
+    assert (theirs.status, theirs.detail) == (unknown.status, unknown.detail)
+    assert (theirs.status, theirs.detail) == (404, "File not found.")
+    assert storage.presigned_gets == []
+
+
+async def test_download_of_a_pending_upload_is_404(
+    service: FileService, db: FakeSession, storage: FakeStorage
+) -> None:
+    file_id = add_file(db, storage, status=NodeStatus.PENDING)
+
+    exc = await problem(service.download("alice", file_id))
+
+    assert (exc.status, exc.detail) == (404, "File not found.")
+    assert storage.presigned_gets == []
+
+
+async def test_download_of_a_deleted_file_is_404(
+    service: FileService, db: FakeSession, storage: FakeStorage
+) -> None:
+    file_id = add_file(db, storage)
+    await service.delete("alice", file_id)
+
+    exc = await problem(service.download("alice", file_id))
+
+    assert (exc.status, exc.detail) == (404, "File not found.")
+
+
+async def test_download_of_a_trashed_file_is_404(
+    service: FileService, db: FakeSession, storage: FakeStorage
+) -> None:
+    file_id = add_file(db, storage)
+    db.nodes[file_id].trashed_at = NOW
+
+    exc = await problem(service.download("alice", file_id))
+
+    assert exc.status == 404
+
+
+async def test_download_of_a_folder_is_404(service: FileService, db: FakeSession) -> None:
+    folder = Node(
+        id=uuid.uuid4(),
+        owner_id="alice",
+        kind=NodeKind.FOLDER,
+        name="d",
+        size=0,
+        status=NodeStatus.READY,
+        created_at=NOW,
+    )
+    db.nodes[folder.id] = folder
+
+    exc = await problem(service.download("alice", folder.id))
+
+    assert exc.status == 404
+
+
+async def test_download_without_storage_is_503(db: FakeSession, storage: FakeStorage) -> None:
+    file_id = add_file(db, storage)
+
+    exc = await problem(FileService(db).download("alice", file_id))  # type: ignore[arg-type]
+
+    assert exc.status == 503
