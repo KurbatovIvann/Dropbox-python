@@ -40,11 +40,21 @@ const FILES: FileItem[] = [
   },
 ];
 
+/** Files at the top level, as the list of all files and as the contents of the root. */
+function serve(files: () => FileItem[]) {
+  server.use(
+    http.get("*/api/v1/files", () => HttpResponse.json({ items: files() })),
+    http.get("*/api/v1/folders/root", () =>
+      HttpResponse.json({ breadcrumbs: [], folders: [], files: files() }),
+    ),
+  );
+}
+
 function renderPage() {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(
     <QueryClientProvider client={queryClient}>
-      <FilesPage actions={<button type="button">Upload</button>} />
+      <FilesPage />
     </QueryClientProvider>,
   );
   return { queryClient, user: userEvent.setup() };
@@ -58,7 +68,7 @@ beforeEach(() => {
 
 describe("FilesPage", () => {
   it("shows a skeleton while loading, then the files in API order", async () => {
-    server.use(http.get("*/api/v1/files", () => HttpResponse.json({ items: FILES })));
+    serve(() => FILES);
     renderPage();
 
     expect(screen.getByTestId("files-skeleton")).toBeInTheDocument();
@@ -75,10 +85,11 @@ describe("FilesPage", () => {
 
   it("sends the bearer token", async () => {
     let auth: string | null = null;
+    serve(() => []);
     server.use(
-      http.get("*/api/v1/files", ({ request }) => {
+      http.get("*/api/v1/folders/root", ({ request }) => {
         auth = request.headers.get("Authorization");
-        return HttpResponse.json({ items: [] });
+        return HttpResponse.json({ breadcrumbs: [], folders: [], files: [] });
       }),
     );
     renderPage();
@@ -88,23 +99,24 @@ describe("FilesPage", () => {
   });
 
   it("shows the empty state with the actions still there", async () => {
-    server.use(http.get("*/api/v1/files", () => HttpResponse.json({ items: [] })));
+    serve(() => []);
     renderPage();
 
     expect(await screen.findByText("No files yet")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Upload" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "New folder" })).toBeInTheDocument();
   });
 
   it("shows an error with Retry, and Retry loads the list", async () => {
     let fail = true;
+    serve(() => FILES);
     server.use(
-      http.get("*/api/v1/files", () =>
+      http.get("*/api/v1/folders/root", () =>
         fail
           ? HttpResponse.json(
               { title: "Service Unavailable", status: 503, detail: "Database is down." },
               { status: 503, headers: { "Content-Type": "application/problem+json" } },
             )
-          : HttpResponse.json({ items: FILES }),
+          : HttpResponse.json({ breadcrumbs: [], folders: [], files: FILES }),
       ),
     );
     const { user } = renderPage();
@@ -120,7 +132,7 @@ describe("FilesPage", () => {
   });
 
   it("puts an uploaded file on top at once", async () => {
-    server.use(http.get("*/api/v1/files", () => HttpResponse.json({ items: FILES })));
+    serve(() => FILES);
     const { queryClient } = renderPage();
     await screen.findAllByTestId("file-row");
 
@@ -133,12 +145,12 @@ describe("FilesPage", () => {
 
   it("sums up the files, in the singular for one", async () => {
     let items = FILES;
-    server.use(http.get("*/api/v1/files", () => HttpResponse.json({ items })));
+    serve(() => items);
     const { queryClient } = renderPage();
     expect(await screen.findByTestId("files-summary")).toHaveTextContent("2 files, 2.3 MB");
 
     items = FILES.slice(1);
-    await queryClient.invalidateQueries({ queryKey: filesQueryKey });
+    await queryClient.invalidateQueries();
 
     await waitFor(() => {
       expect(screen.getByTestId("files-summary")).toHaveTextContent("1 file, 1.0 KB");
@@ -146,7 +158,7 @@ describe("FilesPage", () => {
   });
 
   it("shows no summary and no strip without files", async () => {
-    server.use(http.get("*/api/v1/files", () => HttpResponse.json({ items: [] })));
+    serve(() => []);
     renderPage();
     await screen.findByText("No files yet");
 
@@ -156,7 +168,7 @@ describe("FilesPage", () => {
 
   it("narrows the list to one kind, and a second click shows everything", async () => {
     const photo = { ...FILES[0], id: "f3", name: "ridge.png" } as FileItem;
-    server.use(http.get("*/api/v1/files", () => HttpResponse.json({ items: [...FILES, photo] })));
+    serve(() => [...FILES, photo]);
     const { user } = renderPage();
     const images = await screen.findByRole("button", { name: "Images 2.3 MB" });
     expect(screen.getByRole("img", { name: /Images 2\.3 MB, Documents 2\.3 MB/ })).toBeVisible();
@@ -173,12 +185,12 @@ describe("FilesPage", () => {
   it("shows everything again when the last file of the chosen kind is gone", async () => {
     const photo = { ...FILES[0], id: "f3", name: "ridge.png" } as FileItem;
     let items = [...FILES, photo];
-    server.use(http.get("*/api/v1/files", () => HttpResponse.json({ items })));
+    serve(() => items);
     const { queryClient, user } = renderPage();
     await user.click(await screen.findByRole("button", { name: /^Images/ }));
 
     items = FILES;
-    await queryClient.invalidateQueries({ queryKey: filesQueryKey });
+    await queryClient.invalidateQueries();
 
     await waitFor(() => {
       expect(screen.getAllByTestId("file-row")).toHaveLength(2);
@@ -186,7 +198,7 @@ describe("FilesPage", () => {
   });
 
   it("switches to the grid and remembers it", async () => {
-    server.use(http.get("*/api/v1/files", () => HttpResponse.json({ items: FILES })));
+    serve(() => FILES);
     const { user } = renderPage();
     await user.click(await screen.findByRole("button", { name: "Grid view" }));
     expect(screen.getAllByTestId("file-tile")).toHaveLength(2);

@@ -12,6 +12,11 @@ export function formatSize(bytes: number): string {
   return `${value.toFixed(digits)} ${UNITS[unit] ?? "B"}`;
 }
 
+/** "1 file", "5 files" */
+export function formatFileCount(count: number): string {
+  return `${String(count)} ${count === 1 ? "file" : "files"}`;
+}
+
 const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 
 /** An ISO timestamp in the user's locale and time zone, e.g. "Dec 13, 2026, 10:15 AM". */

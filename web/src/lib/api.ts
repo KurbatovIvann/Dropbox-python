@@ -69,6 +69,18 @@ export interface FileItem {
   size: number;
   content_type: string | null;
   created_at: string;
+  /** The folder it is in; null at the top level. */
+  parent_id?: string | null;
+}
+
+/** A folder as the API returns it. The count and the size cover everything below it. */
+export interface FolderItem {
+  id: string;
+  name: string;
+  parent_id: string | null;
+  created_at: string;
+  file_count: number;
+  size: number;
 }
 
 /** A storage PUT that did not succeed: `status` is 0 for a network or CORS failure. */

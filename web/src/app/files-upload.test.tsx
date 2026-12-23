@@ -62,6 +62,9 @@ function serveUploads(
   const calls: Calls = { start: [], put: [], complete: [], cancel: [] };
   server.use(
     http.get("*/api/v1/files", () => HttpResponse.json({ items: [...files] })),
+    http.get("*/api/v1/folders/root", () =>
+      HttpResponse.json({ breadcrumbs: [], folders: [], files: [...files] }),
+    ),
     http.post("*/api/v1/uploads", async ({ request }) => {
       const body = (await request.json()) as Calls["start"][number];
       calls.start.push(body);

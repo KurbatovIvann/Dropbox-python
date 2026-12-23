@@ -15,6 +15,9 @@ const EMAIL = "ann@example.com";
 const server = setupServer(
   http.get("*/api/v1/me", () => HttpResponse.json({ id: "u1", email: EMAIL })),
   http.get("*/api/v1/files", () => HttpResponse.json({ items: [] })),
+  http.get("*/api/v1/folders/root", () =>
+    HttpResponse.json({ breadcrumbs: [], folders: [], files: [] }),
+  ),
 );
 beforeAll(() => {
   server.listen({ onUnhandledFrame: "error" });
