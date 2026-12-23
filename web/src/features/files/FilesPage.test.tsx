@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, within } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw/http";
 import { setupServer } from "msw/node";
@@ -51,6 +51,7 @@ function renderPage() {
 }
 
 beforeEach(() => {
+  localStorage.clear();
   sessionStorage.setItem("dbx-auth-mock-session", "ann@example.com");
   setAuthAdapter(createMockAuthAdapter(sessionStorage));
 });
@@ -128,5 +129,76 @@ describe("FilesPage", () => {
 
     expect(queryClient.getQueryData<FileItem[]>(filesQueryKey)?.[0]?.name).toBe("new.png");
     await pending;
+  });
+
+  it("sums up the files, in the singular for one", async () => {
+    let items = FILES;
+    server.use(http.get("*/api/v1/files", () => HttpResponse.json({ items })));
+    const { queryClient } = renderPage();
+    expect(await screen.findByTestId("files-summary")).toHaveTextContent("2 files, 2.3 MB");
+
+    items = FILES.slice(1);
+    await queryClient.invalidateQueries({ queryKey: filesQueryKey });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("files-summary")).toHaveTextContent("1 file, 1.0 KB");
+    });
+  });
+
+  it("shows no summary and no strip without files", async () => {
+    server.use(http.get("*/api/v1/files", () => HttpResponse.json({ items: [] })));
+    renderPage();
+    await screen.findByText("No files yet");
+
+    expect(screen.queryByTestId("files-summary")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("storage-strip")).not.toBeInTheDocument();
+  });
+
+  it("narrows the list to one kind, and a second click shows everything", async () => {
+    const photo = { ...FILES[0], id: "f3", name: "ridge.png" } as FileItem;
+    server.use(http.get("*/api/v1/files", () => HttpResponse.json({ items: [...FILES, photo] })));
+    const { user } = renderPage();
+    const images = await screen.findByRole("button", { name: "Images 2.3 MB" });
+    expect(screen.getByRole("img", { name: /Images 2\.3 MB, Documents 2\.3 MB/ })).toBeVisible();
+
+    await user.click(images);
+    expect(images).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getAllByTestId("file-row")).toHaveLength(1);
+    expect(screen.getByTestId("file-row")).toHaveTextContent("ridge.png");
+
+    await user.click(images);
+    expect(screen.getAllByTestId("file-row")).toHaveLength(3);
+  });
+
+  it("shows everything again when the last file of the chosen kind is gone", async () => {
+    const photo = { ...FILES[0], id: "f3", name: "ridge.png" } as FileItem;
+    let items = [...FILES, photo];
+    server.use(http.get("*/api/v1/files", () => HttpResponse.json({ items })));
+    const { queryClient, user } = renderPage();
+    await user.click(await screen.findByRole("button", { name: /^Images/ }));
+
+    items = FILES;
+    await queryClient.invalidateQueries({ queryKey: filesQueryKey });
+
+    await waitFor(() => {
+      expect(screen.getAllByTestId("file-row")).toHaveLength(2);
+    });
+  });
+
+  it("switches to the grid and remembers it", async () => {
+    server.use(http.get("*/api/v1/files", () => HttpResponse.json({ items: FILES })));
+    const { user } = renderPage();
+    await user.click(await screen.findByRole("button", { name: "Grid view" }));
+    expect(screen.getAllByTestId("file-tile")).toHaveLength(2);
+    expect(screen.queryByTestId("files-table")).not.toBeInTheDocument();
+
+    cleanup();
+    renderPage();
+
+    expect(await screen.findAllByTestId("file-tile")).toHaveLength(2);
+    expect(screen.getByRole("button", { name: "Grid view" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
   });
 });

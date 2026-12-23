@@ -1,12 +1,17 @@
 import { useQuery } from "@tanstack/react-query";
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 
-import { Alert } from "@/components/ui/alert";
-import { Button } from "@/components/ui/button";
-import { ApiError, type FileItem } from "@/lib/api";
+import { GridIcon, ListIcon } from "@/components/icons";
+import type { FileItem } from "@/lib/api";
+import { fileKind, type FileKind } from "@/lib/file-kind";
+import { readChoice, saveChoice } from "@/lib/stored-choice";
 
-import { formatSize, formatUploadedAt } from "./format";
+import { FileGrid, FileTable } from "./FileList";
+import { formatSize } from "./format";
 import { filesQuery } from "./queries";
+import { FilesSkeleton, LoadFailed, NoFiles } from "./states";
+import { groupByKind } from "./storage-strip";
+import { StorageStrip } from "./StorageStrip";
 
 interface FilesPageProps {
   /** Toolbar next to the heading, e.g. the Upload button. */
@@ -15,101 +20,93 @@ interface FilesPageProps {
   status?: ReactNode;
 }
 
+const VIEWS = ["list", "grid"] as const;
+type View = (typeof VIEWS)[number];
+const VIEW_KEY = "komora-files-view";
+
 /** `/`: the signed-in user's files, newest first (the API already sorts them). */
 export function FilesPage({ actions, status }: FilesPageProps) {
+  const files = useQuery(filesQuery);
+  const [view, setView] = useState(() => readChoice<View>(VIEW_KEY, VIEWS, "list"));
+  const items = files.data ?? [];
+  const hasFiles = files.isSuccess && items.length > 0;
+
+  function changeView(next: View) {
+    saveChoice(VIEW_KEY, next);
+    setView(next);
+  }
+
   return (
-    <main className="mx-auto flex max-w-4xl flex-col gap-6 px-6 py-10">
+    <main className="flex min-h-[calc(100dvh-3.75rem)] min-w-0 flex-col gap-6 px-5 py-6 md:min-h-dvh md:px-10 md:py-8">
       <div className="flex items-center justify-between gap-4">
-        <h1 className="text-2xl font-semibold tracking-tight">My files</h1>
-        {actions}
+        <div className="flex min-w-0 gap-x-4 max-md:flex-col md:items-baseline">
+          <h1 className="font-display text-4xl font-semibold tracking-tight">Files</h1>
+          {hasFiles && <Summary items={items} />}
+        </div>
+        <div className="flex items-center gap-2">
+          {hasFiles && <ViewSwitch view={view} onChange={changeView} />}
+          {actions}
+        </div>
       </div>
       {status}
-      <FileListSection />
+      {files.isPending && <FilesSkeleton />}
+      {files.isError && (
+        <LoadFailed
+          error={files.error}
+          retrying={files.isFetching}
+          onRetry={() => void files.refetch()}
+        />
+      )}
+      {files.isSuccess && !hasFiles && <NoFiles />}
+      {hasFiles && <Files items={items} view={view} />}
     </main>
   );
 }
 
-function FileListSection() {
-  const files = useQuery(filesQuery);
-
-  if (files.isPending) return <FilesSkeleton />;
-  if (files.isError) {
-    return (
-      <Alert data-testid="files-error" className="flex items-center justify-between gap-4">
-        <span>{loadErrorMessage(files.error)}</span>
-        <Button
-          variant="outline"
-          size="sm"
-          data-testid="files-retry"
-          disabled={files.isFetching}
-          onClick={() => void files.refetch()}
-        >
-          Retry
-        </Button>
-      </Alert>
-    );
-  }
-  if (files.data.length === 0) {
-    return (
-      <p className="rounded-lg border border-dashed px-6 py-12 text-center text-muted-foreground">
-        No files yet
-      </p>
-    );
-  }
-  return <FileTable items={files.data} />;
-}
-
-function loadErrorMessage(error: Error): string {
-  const reason = error instanceof ApiError && error.detail ? ` ${error.detail}` : "";
-  return `Could not load your files.${reason}`;
-}
-
-function FilesSkeleton() {
+function Summary({ items }: { items: FileItem[] }) {
+  const size = items.reduce((sum, file) => sum + file.size, 0);
   return (
-    <div
-      role="status"
-      aria-label="Loading files"
-      data-testid="files-skeleton"
-      className="flex flex-col gap-2"
-    >
-      {[0, 1, 2].map((row) => (
-        <div key={row} className="h-10 animate-pulse rounded-md bg-muted" />
+    <p className="text-muted-foreground tabular-nums" data-testid="files-summary">
+      {items.length} {items.length === 1 ? "file" : "files"}, {formatSize(size)}
+    </p>
+  );
+}
+
+function ViewSwitch({ view, onChange }: { view: View; onChange: (view: View) => void }) {
+  return (
+    <div role="group" aria-label="View" className="flex rounded-lg border">
+      {VIEWS.map((option) => (
+        <button
+          key={option}
+          type="button"
+          aria-label={option === "list" ? "List view" : "Grid view"}
+          aria-pressed={view === option}
+          data-testid={`view-${option}`}
+          className="flex size-11 items-center justify-center rounded-[0.5625rem] outline-none hover:bg-accent focus-visible:ring-[3px] focus-visible:ring-ring aria-pressed:bg-selected"
+          onClick={() => {
+            onChange(option);
+          }}
+        >
+          {option === "list" ? <ListIcon /> : <GridIcon />}
+        </button>
       ))}
     </div>
   );
 }
 
-function FileTable({ items }: { items: FileItem[] }) {
+function Files({ items, view }: { items: FileItem[]; view: View }) {
+  const [chosen, setChosen] = useState<FileKind | null>(null);
+  const groups = groupByKind(items);
+  // The last file of the chosen kind may be gone: then show everything again.
+  const selected = groups.some((group) => group.kind === chosen) ? chosen : null;
+  const shown = selected
+    ? items.filter((file) => fileKind(file.name, file.content_type) === selected)
+    : items;
+
   return (
-    <table className="w-full table-fixed text-sm" data-testid="files-table">
-      <thead className="border-b text-left text-muted-foreground">
-        <tr>
-          <th scope="col" className="py-2 font-medium">
-            Name
-          </th>
-          <th scope="col" className="w-28 py-2 text-right font-medium">
-            Size
-          </th>
-          <th scope="col" className="w-56 py-2 pl-6 text-right font-medium">
-            Uploaded
-          </th>
-        </tr>
-      </thead>
-      <tbody>
-        {items.map((file) => (
-          <tr key={file.id} className="border-b last:border-0" data-testid="file-row">
-            <td className="truncate py-2 pr-4" title={file.name}>
-              {file.name}
-            </td>
-            <td className="py-2 text-right whitespace-nowrap tabular-nums">
-              {formatSize(file.size)}
-            </td>
-            <td className="py-2 pl-6 text-right whitespace-nowrap text-muted-foreground">
-              <time dateTime={file.created_at}>{formatUploadedAt(file.created_at)}</time>
-            </td>
-          </tr>
-        ))}
-      </tbody>
-    </table>
+    <>
+      <StorageStrip groups={groups} selected={selected} onSelect={setChosen} />
+      {view === "list" ? <FileTable items={shown} /> : <FileGrid items={shown} />}
+    </>
   );
 }

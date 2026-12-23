@@ -22,6 +22,8 @@
     "check": "pnpm format:check && pnpm lint && pnpm typecheck && pnpm test"
   },
   "dependencies": {
+    "@fontsource-variable/geologica": "5.3.1",
+    "@fontsource-variable/onest": "5.3.2",
     "@radix-ui/react-slot": "^1.5.3",
     "@tanstack/react-query": "^5.108.7",
     "@tanstack/react-router": "^1.171.0",

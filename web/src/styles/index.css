@@ -1,48 +1,58 @@
+@import "@fontsource-variable/geologica";
+@import "@fontsource-variable/onest";
 @import "tailwindcss";
 
 @custom-variant dark (&:is(.dark *));
 
-/* shadcn/ui theme tokens (neutral base colour). */
+/* Komora tokens (DRO-96, mockup "Colour and type"), under the names shadcn/ui expects. */
 :root {
+  color-scheme: light;
   --radius: 0.625rem;
-  --background: oklch(1 0 0);
-  --foreground: oklch(0.145 0 0);
-  --card: oklch(1 0 0);
-  --card-foreground: oklch(0.145 0 0);
-  --primary: oklch(0.205 0 0);
-  --primary-foreground: oklch(0.985 0 0);
-  --secondary: oklch(0.97 0 0);
-  --secondary-foreground: oklch(0.205 0 0);
-  --muted: oklch(0.97 0 0);
-  --muted-foreground: oklch(0.556 0 0);
-  --accent: oklch(0.97 0 0);
-  --accent-foreground: oklch(0.205 0 0);
-  --destructive: oklch(0.577 0.245 27.325);
-  --border: oklch(0.922 0 0);
-  --input: oklch(0.922 0 0);
-  --ring: oklch(0.708 0 0);
+  --background: #ffffff;
+  --foreground: #241a2d;
+  --card: #ffffff;
+  --card-foreground: #241a2d;
+  --primary: #ffc233;
+  --primary-foreground: #241a2d;
+  --secondary: #f5f2f7;
+  --secondary-foreground: #241a2d;
+  --muted: #eae5ee;
+  --muted-foreground: #665b6f;
+  --accent: #efeaf2;
+  --accent-foreground: #241a2d;
+  --selected: #fff1cc;
+  --sidebar: #f5f2f7;
+  --destructive: #b3261e;
+  --border: #e4dee8;
+  --input: #857a8e;
+  --ring: #6d5a80;
 }
 
 .dark {
-  --background: oklch(0.145 0 0);
-  --foreground: oklch(0.985 0 0);
-  --card: oklch(0.205 0 0);
-  --card-foreground: oklch(0.985 0 0);
-  --primary: oklch(0.922 0 0);
-  --primary-foreground: oklch(0.205 0 0);
-  --secondary: oklch(0.269 0 0);
-  --secondary-foreground: oklch(0.985 0 0);
-  --muted: oklch(0.269 0 0);
-  --muted-foreground: oklch(0.708 0 0);
-  --accent: oklch(0.269 0 0);
-  --accent-foreground: oklch(0.985 0 0);
-  --destructive: oklch(0.704 0.191 22.216);
-  --border: oklch(1 0 0 / 10%);
-  --input: oklch(1 0 0 / 15%);
-  --ring: oklch(0.556 0 0);
+  color-scheme: dark;
+  --background: #19131e;
+  --foreground: #f4eff7;
+  --card: #241c2b;
+  --card-foreground: #f4eff7;
+  --primary: #ffc233;
+  --primary-foreground: #241a2d;
+  --secondary: #241c2b;
+  --secondary-foreground: #f4eff7;
+  --muted: #2f2638;
+  --muted-foreground: #b0a5b9;
+  --accent: #2a2132;
+  --accent-foreground: #f4eff7;
+  --selected: #40331a;
+  --sidebar: #120d16;
+  --destructive: #ff9c93;
+  --border: #372d40;
+  --input: #82758d;
+  --ring: #c9b6d9;
 }
 
 @theme inline {
+  --font-sans: "Onest Variable", system-ui, sans-serif;
+  --font-display: "Geologica Variable", "Onest Variable", system-ui, sans-serif;
   --radius-sm: calc(var(--radius) - 4px);
   --radius-md: calc(var(--radius) - 2px);
   --radius-lg: var(--radius);
@@ -59,15 +69,28 @@
   --color-muted-foreground: var(--muted-foreground);
   --color-accent: var(--accent);
   --color-accent-foreground: var(--accent-foreground);
+  --color-selected: var(--selected);
+  --color-sidebar: var(--sidebar);
   --color-destructive: var(--destructive);
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);
+  /* The same in both themes. */
+  --color-kind-image: #e5487a;
+  --color-kind-document: #4f62d9;
+  --color-kind-sheet: #1f8f6a;
+  --color-kind-video: #ef7d32;
+  --color-kind-audio: #1aa3bd;
+  --color-kind-archive: #83778d;
+  --color-kind-other: #b3a7bc;
+  --color-folder: #ffc233;
+  --color-folder-back: #d99a10;
+  --color-avatar: #b52a59;
 }
 
 @layer base {
   * {
-    @apply border-border outline-ring/50;
+    @apply border-border outline-ring;
   }
   body {
     @apply bg-background text-foreground antialiased;

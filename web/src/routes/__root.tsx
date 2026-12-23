@@ -8,7 +8,7 @@ import {
 } from "@tanstack/react-router";
 import { useEffect } from "react";
 
-import { AppHeader } from "@/features/auth/AppHeader";
+import { AppShell } from "@/components/AppShell";
 import { ensureSession, signOut, useAuthState } from "@/lib/auth";
 
 export interface RouterContext {
@@ -39,12 +39,12 @@ function RootLayout() {
     if (auth.status === "signed-out" && !isPublic) void navigate({ to: "/sign-in" });
   }, [auth.status, isPublic, navigate]);
 
-  return (
-    <div className="min-h-dvh">
-      {auth.status === "signed-in" && !isPublic && (
-        <AppHeader email={auth.user.email} onSignOut={() => void signOut()} />
-      )}
-      <Outlet />
-    </div>
-  );
+  if (auth.status === "signed-in" && !isPublic) {
+    return (
+      <AppShell email={auth.user.email} onSignOut={() => void signOut()}>
+        <Outlet />
+      </AppShell>
+    );
+  }
+  return <Outlet />;
 }
