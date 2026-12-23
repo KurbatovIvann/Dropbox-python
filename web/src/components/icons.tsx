@@ -31,6 +31,14 @@ export function FilesIcon(props: IconProps) {
   );
 }
 
+export function NewFolderIcon(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <path d="M3 7.5A2.5 2.5 0 0 1 5.5 5H9l2.5 3h7A2.5 2.5 0 0 1 21 10.5v6a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 16.5zM12 11v5M9.5 13.5h5" />
+    </Icon>
+  );
+}
+
 export function RecentIcon(props: IconProps) {
   return (
     <Icon {...props}>

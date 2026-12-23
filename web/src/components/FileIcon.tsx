@@ -48,3 +48,15 @@ export function FileIcon({ kind, className }: { kind: FileKind; className?: stri
     </svg>
   );
 }
+
+export function FolderIcon({ className }: { className?: string }) {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 32 36" className={cn("size-9 shrink-0", className)}>
+      <path
+        d="M2 10a3 3 0 0 1 3-3h7l3 4h12a3 3 0 0 1 3 3v13a3 3 0 0 1-3 3H5a3 3 0 0 1-3-3z"
+        className="fill-folder-back"
+      />
+      <path d="M2 16h28v11a3 3 0 0 1-3 3H5a3 3 0 0 1-3-3z" className="fill-folder" />
+    </svg>
+  );
+}

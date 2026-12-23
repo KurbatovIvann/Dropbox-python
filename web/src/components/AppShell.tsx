@@ -1,4 +1,4 @@
-import { Link } from "@tanstack/react-router";
+import { Link, useLocation } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 
 import { FilesIcon, LogoMark, RecentIcon, SignOutIcon } from "@/components/icons";
@@ -22,6 +22,7 @@ const DESTINATIONS = [
 
 /** Everything around a signed-in page: a sidebar on a wide screen, a top bar on a phone. */
 export function AppShell({ email, onSignOut, action, search, children }: AppShellProps) {
+  const isInFolder = useLocation().pathname.startsWith("/folders/");
   return (
     <div className="min-h-dvh md:grid md:grid-cols-[17rem_minmax(0,1fr)]">
       <header className="flex items-center gap-1 bg-sidebar px-4 py-2 md:sticky md:top-0 md:h-dvh md:flex-col md:items-stretch md:gap-6 md:px-4 md:py-5">
@@ -45,7 +46,9 @@ export function AppShell({ email, onSignOut, action, search, children }: AppShel
               key={to}
               to={to}
               activeOptions={{ exact: true }}
-              className="flex items-center font-medium outline-none focus-visible:ring-[3px] focus-visible:ring-ring aria-[current=page]:font-semibold max-md:h-15 max-md:flex-1 max-md:flex-col max-md:justify-center max-md:gap-0.5 max-md:text-[0.8125rem] max-md:text-muted-foreground max-md:focus-visible:ring-inset max-md:aria-[current=page]:text-foreground md:h-11 md:gap-3 md:rounded-lg md:px-3 md:hover:bg-accent md:aria-[current=page]:bg-selected"
+              // A folder is a part of Files, though not that page itself.
+              inactiveProps={{ "aria-current": to === "/" && isInFolder ? "true" : undefined }}
+              className="flex items-center font-medium outline-none focus-visible:ring-[3px] focus-visible:ring-ring aria-[current]:font-semibold max-md:h-15 max-md:flex-1 max-md:flex-col max-md:justify-center max-md:gap-0.5 max-md:text-[0.8125rem] max-md:text-muted-foreground max-md:focus-visible:ring-inset max-md:aria-[current]:text-foreground md:h-11 md:gap-3 md:rounded-lg md:px-3 md:hover:bg-accent md:aria-[current]:bg-selected"
             >
               <Icon />
               {label}

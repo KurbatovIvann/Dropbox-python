@@ -1,15 +1,16 @@
-import { useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import {
   createRootRouteWithContext,
   Outlet,
   redirect,
   useLocation,
+  useMatch,
   useNavigate,
 } from "@tanstack/react-router";
 import { useCallback, useEffect } from "react";
 
 import { AppShell } from "@/components/AppShell";
-import { addUploadedFile } from "@/features/files/queries";
+import { addUploadedFile, folderQuery } from "@/features/files/queries";
 import { searchQueryKey, searchText } from "@/features/search/queries";
 import { SearchBox } from "@/features/search/SearchBox";
 import { DropArea } from "@/features/upload/DropArea";
@@ -56,6 +57,10 @@ function RootLayout() {
 /** Holds the uploads, so they go on while the person moves between pages. */
 function SignedInLayout({ email }: { email: string }) {
   const queryClient = useQueryClient();
+  const folderId =
+    useMatch({ from: "/folders/$folderId", shouldThrow: false })?.params.folderId ?? null;
+  // Only reads what the page itself has loaded.
+  const folder = useQuery({ ...folderQuery(folderId), enabled: false }).data;
   const onUploaded = useCallback(
     (file: FileItem) => {
       void addUploadedFile(queryClient, file);
@@ -63,7 +68,7 @@ function SignedInLayout({ email }: { email: string }) {
     },
     [queryClient],
   );
-  const uploads = useUploads(onUploaded);
+  const uploads = useUploads(onUploaded, folderId);
 
   return (
     <AppShell
@@ -74,7 +79,7 @@ function SignedInLayout({ email }: { email: string }) {
     >
       <Outlet />
       <UploadTray uploads={uploads} />
-      <DropArea uploads={uploads} />
+      <DropArea uploads={uploads} folderName={folder?.breadcrumbs.at(-1)?.name ?? "Files"} />
     </AppShell>
   );
 }

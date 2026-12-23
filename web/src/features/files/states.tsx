@@ -1,15 +1,21 @@
-import { Centered, RowsSkeleton } from "@/components/page-states";
+import { Link } from "@tanstack/react-router";
 
-export function FilesSkeleton() {
+import { Centered, RowsSkeleton } from "@/components/page-states";
+import { Button } from "@/components/ui/button";
+
+export function FilesSkeleton({ strip = false }: { strip?: boolean }) {
   return (
     <div role="status" aria-label="Loading files" data-testid="files-skeleton">
-      <div className="mb-8 h-7 animate-pulse rounded-lg bg-muted motion-reduce:animate-none md:h-11" />
+      {strip && (
+        <div className="mb-8 h-7 animate-pulse rounded-lg bg-muted motion-reduce:animate-none md:h-11" />
+      )}
       <RowsSkeleton />
     </div>
   );
 }
 
-export function NoFiles() {
+/** `folder`: inside one, where other folders may well have files. */
+export function NoFiles({ folder = false }: { folder?: boolean }) {
   return (
     <Centered>
       <svg aria-hidden="true" viewBox="0 0 360 220" className="mb-2 w-64 max-w-full">
@@ -30,10 +36,26 @@ export function NoFiles() {
           className="fill-folder"
         />
       </svg>
-      <h2 className="font-display text-2xl font-semibold tracking-tight">No files yet</h2>
+      <h2 className="font-display text-2xl font-semibold tracking-tight">
+        {folder ? "This folder is empty" : "No files yet"}
+      </h2>
       <p className="max-w-sm text-muted-foreground">
         Upload the first one, and it shows up here. Files can be up to 100 MB each.
       </p>
+    </Centered>
+  );
+}
+
+export function NoSuchFolder() {
+  return (
+    <Centered>
+      <h2 className="font-display text-2xl font-semibold tracking-tight">
+        This folder does not exist
+      </h2>
+      <p className="max-w-sm text-muted-foreground">It may be deleted, or the address is wrong.</p>
+      <Button asChild className="mt-2">
+        <Link to="/">Go to Files</Link>
+      </Button>
     </Centered>
   );
 }

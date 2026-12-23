@@ -38,12 +38,13 @@ export function isActive(entry: UploadEntry): boolean {
 
 /**
  * A queue of uploads: one at a time, in the order they were picked, so a slow connection is not
- * split between them. One that fails or is cancelled does not stop the rest.
+ * split between them. One that fails or is cancelled does not stop the rest. Each goes to the folder
+ * (`parentId`) that was open when it was picked.
  */
-export function useUploads(onUploaded: (file: FileItem) => void): Uploads {
+export function useUploads(onUploaded: (file: FileItem) => void, parentId: string | null): Uploads {
   const [entries, setEntries] = useState<UploadEntry[]>([]);
   const nextKey = useRef(0);
-  const queue = useRef<{ key: number; file: File }[]>([]);
+  const queue = useRef<{ key: number; file: File; parentId: string | null }[]>([]);
   const running = useRef<{ key: number; controller: AbortController } | null>(null);
 
   const update = useCallback((key: number, state: UploadState) => {
@@ -55,12 +56,13 @@ export function useUploads(onUploaded: (file: FileItem) => void): Uploads {
   const runQueue = useCallback(async () => {
     if (running.current) return;
     for (let next = queue.current.shift(); next; next = queue.current.shift()) {
-      const { key, file } = next;
+      const { key, file, parentId } = next;
       const controller = new AbortController();
       running.current = { key, controller };
       update(key, { status: "uploading", progress: 0 });
       try {
         const uploaded = await uploadFile(file, {
+          parentId,
           signal: controller.signal,
           onProgress: (progress) => {
             update(key, { status: "uploading", progress });
@@ -78,7 +80,7 @@ export function useUploads(onUploaded: (file: FileItem) => void): Uploads {
 
   const start = useCallback(
     ({ files, folders = [] }: Picked) => {
-      const waiting = files.map((file) => ({ key: ++nextKey.current, file }));
+      const waiting = files.map((file) => ({ key: ++nextKey.current, file, parentId }));
       const refused = folders.map((name) => ({ key: ++nextKey.current, name }));
       queue.current.push(...waiting);
       // Finished lines make room for the new ones; errors stay until dismissed.
@@ -93,7 +95,7 @@ export function useUploads(onUploaded: (file: FileItem) => void): Uploads {
       ]);
       void runQueue();
     },
-    [runQueue],
+    [parentId, runQueue],
   );
 
   const dismiss = useCallback((key: number) => {

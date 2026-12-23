@@ -42,6 +42,9 @@ function open(items: unknown[] = FILES) {
   server.use(
     http.get("*/api/v1/me", () => HttpResponse.json({ id: "u1", email: EMAIL })),
     http.get("*/api/v1/files", () => HttpResponse.json({ items })),
+    http.get("*/api/v1/folders/root", () =>
+      HttpResponse.json({ breadcrumbs: [], folders: [], files: items }),
+    ),
   );
   setAuthAdapter(createMockAuthAdapter(sessionStorage));
   render(<App />);
@@ -106,13 +109,13 @@ describe("file list", () => {
     open();
     let failing = true;
     server.use(
-      http.get("*/api/v1/files", () =>
+      http.get("*/api/v1/folders/root", () =>
         failing
           ? HttpResponse.json(
               { type: "about:blank", title: "Bad request", status: 400, detail: "Broken." },
               { status: 400, headers: { "Content-Type": "application/problem+json" } },
             )
-          : HttpResponse.json({ items: FILES }),
+          : HttpResponse.json({ breadcrumbs: [], folders: [], files: FILES }),
       ),
     );
     const alert = await screen.findByRole("alert", {}, { timeout: 15_000 });

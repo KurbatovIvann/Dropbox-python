@@ -12,3 +12,12 @@ Object.defineProperty(window, "matchMedia", {
   value: (query: string) =>
     Object.assign(new EventTarget(), { matches: false, media: query }) as MediaQueryList,
 });
+
+// jsdom has no modal dialogs: opening one only makes it visible.
+HTMLDialogElement.prototype.showModal = function () {
+  this.open = true;
+};
+HTMLDialogElement.prototype.close = function () {
+  this.open = false;
+  this.dispatchEvent(new Event("close"));
+};

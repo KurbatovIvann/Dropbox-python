@@ -1,35 +1,41 @@
 import { useQuery } from "@tanstack/react-query";
-import { useState, type ReactNode } from "react";
+import { useState } from "react";
 
 import { FileGrid, FileTable } from "@/components/FileList";
 import { GridIcon, ListIcon } from "@/components/icons";
 import { Page } from "@/components/Page";
 import { LoadFailed } from "@/components/page-states";
-import type { FileItem } from "@/lib/api";
+import { ApiError } from "@/lib/api";
 import { fileKind, type FileKind } from "@/lib/file-kind";
-import { formatSize } from "@/lib/format";
+import { formatFileCount, formatSize } from "@/lib/format";
 import { readChoice, saveChoice } from "@/lib/stored-choice";
 
-import { filesQuery } from "./queries";
-import { FilesSkeleton, NoFiles } from "./states";
+import { Breadcrumbs } from "./Breadcrumbs";
+import { NewFolder } from "./NewFolder";
+import { filesQuery, folderQuery, type FolderContents } from "./queries";
+import { FilesSkeleton, NoFiles, NoSuchFolder } from "./states";
 import { groupByKind } from "./storage-strip";
 import { StorageStrip } from "./StorageStrip";
-
-interface FilesPageProps {
-  /** More buttons next to the view switch. */
-  actions?: ReactNode;
-}
 
 const VIEWS = ["list", "grid"] as const;
 type View = (typeof VIEWS)[number];
 const VIEW_KEY = "komora-files-view";
 
-/** `/`: the signed-in user's files, newest first (the API already sorts them). */
-export function FilesPage({ actions }: FilesPageProps) {
-  const files = useQuery(filesQuery);
+/** `/` (`folderId` null) and `/folders/<id>`: folders by name, then files, newest first. */
+export function FilesPage({ folderId = null }: { folderId?: string | null }) {
+  const isTop = folderId === null;
+  const folder = useQuery(folderQuery(folderId));
+  // Every file, for the storage strip at the top level.
+  const all = useQuery({ ...filesQuery, enabled: isTop });
   const [view, setView] = useState(() => readChoice<View>(VIEW_KEY, VIEWS, "list"));
-  const items = files.data ?? [];
-  const hasFiles = files.isSuccess && items.length > 0;
+
+  const contents = folder.data;
+  const hasItems = contents !== undefined && contents.folders.length + contents.files.length > 0;
+  // 422: the address holds something that is not even an id.
+  const isUnknown =
+    !isTop && folder.error instanceof ApiError && [404, 422].includes(folder.error.status);
+  // Without an answer about all files the page still works, just without the strip.
+  const isLoading = folder.isPending || (isTop && folder.isSuccess && all.isPending);
 
   function changeView(next: View) {
     saveChoice(VIEW_KEY, next);
@@ -38,36 +44,47 @@ export function FilesPage({ actions }: FilesPageProps) {
 
   return (
     <Page
-      title="Files"
-      note={hasFiles && <Summary items={items} />}
+      title={isTop ? "Files" : (contents?.breadcrumbs.at(-1)?.name ?? "Folder")}
+      above={!isTop && contents && <Breadcrumbs crumbs={contents.breadcrumbs} />}
+      note={hasItems && <Summary contents={contents} />}
       actions={
-        <>
-          {hasFiles && <ViewSwitch view={view} onChange={changeView} />}
-          {actions}
-        </>
+        contents && (
+          <>
+            <NewFolder parentId={folderId} />
+            {hasItems && <ViewSwitch view={view} onChange={changeView} />}
+          </>
+        )
       }
     >
-      {files.isPending && <FilesSkeleton />}
-      {files.isError && (
+      {isLoading && <FilesSkeleton strip={isTop} />}
+      {isUnknown && <NoSuchFolder />}
+      {folder.isError && !isUnknown && (
         <LoadFailed
           title="Could not load your files."
           name="files"
-          error={files.error}
-          retrying={files.isFetching}
-          onRetry={() => void files.refetch()}
+          error={folder.error}
+          retrying={folder.isFetching}
+          onRetry={() => {
+            void folder.refetch();
+            if (all.isError) void all.refetch();
+          }}
         />
       )}
-      {files.isSuccess && !hasFiles && <NoFiles />}
-      {hasFiles && <Files items={items} view={view} />}
+      {contents && !isLoading && !hasItems && <NoFiles folder={!isTop} />}
+      {hasItems && !isLoading && (
+        <Contents contents={contents} all={isTop ? (all.data ?? []) : []} view={view} />
+      )}
     </Page>
   );
 }
 
-function Summary({ items }: { items: FileItem[] }) {
-  const size = items.reduce((sum, file) => sum + file.size, 0);
+/** Everything in here, subfolders included. */
+function Summary({ contents: { folders, files } }: { contents: FolderContents }) {
+  const count = folders.reduce((sum, folder) => sum + folder.file_count, files.length);
+  const size = [...folders, ...files].reduce((sum, item) => sum + item.size, 0);
   return (
     <p className="text-muted-foreground tabular-nums" data-testid="files-summary">
-      {items.length} {items.length === 1 ? "file" : "files"}, {formatSize(size)}
+      {formatFileCount(count)}, {formatSize(size)}
     </p>
   );
 }
@@ -94,19 +111,29 @@ function ViewSwitch({ view, onChange }: { view: View; onChange: (view: View) => 
   );
 }
 
-function Files({ items, view }: { items: FileItem[]; view: View }) {
+interface ContentsProps {
+  contents: FolderContents;
+  /** The files the strip shows, from every folder; none means no strip. */
+  all: FolderContents["files"];
+  view: View;
+}
+
+function Contents({ contents, all, view }: ContentsProps) {
   const [chosen, setChosen] = useState<FileKind | null>(null);
-  const groups = groupByKind(items);
+  const groups = groupByKind(all);
   // The last file of the chosen kind may be gone: then show everything again.
   const selected = groups.some((group) => group.kind === chosen) ? chosen : null;
+  // A kind stands for all its files, as its size in the strip does, not only for those up here.
   const shown = selected
-    ? items.filter((file) => fileKind(file.name, file.content_type) === selected)
-    : items;
+    ? { folders: [], items: all.filter((f) => fileKind(f.name, f.content_type) === selected) }
+    : { folders: contents.folders, items: contents.files };
 
   return (
     <>
-      <StorageStrip groups={groups} selected={selected} onSelect={setChosen} />
-      {view === "list" ? <FileTable items={shown} /> : <FileGrid items={shown} />}
+      {groups.length > 0 && (
+        <StorageStrip groups={groups} selected={selected} onSelect={setChosen} />
+      )}
+      {view === "list" ? <FileTable {...shown} /> : <FileGrid {...shown} />}
     </>
   );
 }

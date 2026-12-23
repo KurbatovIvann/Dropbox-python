@@ -24,7 +24,7 @@ function readDrop(data: DataTransfer): Picked {
 }
 
 /** Files can be dropped anywhere on the page. The hint covers it while they are over it. */
-export function DropArea({ uploads }: { uploads: Uploads }) {
+export function DropArea({ uploads, folderName }: { uploads: Uploads; folderName: string }) {
   const [over, setOver] = useState(false);
   const { start } = uploads;
 
@@ -70,7 +70,7 @@ export function DropArea({ uploads }: { uploads: Uploads }) {
     >
       <p className="flex size-full items-center justify-center gap-3 rounded-2xl border-2 border-dashed border-foreground bg-selected/60 font-display text-2xl font-semibold">
         <UploadIcon className="size-7" />
-        Drop to add to Files
+        <span className="min-w-0 truncate">Drop to add to {folderName}</span>
       </p>
     </div>
   );
