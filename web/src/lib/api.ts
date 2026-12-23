@@ -89,6 +89,8 @@ export interface PutOptions {
   headers: Record<string, string>;
   /** Called with the fraction sent so far, 0..1. */
   onProgress?: (fraction: number) => void;
+  /** Aborting it stops the transfer; the promise then rejects like a network failure. */
+  signal?: AbortSignal;
 }
 
 /**
@@ -97,6 +99,7 @@ export interface PutOptions {
  */
 export function putToStorage(url: string, body: Blob, options: PutOptions): Promise<void> {
   return new Promise((resolve, reject) => {
+    options.signal?.throwIfAborted();
     const xhr = new XMLHttpRequest();
     xhr.open("PUT", url);
     for (const [name, value] of Object.entries(options.headers)) {
@@ -120,6 +123,9 @@ export function putToStorage(url: string, body: Blob, options: PutOptions): Prom
     xhr.onabort = () => {
       reject(new StorageUploadError(0));
     };
+    options.signal?.addEventListener("abort", () => {
+      xhr.abort();
+    });
     xhr.send(body);
   });
 }

@@ -8,11 +8,13 @@ import { Button } from "@/components/ui/button";
 interface AppShellProps {
   email: string;
   onSignOut: () => void;
+  /** The main action. On a phone it floats above the page, within reach of the thumb. */
+  action: ReactNode;
   children: ReactNode;
 }
 
 /** Everything around a signed-in page: a sidebar on a wide screen, a top bar on a phone. */
-export function AppShell({ email, onSignOut, children }: AppShellProps) {
+export function AppShell({ email, onSignOut, action, children }: AppShellProps) {
   return (
     <div className="min-h-dvh md:grid md:grid-cols-[17rem_minmax(0,1fr)]">
       <header className="flex items-center gap-1 bg-sidebar px-4 py-2 md:sticky md:top-0 md:h-dvh md:flex-col md:items-stretch md:gap-6 md:px-4 md:py-5">
@@ -23,6 +25,9 @@ export function AppShell({ email, onSignOut, children }: AppShellProps) {
           <LogoMark />
           Komora
         </Link>
+        <div className="max-md:fixed max-md:right-4 max-md:bottom-5 max-md:z-10 md:contents">
+          {action}
+        </div>
         {/* On a phone, Files is the only destination for now and the logo leads there. */}
         <nav aria-label="Library" className="hidden md:block">
           <Link
