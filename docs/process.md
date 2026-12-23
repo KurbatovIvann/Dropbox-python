@@ -116,7 +116,7 @@ outside the conveyor. Its second task, DRO-31, is waiting in the queue.
   acceptance testing. PR #44, the core of the conveyor, took 8 of those 28 commits.
 - 30 of the 69 changed more than 400 lines without tests, which is above our own guideline.
 - Reviewers asked for changes in 10 of 16 on 14 December and 6 of 26 on 23 December. That does not
-  prove that the code got better: the first day was mostly the conveyor and deploys, the second
+  prove that the code got better: 14 December was mostly the conveyor and deploys, 23 December
   mostly features, and the review had become lighter, as described above.
 
 ### Deploys and operations
