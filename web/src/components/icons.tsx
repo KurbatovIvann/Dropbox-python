@@ -31,6 +31,24 @@ export function FilesIcon(props: IconProps) {
   );
 }
 
+export function RecentIcon(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <circle cx="12" cy="12" r="8.5" />
+      <path d="M12 7.5V12l3 2" />
+    </Icon>
+  );
+}
+
+export function SearchIcon(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <circle cx="11" cy="11" r="6.5" />
+      <path d="M16 16l4.5 4.5" />
+    </Icon>
+  );
+}
+
 export function ListIcon(props: IconProps) {
   return (
     <Icon {...props}>

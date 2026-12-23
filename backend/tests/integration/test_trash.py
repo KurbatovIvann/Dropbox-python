@@ -16,6 +16,7 @@ from dbx.repositories.nodes import NodeRepository
 from dbx.repositories.storage import S3Storage
 from dbx.repositories.users import UserRepository
 from dbx.services.folders import FolderService
+from dbx.services.search import SearchService
 from dbx.services.trash import TrashService
 from tests.integration.test_uploads import Bucket, bucket
 
@@ -111,6 +112,25 @@ async def test_nested_trash_is_restored_group_by_group(drive: Drive) -> None:
     assert (await drive.trash.restore("alice", alone)).parent_id == low
     (folder,) = (await drive.folders.open("alice", None)).folders
     assert (folder.file_count, folder.size) == (3, 7)
+
+
+async def test_search_never_finds_or_names_anything_in_trash(drive: Drive) -> None:
+    async def found() -> list[tuple[str, str | None]]:
+        files = await SearchService(drive.session).files("alice", "report")
+        return sorted((f.file.name, f.folder_name) for f in files)
+
+    docs = await drive.folder("docs")
+    await drive.file("report 1", docs)
+    alone = await drive.file("report 2", docs)
+    await drive.trash.put("alice", alone)
+    assert await found() == [("report 1", "docs")]
+
+    await drive.trash.put("alice", docs)
+    assert await found() == []
+
+    # Its folder is still in trash, so it comes back to the root: no folder to name.
+    await drive.trash.restore("alice", alone)
+    assert await found() == [("report 2", None)]
 
 
 async def test_a_trashed_folder_frees_its_name_and_gets_a_number_back(drive: Drive) -> None:

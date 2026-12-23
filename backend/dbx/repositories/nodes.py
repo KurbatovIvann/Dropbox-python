@@ -4,7 +4,7 @@ import uuid
 from collections.abc import Sequence
 from datetime import datetime
 
-from sqlalchemy import ColumnElement, and_, func, literal, or_, select
+from sqlalchemy import ColumnElement, and_, func, literal, literal_column, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
@@ -99,6 +99,27 @@ class NodeRepository:
             select(Node).where(*_ready_files_of(owner_id)).order_by(Node.created_at.desc(), Node.id)
         )
         return result.all()
+
+    async def search_ready_files(
+        self, owner_id: str, text: str, limit: int
+    ) -> Sequence[tuple[Node, Node | None]]:
+        """The owner's ready files with `text` (NFC) in the name and their folders, newest first.
+
+        Case does not matter in any alphabet: the ICU collation folds Cyrillic whatever the
+        database's own locale is. Names are compared composed (NFC), because macOS sends "й" as
+        two characters. `%` and `_` in `text` stand for themselves.
+        """
+        pattern = text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        name = func.normalize(Node.name, literal_column("NFC")).collate("und-x-icu")
+        folder = aliased(Node)
+        result = await self._session.execute(
+            select(Node, folder)
+            .outerjoin(folder, Node.parent_id == folder.id)
+            .where(*_ready_files_of(owner_id), name.ilike(f"%{pattern}%", escape="\\"))
+            .order_by(Node.created_at.desc(), Node.id)
+            .limit(limit)
+        )
+        return [(node, parent) for node, parent in result]
 
     async def count_owned(self, owner_id: str) -> int:
         """The owner's files (unfinished uploads included) and folders, trash included."""

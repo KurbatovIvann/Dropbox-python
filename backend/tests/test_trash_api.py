@@ -11,6 +11,7 @@ from dbx.core.config import Settings, get_settings
 from dbx.repositories.models import Node, NodeKind, NodeStatus
 from dbx.services.files import FileService, get_file_service, get_file_service_with_storage
 from dbx.services.folders import FolderService, get_folder_service
+from dbx.services.search import SearchService, get_search_service
 from dbx.services.trash import (
     PURGE_BATCH,
     PURGE_PARALLEL,
@@ -49,6 +50,7 @@ def who(
     overrides[get_file_service] = lambda: FileService(db)  # type: ignore[arg-type]
     overrides[get_file_service_with_storage] = lambda: FileService(db, storage)  # type: ignore[arg-type]
     overrides[get_upload_service] = lambda: UploadService(db, storage, lambda: NOW)  # type: ignore[arg-type]
+    overrides[get_search_service] = lambda: SearchService(db)  # type: ignore[arg-type]
     overrides[get_trash_service] = lambda: TrashService(db, clock=lambda: NOW)  # type: ignore[arg-type]
     overrides[get_trash_service_with_storage] = lambda: TrashService(db, storage, lambda: NOW)  # type: ignore[arg-type]
     return user
@@ -109,6 +111,7 @@ async def test_a_trashed_folder_hides_everything_in_it_and_still_counts(
     await put(client, docs)
 
     assert (await client.get("/api/v1/files")).json() == {"items": []}
+    assert (await client.get("/api/v1/search?q=report")).json() == {"items": []}
     assert (await client.get("/api/v1/folders/root")).json()["folders"] == []
     assert (await client.get(f"/api/v1/folders/{inner.id}")).status_code == 404
     assert (await client.delete(f"/api/v1/files/{file.id}")).status_code == 404
