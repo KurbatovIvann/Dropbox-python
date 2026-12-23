@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from dbx.core.config import Settings
 from dbx.core.db import get_engine
+from dbx.services.rate_limits import RateLimiter
 from dbx.services.trash_purge import PurgeReport, build_trash_purger
 from dbx.services.upload_sweep import SweepConfigError, SweepReport, build_upload_sweeper
 
@@ -28,6 +29,8 @@ async def sweep(settings: Settings) -> tuple[SweepReport, PurgeReport]:
     engine = get_engine(settings)
     try:
         async with async_sessionmaker(engine, expire_on_commit=False)() as session:
+            await RateLimiter(session).forget_old()
+            await session.commit()
             swept = await build_upload_sweeper(settings, session).run()
             return swept, await build_trash_purger(settings, session).run()
     finally:

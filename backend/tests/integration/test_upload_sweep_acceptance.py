@@ -53,7 +53,7 @@ def own_session() -> AsyncSession:
 
 @pytest.fixture
 async def uploads(session: AsyncSession, storage_settings: Settings) -> UploadService:
-    await UserRepository(session).get_or_create(USER, "sweep-qa@example.com")
+    await UserRepository(session).create(USER, "sweep-qa@example.com")
     await session.commit()
     return UploadService(session, S3Storage.from_settings(storage_settings))
 

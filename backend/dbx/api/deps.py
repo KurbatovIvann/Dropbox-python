@@ -2,7 +2,7 @@
 
 from typing import Annotated
 
-from fastapi import Depends
+from fastapi import Depends, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -16,7 +16,18 @@ _bearer = HTTPBearer(auto_error=False, description="Neon Auth JWT")
 _UNAUTHORIZED = {"WWW-Authenticate": 'Bearer realm="dbx"'}
 
 
+def client_address(request: Request) -> str:
+    """The client's IP address, for rate limits only: never store or log it.
+
+    Vercel sets `x-vercel-forwarded-for` itself and drops what a client sends under that name.
+    Without Vercel in front (local development, tests) it is the peer's address.
+    """
+    peer = request.client.host if request.client else ""
+    return request.headers.get("x-vercel-forwarded-for", peer)
+
+
 async def current_user(
+    request: Request,
     settings: Annotated[Settings, Depends(get_settings)],
     session: Annotated[AsyncSession, Depends(get_session)],
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)],
@@ -35,7 +46,9 @@ async def current_user(
         raise ProblemError(
             401, detail="Session expired or invalid.", headers=_UNAUTHORIZED
         ) from exc
-    return await UserService(session, settings.allowed_email_set).current_user(claims)
+    return await UserService(session, settings.allowed_email_set).current_user(
+        claims, client_address(request)
+    )
 
 
 CurrentUserDep = Annotated[CurrentUser, Depends(current_user)]

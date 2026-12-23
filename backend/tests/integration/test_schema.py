@@ -34,7 +34,7 @@ pytestmark = pytest.mark.skipif(
     os.environ.get("DBX_INTEGRATION") != "1", reason="needs DBX_INTEGRATION=1 with Postgres"
 )
 
-ONE_GIB = 1024**3
+NEW_QUOTA = 250 * 1024**2
 
 
 @pytest.fixture
@@ -115,6 +115,7 @@ async def test_users_columns_match_the_spec(engine: AsyncEngine) -> None:
     assert set(cols) == {
         "id",
         "email",
+        "email_verified",
         "quota_bytes",
         "used_bytes",
         "reserved_bytes",
@@ -124,6 +125,7 @@ async def test_users_columns_match_the_spec(engine: AsyncEngine) -> None:
     assert {name: udt for name, (udt, _, _) in cols.items()} == {
         "id": "text",
         "email": "text",
+        "email_verified": "bool",
         "quota_bytes": "int8",
         "used_bytes": "int8",
         "reserved_bytes": "int8",
@@ -144,7 +146,7 @@ async def test_users_primary_key_is_id(engine: AsyncEngine) -> None:
     assert pk == ["id"]
 
 
-async def test_new_user_gets_one_gib_quota_and_zero_counters_from_the_database(
+async def test_new_user_gets_250_mb_quota_and_zero_counters_from_the_database(
     engine: AsyncEngine,
 ) -> None:
     await insert_user(engine, "sub-defaults")
@@ -159,7 +161,7 @@ async def test_new_user_gets_one_gib_quota_and_zero_counters_from_the_database(
             )
         ).one()
 
-    assert (row.quota_bytes, row.used_bytes, row.reserved_bytes) == (ONE_GIB, 0, 0)
+    assert (row.quota_bytes, row.used_bytes, row.reserved_bytes) == (NEW_QUOTA, 0, 0)
     assert row.created_at is not None
     assert row.created_at.tzinfo is not None
 

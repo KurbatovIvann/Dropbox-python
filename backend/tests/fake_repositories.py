@@ -2,7 +2,7 @@
 
 import uuid
 from collections.abc import Callable, Sequence
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 
 import pytest
 
@@ -11,6 +11,7 @@ from dbx.services import (
     files,
     folders,
     organise,
+    rate_limits,
     search,
     trash,
     trash_purge,
@@ -27,6 +28,7 @@ class FakeSession:
     def __init__(self) -> None:
         self.users: dict[str, User] = {}
         self.nodes: dict[uuid.UUID, Node] = {}
+        self.uses: dict[tuple[str, datetime], int] = {}
         self.commits = 0
         self.locks: list[str] = []
         self.on_lock: Callable[[], None] | None = None
@@ -41,6 +43,7 @@ class FakeSession:
         user = User(
             id=user_id,
             email=f"{user_id}@example.com",
+            email_verified=True,
             quota_bytes=DEFAULT_QUOTA_BYTES,
             used_bytes=used,
             reserved_bytes=reserved,
@@ -64,6 +67,23 @@ class FakeUserRepository:
 
     async def total_bytes(self) -> int:
         return sum(u.used_bytes + u.reserved_bytes for u in self._s.users.values())
+
+    async def unverified_bytes(self) -> int:
+        return sum(
+            u.used_bytes + u.reserved_bytes for u in self._s.users.values() if not u.email_verified
+        )
+
+
+class FakeRateRepository:
+    def __init__(self, session: FakeSession) -> None:
+        self._s = session
+
+    async def add(self, key: str, window_start: datetime) -> int:
+        self._s.uses[key, window_start] = self._s.uses.get((key, window_start), 0) + 1
+        return self._s.uses[key, window_start]
+
+    async def salt(self, day: date) -> bytes:
+        return day.isoformat().encode()
 
 
 class FakeNodeRepository:
@@ -295,6 +315,7 @@ def use_fake_repositories(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(organise, "NodeRepository", FakeNodeRepository)
     monkeypatch.setattr(trash, "UserRepository", FakeUserRepository)
     monkeypatch.setattr(trash, "NodeRepository", FakeNodeRepository)
+    monkeypatch.setattr(rate_limits, "RateRepository", FakeRateRepository)
     monkeypatch.setattr(trash, "TrashRepository", FakeTrashRepository)
     monkeypatch.setattr(trash_purge, "TrashRepository", FakeTrashRepository)
     monkeypatch.setattr(upload_sweep, "UserRepository", FakeUserRepository)
