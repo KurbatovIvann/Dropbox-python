@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 
-import { FileTable } from "@/components/FileList";
+import { FileTable, type RenderMenu } from "@/components/FileList";
 import { Page } from "@/components/Page";
 import { Centered, LoadFailed, RowsSkeleton } from "@/components/page-states";
 import { Button } from "@/components/ui/button";
@@ -12,11 +12,13 @@ import { MAX_RESULTS, MIN_LENGTH, searchQuery, type FoundFile } from "./queries"
 
 interface SearchPageProps {
   text: string;
+  /** What can be done with a file comes from outside: features do not know each other. */
+  menu: RenderMenu;
   onClear: () => void;
 }
 
 /** `/search?q=`: the files whose names contain `text`. */
-export function SearchPage({ text, onClear }: SearchPageProps) {
+export function SearchPage({ text, menu, onClear }: SearchPageProps) {
   const search = useQuery(searchQuery(text));
 
   if (text.length < MIN_LENGTH) {
@@ -70,7 +72,7 @@ export function SearchPage({ text, onClear }: SearchPageProps) {
           </Button>
         </Centered>
       )}
-      {found.length > 0 && <Results found={found} text={text} />}
+      {found.length > 0 && <Results found={found} text={text} menu={menu} />}
     </Page>
   );
 }
@@ -80,7 +82,13 @@ function countMatches(count: number, text: string): string {
   return `${String(count)} ${count === 1 ? "match" : "matches"} for ${text}`;
 }
 
-function Results({ found, text }: { found: FoundFile[]; text: string }) {
+interface ResultsProps {
+  found: FoundFile[];
+  text: string;
+  menu: RenderMenu;
+}
+
+function Results({ found, text, menu }: ResultsProps) {
   const [chosen, setChosen] = useState<FileKind | null>(null);
   const kindOf = (file: FoundFile) => fileKind(file.name, file.content_type);
   const kinds = FILE_KINDS.filter((kind) => found.some((file) => kindOf(file) === kind));
@@ -112,6 +120,7 @@ function Results({ found, text }: { found: FoundFile[]; text: string }) {
       )}
       <FileTable
         items={selected ? found.filter((file) => kindOf(file) === selected) : found}
+        menu={menu}
         foundText={text}
       />
     </>

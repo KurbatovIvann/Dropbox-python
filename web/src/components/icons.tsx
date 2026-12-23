@@ -39,6 +39,22 @@ export function NewFolderIcon(props: IconProps) {
   );
 }
 
+export function MoreIcon(props: IconProps) {
+  return (
+    <Icon {...props} strokeWidth={2.5}>
+      <path d="M5 12h.01M12 12h.01M19 12h.01" />
+    </Icon>
+  );
+}
+
+export function RenameIcon(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <path d="M4 20l1-4L16.5 4.5a2.1 2.1 0 0 1 3 3L8 19z" />
+    </Icon>
+  );
+}
+
 export function RecentIcon(props: IconProps) {
   return (
     <Icon {...props}>
