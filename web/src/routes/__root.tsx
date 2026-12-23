@@ -10,6 +10,7 @@ import {
 import { useCallback, useEffect } from "react";
 
 import { AppShell } from "@/components/AppShell";
+import { NoticeProvider } from "@/components/Notice";
 import { addUploadedFile, folderQuery } from "@/features/files/queries";
 import { searchQueryKey, searchText } from "@/features/search/queries";
 import { SearchBox } from "@/features/search/SearchBox";
@@ -71,16 +72,18 @@ function SignedInLayout({ email }: { email: string }) {
   const uploads = useUploads(onUploaded, folderId);
 
   return (
-    <AppShell
-      email={email}
-      onSignOut={() => void signOut()}
-      action={<UploadButton uploads={uploads} />}
-      search={<Search />}
-    >
-      <Outlet />
-      <UploadTray uploads={uploads} />
-      <DropArea uploads={uploads} folderName={folder?.breadcrumbs.at(-1)?.name ?? "Files"} />
-    </AppShell>
+    <NoticeProvider>
+      <AppShell
+        email={email}
+        onSignOut={() => void signOut()}
+        action={<UploadButton uploads={uploads} />}
+        search={<Search />}
+      >
+        <Outlet />
+        <UploadTray uploads={uploads} />
+        <DropArea uploads={uploads} folderName={folder?.breadcrumbs.at(-1)?.name ?? "Files"} />
+      </AppShell>
+    </NoticeProvider>
   );
 }
 

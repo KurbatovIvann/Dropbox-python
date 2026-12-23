@@ -111,6 +111,7 @@ describe("menu", () => {
     expect(menu.getAllByRole("button").map((button) => button.textContent)).toEqual([
       "Rename",
       "Move to folder",
+      "Move to trash",
     ]);
   });
 });
