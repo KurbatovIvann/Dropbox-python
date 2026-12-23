@@ -55,6 +55,22 @@ export function RenameIcon(props: IconProps) {
   );
 }
 
+export function TrashIcon(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <path d="M4.5 7h15M9.5 7V4.5h5V7M6.5 7l1 12.5h9l1-12.5M10.5 11v5M13.5 11v5" />
+    </Icon>
+  );
+}
+
+export function RestoreIcon(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <path d="M5 5v4.5h4.5M5.5 9.5A7.5 7.5 0 1 1 4.5 13" />
+    </Icon>
+  );
+}
+
 export function RecentIcon(props: IconProps) {
   return (
     <Icon {...props}>

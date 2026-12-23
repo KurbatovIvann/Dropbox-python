@@ -25,6 +25,22 @@ export function formatUploadedAt(iso: string): string {
   return Number.isNaN(date.getTime()) ? iso : dateFormat.format(date);
 }
 
+const dateOnlyFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
+
+/** The same without the time: "Dec 13, 2026". */
+export function formatDate(iso: string): string {
+  const date = new Date(iso);
+  return Number.isNaN(date.getTime()) ? iso : dateOnlyFormat.format(date);
+}
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** From now until an ISO timestamp, in started days: "29 days", "1 day". */
+export function formatTimeLeft(iso: string, now = Date.now()): string {
+  const days = Math.max(1, Math.ceil((new Date(iso).getTime() - now) / DAY_MS));
+  return days === 1 ? "1 day" : `${String(days)} days`;
+}
+
 const dayFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "full" });
 
 /** The day of an ISO timestamp in the user's time zone: "Today", "Yesterday" or the full date. */

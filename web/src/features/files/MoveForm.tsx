@@ -6,6 +6,7 @@ import { ChevronIcon, NewFolderIcon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { useCloseDialog } from "@/components/ui/dialog";
 import { reasonOf } from "@/lib/api-error";
+import { focusPageTitle } from "@/lib/focus";
 import { cn } from "@/lib/utils";
 
 import { useChangeItem, useCreateFolder, type Item } from "./actions";
@@ -26,8 +27,7 @@ export function MoveForm({ item }: { item: Item }) {
     mutationFn: () => change({ parent_id: target }),
     onSuccess: () => {
       close();
-      // The row is gone from this list, and the focus with it: go on from the top of the page.
-      if (document.activeElement === document.body) document.querySelector("h1")?.focus();
+      focusPageTitle();
     },
   });
 

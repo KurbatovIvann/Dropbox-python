@@ -1,13 +1,14 @@
 import { useState, type ReactNode } from "react";
 
 import { FileIcon, FolderIcon } from "@/components/FileIcon";
-import { FilesIcon, MoreIcon, RenameIcon } from "@/components/icons";
+import { FilesIcon, MoreIcon, RenameIcon, TrashIcon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { Dialog, Modal, useCloseDialog } from "@/components/ui/dialog";
 import { fileKind } from "@/lib/file-kind";
 import { formatFileCount, formatSize, formatUploadedAt } from "@/lib/format";
+import { cn } from "@/lib/utils";
 
-import { isFolder, useChangeItem, type Item } from "./actions";
+import { isFolder, useChangeItem, useTrashItem, type Item } from "./actions";
 import { MoveForm } from "./MoveForm";
 import { NameForm } from "./NameForm";
 
@@ -18,6 +19,7 @@ export function ItemMenu({ item }: { item: Item }) {
   const [shown, setShown] = useState<Shown | null>(null);
   // Where the menu opens on a wide screen: under the button, or above it near the bottom.
   const [place, setPlace] = useState({});
+  const moveToTrash = useTrashItem(item);
   // The menu reports its closing late, when it may have opened the next dialog already.
   const close = (what: Shown) => () => {
     setShown((now) => (now === what ? null : now));
@@ -75,6 +77,14 @@ export function ItemMenu({ item }: { item: Item }) {
             >
               Move to folder
             </Action>
+            <Action
+              icon={<TrashIcon />}
+              testId="action-trash"
+              className="text-destructive"
+              onChoose={() => void moveToTrash()}
+            >
+              Move to trash
+            </Action>
           </ul>
         </Modal>
       )}
@@ -93,7 +103,7 @@ export function ItemMenu({ item }: { item: Item }) {
 }
 
 /** About the menu on a wide screen, to see whether it fits under the button. */
-const MENU_HEIGHT = 120;
+const MENU_HEIGHT = 164;
 
 /** On a phone the sheet covers the row, so it says what it is about. */
 function Heading({ item }: { item: Item }) {
@@ -114,18 +124,22 @@ function Heading({ item }: { item: Item }) {
 interface ActionProps {
   icon: ReactNode;
   testId: string;
+  className?: string;
   onChoose: () => void;
   children: ReactNode;
 }
 
-function Action({ icon, testId, onChoose, children }: ActionProps) {
+function Action({ icon, testId, className, onChoose, children }: ActionProps) {
   const close = useCloseDialog();
   return (
     <li>
       <button
         type="button"
         data-testid={testId}
-        className="flex h-12 w-full items-center gap-4 rounded-lg px-3.5 text-left font-medium outline-none hover:bg-accent focus-visible:ring-[3px] focus-visible:ring-ring md:h-11 md:gap-3"
+        className={cn(
+          "flex h-12 w-full items-center gap-4 rounded-lg px-3.5 text-left font-medium outline-none hover:bg-accent focus-visible:ring-[3px] focus-visible:ring-ring md:h-11 md:gap-3",
+          className,
+        )}
         onClick={() => {
           // First, so the "…" button has the focus when the next dialog opens and gets it back.
           close();
