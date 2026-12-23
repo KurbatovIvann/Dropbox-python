@@ -56,7 +56,7 @@ class RateLimiter:
     async def use(self, limit: Limit, subject: str = "") -> None:
         """Count one use by `subject`; 429 with `Retry-After` when that is over the limit."""
         now = self._clock()
-        start = now - (now - _EPOCH) % limit.window
+        start = _window_start(now, limit.window)
         if await self._repo.add(f"{limit.name}:{subject}", start) > limit.count:
             wait = int((start + limit.window - now).total_seconds()) + 1
             raise ProblemError(429, detail=limit.detail, headers={"Retry-After": str(wait)})
@@ -67,9 +67,18 @@ class RateLimiter:
         digest = hmac.new(salt, _network(address).encode(), hashlib.sha256).hexdigest()
         await self.use(limit, digest)
 
+    async def first_in(self, name: str, window: timedelta) -> bool:
+        """Count one use of `name`; True for the first one in this window. A parallel caller
+        waits for the first one's transaction and then gets False."""
+        return await self._repo.add(name, _window_start(self._clock(), window)) == 1
+
     async def forget_old(self) -> None:
         """Delete counters, and salts with them, older than two days."""
         await self._repo.delete_before(self._clock() - KEEP_COUNTERS_FOR)
+
+
+def _window_start(now: datetime, window: timedelta) -> datetime:
+    return now - (now - _EPOCH) % window
 
 
 def _network(address: str) -> str:

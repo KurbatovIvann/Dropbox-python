@@ -25,6 +25,12 @@ Owner: a human for the first run and for secrets (outside agent rights, ADR-002)
   than 30 days, and finishes any "delete forever" that was interrupted: each object is deleted,
   confirmed gone with a HEAD, and only then its bytes are given back. Age and state are checked
   again under a lock, so an item restored meanwhile is left alone. About 500 files per run.
+- **Between the runs** (DRO-122). GitHub often starts the hourly run 4 to 10 hours late. So after
+  answering `GET /api/v1/me` the API does a small part of the same work itself
+  (`dbx/services/cleanup.py`): at most once in 10 minutes, about 25 items of each kind (trash goes
+  by up to 100 files of an item), at most 5 seconds per step. It may stop at any point; the next
+  run goes on. It logs a warning with a count or an exception type only. In `rate_counters`,
+  `cleanup` is a run that started and `cleanup-done` one that reached its end.
 - **Outcome.** The run summary and a notice show the counts
   (`scanned counted released skipped failed` for uploads; `expired`, the trashed items due,
   and `purged` and `unpurged`, their files, for trash). Exit 1 (some uploads or trashed files
@@ -33,7 +39,9 @@ Owner: a human for the first run and for secrets (outside agent rights, ADR-002)
   this public repository are public, and a database error carries user ids and object keys.
 - **Paused** while the repository variable `AGENTS_PAUSED` is `true`: the sweep deletes objects
   and changes quota counters, so an incident is investigated on unchanged data. Reservations of
-  abandoned uploads simply wait for the next run.
+  abandoned uploads simply wait for the next run. This does not stop the API's own cleanup: for
+  that, set `DBX_CLEANUP_ON_REQUEST=false` in the Vercel project's production environment and
+  deploy again. Do both when an incident needs unchanged data.
 
 Secrets used (environment `production`):
 
