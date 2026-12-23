@@ -18,9 +18,9 @@ interface FilesPageProps {
 /** `/`: the signed-in user's files, newest first (the API already sorts them). */
 export function FilesPage({ actions, status }: FilesPageProps) {
   return (
-    <main className="mx-auto flex max-w-4xl flex-col gap-6 px-6 py-10">
+    <main className="flex min-w-0 flex-col gap-6 px-5 py-6 md:px-10 md:py-8">
       <div className="flex items-center justify-between gap-4">
-        <h1 className="text-2xl font-semibold tracking-tight">My files</h1>
+        <h1 className="font-display text-4xl font-semibold tracking-tight">My files</h1>
         {actions}
       </div>
       {status}

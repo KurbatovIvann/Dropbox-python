@@ -89,7 +89,7 @@ test("an anonymous visitor is sent to the sign-in form", async ({ page, baseURL 
   await sendBypassToApp(page, new URL(baseURL ?? "").origin);
   await page.goto("/");
 
-  await expect(page).toHaveTitle("Dropbox-python");
+  await expect(page).toHaveTitle("Komora");
   await expect(page).toHaveURL(/\/sign-in$/);
   await expect(page.getByRole("heading", { level: 1, name: "Sign in" })).toBeVisible();
   await expect(page.getByLabel("Email")).toBeVisible();
