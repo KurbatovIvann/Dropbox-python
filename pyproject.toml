@@ -136,3 +136,7 @@ entrypoint = "backend.dbx.main:app"
 # Serve SPA files from the CDN only; keep them out of the function bundle.
 [tool.vercel.fastapi.static]
 exclude = true
+# Vercel leaves the SPA out of the CDN as soon as the app has any middleware, because files on
+# the CDN skip it. Ours (`PublicLinkHeaders`) only touches /api/v1/public/links/, which stays in
+# the function, so the files may go. A new middleware that must see SPA requests breaks this.
+cdn = true
