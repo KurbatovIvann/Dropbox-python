@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import type { FileItem } from "@/lib/api";
+import { ApiError, type FileItem } from "@/lib/api";
 
 import { uploadErrorMessage } from "./messages";
 import { uploadFile } from "./upload-file";
@@ -72,7 +72,12 @@ export function useUploads(onUploaded: (file: FileItem) => void, parentId: strin
         onUploaded(uploaded);
       } catch (error) {
         // A cancelled upload has no line any more, so this changes nothing for it.
-        update(key, { status: "failed", error: uploadErrorMessage(error) });
+        const failed = { status: "failed", error: uploadErrorMessage(error) } as const;
+        update(key, failed);
+        // Too many for this hour: the rest would only be refused one by one.
+        if (error instanceof ApiError && error.status === 429) {
+          for (const waiting of queue.current.splice(0)) update(waiting.key, failed);
+        }
       }
       running.current = null;
     }

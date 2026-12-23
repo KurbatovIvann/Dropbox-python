@@ -218,6 +218,27 @@ describe("trash page", () => {
     expect(calls).toEqual(["empty", "empty"]);
   });
 
+  it("offers no Cancel once the deletion runs", async () => {
+    trash = [SHOTS];
+    let finish: () => void = () => undefined;
+    server.use(
+      http.delete("*/api/v1/trash", async () => {
+        await new Promise<void>((resolve) => (finish = resolve));
+        trash = [];
+        return HttpResponse.json({ more: false });
+      }),
+    );
+    const user = open("/trash");
+    await user.click(await screen.findByRole("button", { name: "Empty trash" }));
+    const dialog = within(screen.getByRole("dialog"));
+    expect(dialog.getByText(/The item in trash.*bring it back/)).toBeInTheDocument();
+    await user.click(dialog.getByRole("button", { name: "Delete forever" }));
+    expect(await dialog.findByRole("button", { name: "Close" })).toBeInTheDocument();
+    expect(dialog.queryByRole("button", { name: "Cancel" })).not.toBeInTheDocument();
+    finish();
+    expect(await screen.findByRole("heading", { name: "Trash is empty" })).toBeInTheDocument();
+  });
+
   it("shows why deleting failed, and what is left cannot be restored", async () => {
     trash = [SHOTS];
     server.use(

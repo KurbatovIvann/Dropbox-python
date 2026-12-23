@@ -67,8 +67,9 @@ export function EmptyTrash({ count }: { count: number }) {
           }}
         >
           <Question id={null}>
-            {count === 1 ? "The item" : `All ${String(count)} items`} in trash will be gone. Nobody
-            can bring them back.
+            {count === 1
+              ? "The item in trash will be gone. Nobody can bring it back."
+              : `All ${String(count)} items in trash will be gone. Nobody can bring them back.`}
           </Question>
         </Dialog>
       )}
@@ -99,7 +100,8 @@ function Question({ id, children }: { id: string | null; children: ReactNode }) 
       )}
       <div className="mt-6 flex justify-end gap-2">
         <Button variant="outline" data-testid="delete-cancel" onClick={close}>
-          Cancel
+          {/* What the server has begun it also finishes. */}
+          {deleting.isPending ? "Close" : "Cancel"}
         </Button>
         <Button
           variant="destructive"

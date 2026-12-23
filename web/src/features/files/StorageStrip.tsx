@@ -6,16 +6,27 @@ import type { KindGroup } from "./storage-strip";
 
 interface StorageStripProps {
   groups: KindGroup[];
+  /** What else the width stands for, in bytes. */
+  trash?: number;
+  free?: number;
   /** The kind the list is narrowed down to. */
   selected: FileKind | null;
   onSelect: (kind: FileKind | null) => void;
 }
 
 /** Every file is a slice as wide as its bytes, coloured by kind. The legend filters the list. */
-export function StorageStrip({ groups, selected, onSelect }: StorageStripProps) {
-  const summary = groups
-    .map((group) => `${KIND_LABELS[group.kind]} ${formatSize(group.size)}`)
-    .join(", ");
+export function StorageStrip({
+  groups,
+  trash = 0,
+  free = 0,
+  selected,
+  onSelect,
+}: StorageStripProps) {
+  const summary = [
+    ...groups.map((group) => `${KIND_LABELS[group.kind]} ${formatSize(group.size)}`),
+    ...(trash > 0 ? [`Trash ${formatSize(trash)}`] : []),
+    ...(free > 0 ? [`Free ${formatSize(free)}`] : []),
+  ].join(", ");
   return (
     <div className="flex flex-col gap-1.5">
       <div
@@ -42,6 +53,14 @@ export function StorageStrip({ groups, selected, onSelect }: StorageStripProps) 
             ))}
           </div>
         ))}
+        {trash > 0 && (
+          <div
+            data-testid="strip-trash"
+            className={cn("min-w-1.5 bg-muted-foreground/40", selected && "opacity-25")}
+            style={{ flex: `${String(trash)} 1 0` }}
+          />
+        )}
+        {free > 0 && <div style={{ flex: `${String(free)} 1 0` }} />}
       </div>
       {/* One row that scrolls on a phone, so the files start higher. The padding keeps focus rings. */}
       <div

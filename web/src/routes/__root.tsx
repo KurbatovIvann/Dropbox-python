@@ -19,6 +19,7 @@ import { UploadButton } from "@/features/upload/UploadButton";
 import { UploadTray } from "@/features/upload/UploadTray";
 import { useUploads } from "@/features/upload/use-uploads";
 import type { FileItem } from "@/lib/api";
+import { refreshSpace } from "@/lib/me";
 import { ensureSession, signOut, useAuthState } from "@/lib/auth";
 
 export interface RouterContext {
@@ -66,6 +67,7 @@ function SignedInLayout({ email }: { email: string }) {
     (file: FileItem) => {
       void addUploadedFile(queryClient, file);
       void queryClient.invalidateQueries({ queryKey: searchQueryKey });
+      void refreshSpace(queryClient);
     },
     [queryClient],
   );

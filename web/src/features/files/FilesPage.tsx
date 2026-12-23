@@ -8,6 +8,7 @@ import { LoadFailed } from "@/components/page-states";
 import { ApiError } from "@/lib/api";
 import { fileKind, type FileKind } from "@/lib/file-kind";
 import { formatFileCount, formatSize } from "@/lib/format";
+import { meQuery, type Me } from "@/lib/me";
 import { readChoice, saveChoice } from "@/lib/stored-choice";
 
 import { Breadcrumbs } from "./Breadcrumbs";
@@ -15,7 +16,7 @@ import { ItemMenu } from "./ItemMenu";
 import { NewFolder } from "./NewFolder";
 import { filesQuery, folderQuery, type FolderContents } from "./queries";
 import { FilesSkeleton, NoFiles, NoSuchFolder } from "./states";
-import { groupByKind } from "./storage-strip";
+import { groupByKind, sizeOf } from "./storage-strip";
 import { StorageStrip } from "./StorageStrip";
 
 const VIEWS = ["list", "grid"] as const;
@@ -28,6 +29,9 @@ export function FilesPage({ folderId = null }: { folderId?: string | null }) {
   const folder = useQuery(folderQuery(folderId));
   // Every file, for the storage strip at the top level.
   const all = useQuery({ ...filesQuery, enabled: isTop });
+  // Without an answer about the space the page shows only what the files take.
+  const me = useQuery({ ...meQuery, enabled: isTop }).data;
+  const space = isTop && me?.quota_bytes ? me : null;
   const [view, setView] = useState(() => readChoice<View>(VIEW_KEY, VIEWS, "list"));
 
   const contents = folder.data;
@@ -47,7 +51,7 @@ export function FilesPage({ folderId = null }: { folderId?: string | null }) {
     <Page
       title={isTop ? "Files" : (contents?.breadcrumbs.at(-1)?.name ?? "Folder")}
       above={!isTop && contents && <Breadcrumbs crumbs={contents.breadcrumbs} />}
-      note={hasItems && <Summary contents={contents} />}
+      note={hasItems && <Summary contents={contents} space={space} />}
       actions={
         contents && (
           <>
@@ -73,19 +77,33 @@ export function FilesPage({ folderId = null }: { folderId?: string | null }) {
       )}
       {contents && !isLoading && !hasItems && <NoFiles folder={!isTop} />}
       {hasItems && !isLoading && (
-        <Contents contents={contents} all={isTop ? (all.data ?? []) : []} view={view} />
+        <Contents
+          contents={contents}
+          all={isTop ? (all.data ?? []) : []}
+          space={space}
+          view={view}
+        />
       )}
     </Page>
   );
 }
 
-/** Everything in here, subfolders included. */
-function Summary({ contents: { folders, files } }: { contents: FolderContents }) {
+/** Everything in here, subfolders included; at the top level, how much of the space is taken. */
+function Summary({
+  contents: { folders, files },
+  space,
+}: {
+  contents: FolderContents;
+  space: Me | null;
+}) {
   const count = folders.reduce((sum, folder) => sum + folder.file_count, files.length);
   const size = [...folders, ...files].reduce((sum, item) => sum + item.size, 0);
   return (
     <p className="text-muted-foreground tabular-nums" data-testid="files-summary">
-      {formatFileCount(count)}, {formatSize(size)}
+      {formatFileCount(count)},{" "}
+      {space
+        ? `${formatSize(space.used_bytes)} of ${formatSize(space.quota_bytes)}`
+        : formatSize(size)}
     </p>
   );
 }
@@ -116,12 +134,14 @@ interface ContentsProps {
   contents: FolderContents;
   /** The files the strip shows, from every folder; none means no strip. */
   all: FolderContents["files"];
+  space: Me | null;
   view: View;
 }
 
-function Contents({ contents, all, view }: ContentsProps) {
+function Contents({ contents, all, space, view }: ContentsProps) {
   const [chosen, setChosen] = useState<FileKind | null>(null);
-  const groups = groupByKind(all);
+  const size = sizeOf(all);
+  const groups = groupByKind(all, Math.max(size, space?.quota_bytes ?? 0));
   // The last file of the chosen kind may be gone: then show everything again.
   const selected = groups.some((group) => group.kind === chosen) ? chosen : null;
   // A kind stands for all its files, as its size in the strip does, not only for those up here.
@@ -132,7 +152,13 @@ function Contents({ contents, all, view }: ContentsProps) {
   return (
     <>
       {groups.length > 0 && (
-        <StorageStrip groups={groups} selected={selected} onSelect={setChosen} />
+        <StorageStrip
+          groups={groups}
+          trash={space ? space.used_bytes - size : 0}
+          free={space ? space.quota_bytes - space.used_bytes - space.reserved_bytes : 0}
+          selected={selected}
+          onSelect={setChosen}
+        />
       )}
       {view === "list" ? (
         <FileTable {...shown} menu={(item) => <ItemMenu item={item} />} />
