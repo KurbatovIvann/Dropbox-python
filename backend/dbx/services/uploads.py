@@ -132,9 +132,11 @@ class UploadService:
         A missing object never releases the reservation. While the signed URL may still be used
         the upload stays pending (409 "Upload not finished", retry later). After that it is
         cancelled (409 "Upload expired", soft-deleted) but its bytes stay reserved; see below.
+
+        An upload whose folder went to trash meanwhile completes there, so nothing is lost.
         """
         nodes = NodeRepository(self._session)
-        node = await nodes.get_owned(file_id, user_id)
+        node = await nodes.get_owned(file_id, user_id, with_trashed=True)
         if node is None or node.kind != NodeKind.FILE or node.storage_key is None:
             raise ProblemError(404, detail="Upload not found.")  # also another user's id
         if node.status == NodeStatus.READY:
@@ -145,7 +147,7 @@ class UploadService:
             await self._call(self._storage.delete(key))
         # Network calls are done; now lock user then node (the same order as `start`).
         user = await UserRepository(self._session).get_for_update(user_id)
-        node = await nodes.get_owned(file_id, user_id, for_update=True)
+        node = await nodes.get_owned(file_id, user_id, for_update=True, with_trashed=True)
         if user is None or node is None:
             raise ProblemError(409, detail="This upload was cancelled. Start a new one.")
         if node.status == NodeStatus.READY:  # a concurrent complete won
@@ -191,7 +193,9 @@ class UploadService:
         after that deletes the key and releases them, without the long wait it gives an upload
         that may still be on its way.
         """
-        node = await NodeRepository(self._session).get_owned(file_id, user_id, for_update=True)
+        node = await NodeRepository(self._session).get_owned(
+            file_id, user_id, for_update=True, with_trashed=True
+        )
         if node is None or node.kind != NodeKind.FILE:
             raise ProblemError(404, detail="Upload not found.")  # also another user's id
         if node.status == NodeStatus.READY:

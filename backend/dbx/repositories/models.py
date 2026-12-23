@@ -72,13 +72,19 @@ class Node(Base):
         Index("ix_nodes_owner_id_parent_id", "owner_id", "parent_id"),
         # One folder name per place; the root (null parent) is one place too (DRO-101).
         Index(
-            "uq_nodes_folder_name",
+            "uq_nodes_visible_folder_name",
             "owner_id",
             "parent_id",
             "name",
             unique=True,
-            postgresql_where=text("kind = 'folder' AND deleted_at IS NULL"),
+            postgresql_where=text("kind = 'folder' AND deleted_at IS NULL AND trashed_at IS NULL"),
             postgresql_nulls_not_distinct=True,
+        ),
+        # Old trash, for its purge (DRO-107).
+        Index(
+            "ix_nodes_trashed",
+            "trashed_at",
+            postgresql_where=text("trashed_at IS NOT NULL AND deleted_at IS NULL"),
         ),
         # The stale-upload sweep's candidates (DRO-38).
         Index(
@@ -104,6 +110,12 @@ class Node(Base):
     )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # In trash since; hidden, but its object is kept and counted. The whole group that went to
+    # trash together has the id of the item the user trashed in `trash_root_id`.
+    trashed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    trash_root_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("nodes.id"))
+    # "Delete forever" began: the object may be gone, so the item can never be restored.
+    purge_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # Set when a pending upload's reservation is released without counting it (a size
     # mismatch, or the stale-upload sweep). A pending node with this null still holds `size`
     # bytes in `users.reserved_bytes`, whether it is soft-deleted or not.
