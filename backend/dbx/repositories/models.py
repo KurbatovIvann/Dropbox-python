@@ -2,15 +2,19 @@
 
 import enum
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 
 from sqlalchemy import (
     BigInteger,
+    Boolean,
     CheckConstraint,
+    Date,
     DateTime,
     Enum,
     ForeignKey,
     Index,
+    Integer,
+    LargeBinary,
     MetaData,
     String,
     Text,
@@ -28,7 +32,7 @@ NAMING_CONVENTION = {
     "pk": "pk_%(table_name)s",
 }
 
-DEFAULT_QUOTA_BYTES = 1024**3  # 1 GiB per user (spec, ADR-004 proposal)
+DEFAULT_QUOTA_BYTES = 250 * 1024**2  # per new user (ADR-011); the first accounts have 1 GiB
 
 
 class Base(DeclarativeBase):
@@ -55,6 +59,8 @@ class User(Base):
 
     id: Mapped[str] = mapped_column(Text, primary_key=True)
     email: Mapped[str] = mapped_column(Text)
+    # What the user's latest token said (ADR-011).
+    email_verified: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
     quota_bytes: Mapped[int] = mapped_column(
         BigInteger, server_default=text(str(DEFAULT_QUOTA_BYTES))
     )
@@ -123,3 +129,23 @@ class Node(Base):
     # is null until the file is deleted forever; then it is when the sweep last looked for a
     # late object under its key.
     released_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class RateCounter(Base):
+    """How often `key` was used in the window that began at `window_start` (ADR-011)."""
+
+    __tablename__ = "rate_counters"
+    __table_args__ = (Index("ix_rate_counters_window_start", "window_start"),)
+
+    key: Mapped[str] = mapped_column(Text, primary_key=True)
+    window_start: Mapped[datetime] = mapped_column(DateTime(timezone=True), primary_key=True)
+    count: Mapped[int] = mapped_column(Integer)
+
+
+class RateSalt(Base):
+    """The random salt that IP addresses are hashed with on one day."""
+
+    __tablename__ = "rate_salts"
+
+    day: Mapped[date] = mapped_column(Date, primary_key=True)
+    salt: Mapped[bytes] = mapped_column(LargeBinary)

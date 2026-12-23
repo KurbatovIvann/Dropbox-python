@@ -32,11 +32,12 @@ def file_node(owner_id: str, name: str, status: NodeStatus = NodeStatus.READY) -
 async def test_user_is_created_once_with_default_quota(session: AsyncSession) -> None:
     users = UserRepository(session)
 
-    first = await users.get_or_create("sub-1", "a@example.com")
-    again = await users.get_or_create("sub-1", "a@example.com")
+    created = [await users.create("sub-1", "a@example.com") for _ in range(2)]
     await session.commit()
 
-    assert first.id == again.id == "sub-1"
+    assert created == [True, False]
+    first = await users.get("sub-1")
+    assert first is not None
     assert (first.quota_bytes, first.used_bytes, first.reserved_bytes) == (
         DEFAULT_QUOTA_BYTES,
         0,
@@ -47,22 +48,22 @@ async def test_user_is_created_once_with_default_quota(session: AsyncSession) ->
 async def test_concurrent_first_requests_create_one_user(session: AsyncSession) -> None:
     factory = async_sessionmaker(get_engine(Settings()), expire_on_commit=False)
 
-    async def first_request() -> str:
+    async def first_request() -> bool:
         async with factory() as s:
-            user = await UserRepository(s).get_or_create("sub-race", "r@example.com")
+            created = await UserRepository(s).create("sub-race", "r@example.com")
             await s.commit()
-            return user.id
+            return created
 
-    ids = await asyncio.gather(*(first_request() for _ in range(5)))
+    created = await asyncio.gather(*(first_request() for _ in range(5)))
 
-    assert ids == ["sub-race"] * 5
+    assert sorted(created) == [False] * 4 + [True]
     assert await UserRepository(session).get("sub-race") is not None
 
 
 async def test_node_round_trip_and_owner_isolation(session: AsyncSession) -> None:
     users, nodes = UserRepository(session), NodeRepository(session)
-    await users.get_or_create("alice", "alice@example.com")
-    await users.get_or_create("bob", "bob@example.com")
+    await users.create("alice", "alice@example.com")
+    await users.create("bob", "bob@example.com")
     older = await nodes.add(file_node("alice", "a.txt"))
     older.created_at = datetime.now(UTC) - timedelta(minutes=1)
     newer = await nodes.add(file_node("alice", "b.txt"))

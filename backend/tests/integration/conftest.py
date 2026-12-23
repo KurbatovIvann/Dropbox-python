@@ -40,7 +40,7 @@ async def session(migrated: None) -> AsyncIterator[AsyncSession]:
     async with factory() as s:
         yield s
     async with engine.begin() as conn:
-        await conn.execute(text("TRUNCATE nodes, users"))
+        await conn.execute(text("TRUNCATE nodes, users, rate_counters, rate_salts"))
 
 
 # MinIO as the CI job starts it (.github/workflows/ci.yml, job test-backend); the

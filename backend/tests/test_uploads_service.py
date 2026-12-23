@@ -10,9 +10,11 @@ from dbx.core.problems import ProblemError
 from dbx.repositories.models import DEFAULT_QUOTA_BYTES, Node, NodeKind, NodeStatus
 from dbx.services.files import FileService
 from dbx.services.nodes import validate_name
+from dbx.services.rate_limits import UPLOAD_STARTS
 from dbx.services.uploads import (
     GLOBAL_CAP_BYTES,
     MAX_FILE_BYTES,
+    UNVERIFIED_CAP_BYTES,
     UPLOAD_URL_GRACE,
     UPLOAD_URL_TTL,
     UploadService,
@@ -129,6 +131,31 @@ async def test_start_over_the_global_cap_is_507(
     assert exc.detail == "The service is out of storage space."
     assert storage.presigned == []
     await service.start("alice", "a.txt", 10, "")
+
+
+async def test_unverified_accounts_share_2_gb(service: UploadService, db: FakeSession) -> None:
+    db.add_user("throwaway", used=UNVERIFIED_CAP_BYTES - 100).email_verified = False
+    await service.start("alice", "a.txt", 200, "")  # verified: not affected
+    db.users["alice"].email_verified = False
+
+    exc = await problem(service.start("alice", "a.txt", 1, ""))
+
+    assert (exc.status, exc.title) == (409, "Verify your email to upload")
+    assert db.users["alice"].reserved_bytes == 200
+    db.users["alice"].reserved_bytes = 0
+    await service.start("alice", "a.txt", 100, "")
+
+
+async def test_the_61st_upload_in_an_hour_is_429(service: UploadService, db: FakeSession) -> None:
+    for _ in range(UPLOAD_STARTS.count):
+        await service.start("alice", "a.txt", 1, "")
+
+    exc = await problem(service.start("alice", "a.txt", 1, ""))
+
+    assert (exc.status, exc.headers) == (429, {"Retry-After": "3601"})  # NOW is on the hour
+    assert db.users["alice"].reserved_bytes == UPLOAD_STARTS.count
+    db.add_user("bob")
+    await service.start("bob", "a.txt", 1, "")
 
 
 async def test_start_for_a_missing_user_row_is_404(service: UploadService) -> None:

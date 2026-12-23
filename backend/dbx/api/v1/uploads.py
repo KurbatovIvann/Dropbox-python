@@ -39,7 +39,7 @@ class UploadTicketOut(BaseModel):
     "/uploads",
     status_code=status.HTTP_201_CREATED,
     summary="Reserve quota and get a presigned PUT URL (15 minutes)",
-    responses=_problems(404, 409, 413, 422, 503, 507),
+    responses=_problems(404, 409, 413, 422, 429, 503, 507),
 )
 async def start_upload(
     body: UploadRequest, user: CurrentUserDep, service: UploadServiceDep

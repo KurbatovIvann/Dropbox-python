@@ -87,7 +87,7 @@ class Drive:
 @pytest.fixture
 async def drive(session: AsyncSession, bucket: Bucket, storage_settings: Settings) -> Drive:
     for name in ("alice", "bob"):
-        await UserRepository(session).get_or_create(name, f"{name}@example.com")
+        await UserRepository(session).create(name, f"{name}@example.com")
     await session.commit()
     return Drive(session, bucket, S3Storage.from_settings(storage_settings))
 

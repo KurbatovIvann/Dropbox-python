@@ -46,7 +46,14 @@ async def test_first_calls_create_one_user_row(
     responses = await asyncio.gather(*(client.get("/api/v1/me", headers=headers) for _ in range(5)))
 
     assert [r.status_code for r in responses] == [200] * 5
-    assert responses[0].json() == {"id": "sub-me", "email": "alice@example.com"}
+    assert responses[0].json() == {
+        "id": "sub-me",
+        "email": "alice@example.com",
+        "email_verified": True,
+        "quota_bytes": 250 * 1024**2,
+        "used_bytes": 0,
+        "reserved_bytes": 0,
+    }
     user = await UserRepository(session).get("sub-me")
     assert user is not None
     assert user.email == "alice@example.com"
