@@ -86,6 +86,9 @@ class Settings(BaseSettings):
     # hours ago, so this must outlast the slowest plausible PUT; at most this many per run.
     sweep_min_age_hours: float = Field(default=24.0, ge=1)
     sweep_batch_size: int = Field(default=500, ge=1, le=10_000)
+    # The API also does a small part of that cleanup itself, after a request (DRO-122). Turn it
+    # off to investigate an incident on unchanged data.
+    cleanup_on_request: bool = True
     # Built SPA (Vite output), relative to the working directory. Served by app.frontend()
     # when it exists; on Vercel the files are promoted to the CDN at build time (DRO-12).
     frontend_dir: str = "web/dist"

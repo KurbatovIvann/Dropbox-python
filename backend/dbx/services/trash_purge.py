@@ -38,15 +38,20 @@ class TrashPurger:
         session: AsyncSession,
         storage: ObjectStorage,
         clock: Callable[[], datetime] = _now,
+        *,
+        max_files: int | None = None,
     ) -> None:
         self._session = session
+        self._max_files = max_files
         self._storage = storage
         self._clock = clock
 
     async def run(self) -> PurgeReport:
-        """Purge items trashed more than `KEEP_FOR` ago, oldest first, up to `MAX_FILES`."""
+        """Purge items trashed more than `KEEP_FOR` ago, oldest first, up to `max_files`
+        (`MAX_FILES` when not given)."""
+        max_files = self._max_files or MAX_FILES
         before = self._clock() - KEEP_FOR
-        due = await TrashRepository(self._session).list_expired(before, MAX_FILES)
+        due = await TrashRepository(self._session).list_expired(before, max_files)
         await self._session.commit()  # end the read transaction before any network call
         trash = TrashService(self._session, self._storage, self._clock)
         report = PurgeReport()
@@ -62,7 +67,7 @@ class TrashPurger:
                 # One bad object must not keep every later item in trash, but an outage must not
                 # be tried item by item either.
                 stuck = stuck + 1 if purged.failed and not purged.deleted else 0
-                if stuck >= MAX_STUCK or report.purged >= MAX_FILES:
+                if stuck >= MAX_STUCK or report.purged >= max_files:
                     return report
                 if purged.failed or not purged.more:
                     break
@@ -73,9 +78,11 @@ class TrashPurger:
         return report
 
 
-def build_trash_purger(settings: Settings, session: AsyncSession) -> TrashPurger:
+def build_trash_purger(
+    settings: Settings, session: AsyncSession, *, max_files: int | None = None
+) -> TrashPurger:
     try:
         storage = S3Storage.from_settings(settings)
     except (ProblemError, StorageError) as exc:  # not configured, or a malformed endpoint
         raise SweepConfigError("file storage is not configured") from exc
-    return TrashPurger(session, storage)
+    return TrashPurger(session, storage, max_files=max_files)
