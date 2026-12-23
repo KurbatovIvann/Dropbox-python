@@ -3,7 +3,7 @@
 import asyncio
 from datetime import datetime, timedelta
 
-from dbx.repositories.storage import PresignedPut, StorageError
+from dbx.repositories.storage import PresignedGet, PresignedPut, StorageError
 
 
 class FakeStorage:
@@ -12,6 +12,7 @@ class FakeStorage:
     def __init__(self) -> None:
         self.objects: dict[str, int] = {}
         self.presigned: list[tuple[str, int, str]] = []
+        self.presigned_gets: list[tuple[str, str, timedelta]] = []
         self.deleted: list[str] = []
         self.error: str | None = None
         self.hang = False
@@ -23,6 +24,12 @@ class FakeStorage:
         return PresignedPut(
             f"https://storage.test/{key}?sig", {"Content-Type": content_type}, now + expires_in
         )
+
+    def presign_get(
+        self, key: str, *, filename: str, expires_in: timedelta, now: datetime
+    ) -> PresignedGet:
+        self.presigned_gets.append((key, filename, expires_in))
+        return PresignedGet(f"https://storage.test/{key}?get-sig", now + expires_in)
 
     async def object_size(self, key: str) -> int | None:
         self._maybe_fail()

@@ -1,10 +1,10 @@
-"""The signed-in user's files: what the list shows (spec "List") and delete (DRO-61)."""
+"""The signed-in user's files: the list (spec "List"), delete (DRO-61), download (DRO-80)."""
 
 import logging
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Annotated
 
 from fastapi import Depends
@@ -37,6 +37,15 @@ class FileInfo:
         )
 
 
+@dataclass(frozen=True, slots=True)
+class DownloadLink:
+    url: str
+    expires_at: datetime
+
+
+DOWNLOAD_URL_TTL = timedelta(minutes=5)
+
+
 def _now() -> datetime:
     return datetime.now(UTC)
 
@@ -56,6 +65,28 @@ class FileService:
         """The owner's ready, non-deleted files, newest first."""
         nodes = await NodeRepository(self._session).list_ready_files(owner_id)
         return [FileInfo.of(node) for node in nodes]
+
+    async def download(self, owner_id: str, file_id: uuid.UUID) -> DownloadLink:
+        """A presigned GET for one of the owner's ready files, valid for 5 minutes (DRO-80).
+
+        Same access rule as `delete`: 404 for another user's id, an unknown, deleted or trashed
+        id, a pending upload or a folder, with one detail so nothing hints that the file exists.
+        Only signs (local, no I/O): the bytes go from storage to the browser (ADR-004).
+        """
+        if self._storage is None:
+            raise ProblemError(503, detail="File storage is unavailable.")
+        node = await NodeRepository(self._session).get_owned(file_id, owner_id)
+        if (
+            node is None
+            or node.kind != NodeKind.FILE
+            or node.status != NodeStatus.READY
+            or node.storage_key is None
+        ):
+            raise ProblemError(404, detail="File not found.")
+        get = self._storage.presign_get(
+            node.storage_key, filename=node.name, expires_in=DOWNLOAD_URL_TTL, now=self._clock()
+        )
+        return DownloadLink(get.url, get.expires_at)
 
     async def delete(self, owner_id: str, file_id: uuid.UUID) -> None:
         """Hide the owner's ready file and stop counting it, then delete its object.
@@ -104,7 +135,7 @@ def get_file_service_with_storage(
     settings: Annotated[Settings, Depends(get_settings)],
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> FileService:
-    """For delete: storage is configured or the request is 503."""
+    """For delete and download: storage is configured or the request is 503."""
     try:
         storage = S3Storage.from_settings(settings)
     except StorageError as exc:
