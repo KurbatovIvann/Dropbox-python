@@ -2,12 +2,10 @@
 
 import asyncio
 from collections.abc import Sequence
-from typing import Annotated
 
-from fastapi import Depends
 from sqlalchemy.exc import ArgumentError
 
-from dbx.core.config import Settings, get_settings
+from dbx.core.config import Settings
 from dbx.core.db import get_engine
 from dbx.repositories.probes import (
     DependencyProbe,
@@ -34,10 +32,8 @@ class HealthService:
         return list(await asyncio.gather(*(probe.check() for probe in self._probes)))
 
 
-def get_health_service(
-    settings: Annotated[Settings, Depends(get_settings)],
-) -> HealthService:
-    """FastAPI dependency: the service wired with the default probes."""
+def build_health_service(settings: Settings) -> HealthService:
+    """The service with a probe for each thing the application needs."""
     postgres: DependencyProbe = NotConfiguredProbe("postgres")
     if settings.database_url:
         try:

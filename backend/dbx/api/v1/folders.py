@@ -2,19 +2,17 @@
 
 import uuid
 from datetime import datetime
-from typing import Annotated, Literal
+from typing import Literal
 
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, status
 from pydantic import BaseModel, Field
 
-from dbx.api.deps import CurrentUserDep
+from dbx.api.deps import CurrentUserDep, FolderServiceDep
 from dbx.api.problems import problems
 from dbx.api.v1.files import FileOut
-from dbx.services.folders import FolderInfo, FolderService, get_folder_service
+from dbx.services.folders import FolderInfo
 
 router = APIRouter(tags=["folders"])
-
-FolderServiceDep = Annotated[FolderService, Depends(get_folder_service)]
 
 
 class FolderRequest(BaseModel):

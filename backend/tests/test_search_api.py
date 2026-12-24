@@ -7,26 +7,12 @@ import unicodedata
 import uuid
 
 import pytest
-from fastapi import FastAPI
 from httpx import AsyncClient
 
-from dbx.api import deps
 from dbx.repositories.models import Node, NodeKind, NodeStatus
-from dbx.services.search import SearchService, get_search_service
-from dbx.services.users import CurrentUser
-from tests.fake_repositories import NOW, FakeSession, use_fake_repositories
+from tests.fake_repositories import NOW, FakeSession
 
-
-@pytest.fixture
-def db(app: FastAPI, monkeypatch: pytest.MonkeyPatch) -> FakeSession:
-    """Requests act as alice."""
-    use_fake_repositories(monkeypatch)
-    session = FakeSession()
-    app.dependency_overrides[deps.current_user] = lambda: CurrentUser("alice", "a@example.com")
-    app.dependency_overrides[get_search_service] = lambda: SearchService(
-        session  # type: ignore[arg-type]
-    )
-    return session
+pytestmark = pytest.mark.usefixtures("signed_in")
 
 
 def add(

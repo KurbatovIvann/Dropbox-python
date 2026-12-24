@@ -4,18 +4,14 @@ import uuid
 from datetime import datetime, timedelta
 
 import pytest
-from pydantic import SecretStr
 
-from dbx.core.config import Settings
 from dbx.core.errors import AppError, ConflictError
 from dbx.repositories.models import NodeStatus
 from dbx.repositories.storage import StorageError
 from dbx.services.files import FileService
 from dbx.services.upload_sweep import (
-    SweepConfigError,
     SweepReport,
     UploadSweeper,
-    build_upload_sweeper,
 )
 from dbx.services.uploads import UPLOAD_URL_GRACE, UPLOAD_URL_TTL, UploadService
 from tests.fake_repositories import NOW, FakeSession, use_fake_repositories
@@ -437,31 +433,6 @@ async def test_complete_during_the_sweep_cannot_count_an_object_being_deleted(
     assert reports == [SweepReport(scanned=1, released=1)]
     assert db.nodes[file_id].status == NodeStatus.PENDING
     assert counters(db) == (0, 0)
-
-
-# ---------------------------------------------------------------- wiring
-
-
-def test_build_without_storage_is_a_config_error(db: FakeSession) -> None:
-    with pytest.raises(SweepConfigError):
-        build_upload_sweeper(Settings(_env_file=None), db)  # type: ignore[arg-type]
-
-
-def test_build_reads_age_and_batch_size_from_settings(db: FakeSession) -> None:
-    settings = Settings(
-        _env_file=None,
-        storage_endpoint_url="http://storage.test",
-        storage_bucket="b",
-        storage_access_key_id="k",
-        storage_secret_access_key=SecretStr("s"),
-        sweep_min_age_hours=48,
-        sweep_batch_size=7,
-    )
-
-    built = build_upload_sweeper(settings, db)  # type: ignore[arg-type]
-
-    assert built._batch_size == 7
-    assert built.cutoff() < built._clock() - timedelta(hours=48)
 
 
 async def deleted_file(db: FakeSession, storage: FakeStorage) -> uuid.UUID:

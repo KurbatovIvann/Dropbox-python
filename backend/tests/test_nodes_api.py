@@ -3,29 +3,12 @@
 import uuid
 
 import pytest
-from fastapi import FastAPI
 from httpx import AsyncClient
 
-from dbx.api import deps
 from dbx.repositories.models import Node, NodeKind, NodeStatus
-from dbx.services.organise import OrganiseService, get_organise_service
-from dbx.services.users import CurrentUser
-from tests.fake_repositories import NOW, FakeSession, use_fake_repositories
+from tests.fake_repositories import NOW, FakeSession
 
-
-@pytest.fixture
-def db() -> FakeSession:
-    session = FakeSession()
-    session.add_user("alice")
-    session.add_user("bob")
-    return session
-
-
-@pytest.fixture(autouse=True)
-def _signed_in(app: FastAPI, db: FakeSession, monkeypatch: pytest.MonkeyPatch) -> None:
-    use_fake_repositories(monkeypatch)
-    app.dependency_overrides[deps.current_user] = lambda: CurrentUser("alice", "alice@example.com")
-    app.dependency_overrides[get_organise_service] = lambda: OrganiseService(db)  # type: ignore[arg-type]
+pytestmark = pytest.mark.usefixtures("signed_in")
 
 
 def add(

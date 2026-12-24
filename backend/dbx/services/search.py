@@ -3,12 +3,9 @@
 import unicodedata
 import uuid
 from dataclasses import dataclass
-from typing import Annotated
 
-from fastapi import Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from dbx.core.db import get_session
 from dbx.repositories.models import Node, NodeKind
 from dbx.repositories.nodes import NodeRepository
 from dbx.services.files import FileInfo
@@ -67,7 +64,3 @@ def _path(node: Node, folders: dict[uuid.UUID, Node]) -> list[Crumb]:
         node = folders[node.parent_id]
         path.insert(0, Crumb(node.id, node.name))
     return path
-
-
-def get_search_service(session: Annotated[AsyncSession, Depends(get_session)]) -> SearchService:
-    return SearchService(session)

@@ -2,19 +2,15 @@
 
 import uuid
 from datetime import datetime
-from typing import Annotated
 
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, status
 from pydantic import BaseModel, Field, StrictInt
 
-from dbx.api.deps import CurrentUserDep
+from dbx.api.deps import CurrentUserDep, UploadServiceDep
 from dbx.api.problems import problems
 from dbx.api.v1.files import FileOut
-from dbx.services.uploads import UploadService, get_upload_service
 
 router = APIRouter(tags=["uploads"])
-
-UploadServiceDep = Annotated[UploadService, Depends(get_upload_service)]
 
 
 class UploadRequest(BaseModel):

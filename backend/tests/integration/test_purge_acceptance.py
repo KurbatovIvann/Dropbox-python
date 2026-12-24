@@ -8,9 +8,9 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from dbx.core.config import Settings
+from dbx.jobs.sweep_uploads import sweep
 from dbx.repositories.models import Node, User
-from dbx.services.trash_purge import PurgeReport, build_trash_purger
-from dbx.services.upload_sweep import SweepReport, build_upload_sweeper
+from dbx.services.trash_purge import PurgeReport
 from tests.integration.test_trash_acceptance import SIZE, Person, alice, bob
 from tests.integration.test_uploads import BODY, Bucket, bucket, neon, storage_http
 
@@ -20,12 +20,6 @@ pytestmark = pytest.mark.skipif(
     os.environ.get("DBX_INTEGRATION") != "1",
     reason="needs DBX_INTEGRATION=1 with Postgres and MinIO",
 )
-
-
-async def run_job(session: AsyncSession, settings: Settings) -> tuple[SweepReport, PurgeReport]:
-    """The two steps of `dbx.jobs.sweep_uploads`, in its order."""
-    swept = await build_upload_sweeper(settings, session).run()
-    return swept, await build_trash_purger(settings, session).run()
 
 
 async def used(session: AsyncSession) -> dict[str, tuple[int, int]]:
@@ -55,7 +49,7 @@ async def test_only_old_trash_goes_for_everyone(
     await session.commit()
     assert (await alice.call("POST", f"/nodes/{recent}/trash")).status_code < 300
 
-    swept, purge = await run_job(session, storage_settings)
+    swept, purge = await sweep(storage_settings)
 
     assert (purge.expired, purge.purged, purge.unpurged, swept.failed) == (2, 2, 0, 0)
     assert await alice.trash() == [recent]
@@ -69,7 +63,7 @@ async def test_only_old_trash_goes_for_everyone(
     assert not bucket.has(f"users/sub-bob/{bobs_old}")
     assert await used(session) == {"sub-alice": (2 * SIZE, 0), "sub-bob": (0, 0)}
 
-    again = await run_job(session, storage_settings)
+    again = await sweep(storage_settings)
     assert again[1] == PurgeReport()
     assert bucket.has(f"users/sub-alice/{kept}")
 
@@ -104,12 +98,12 @@ async def test_a_reused_link_leaves_nothing_behind_and_other_files_alone(
 
     await put()  # the same link again, after the bytes were given back
     await age(timedelta(minutes=30))
-    await run_job(session, storage_settings)
+    await sweep(storage_settings)
     assert not bucket.has(key)
 
     await put()  # stands for a slow PUT that ends after that run
     await age(timedelta(days=2))
-    await run_job(session, storage_settings)
+    await sweep(storage_settings)
     assert not bucket.has(key)
 
     assert bucket.has(f"users/sub-alice/{kept}")

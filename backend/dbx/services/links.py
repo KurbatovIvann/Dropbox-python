@@ -10,26 +10,22 @@ import secrets
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Annotated, Literal
+from typing import Literal
 
-from fastapi import Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from dbx.core.clock import Clock, utc_now
-from dbx.core.config import Settings, get_settings
-from dbx.core.db import get_session
 from dbx.core.errors import (
     ConflictError,
     ForbiddenError,
     InvalidInputError,
     NoPreviewError,
     NotFoundError,
-    UnavailableError,
 )
 from dbx.repositories.links import LinkRepository
 from dbx.repositories.models import Node, NodeKind, NodeStatus, ShareLink
 from dbx.repositories.nodes import NodeRepository
-from dbx.repositories.storage import ObjectStorage, S3Storage, StorageError
+from dbx.repositories.storage import ObjectStorage
 from dbx.repositories.users import UserRepository
 from dbx.services.files import FILE_URL_TTL, FileLink, preview_type
 from dbx.services.rate_limits import (
@@ -38,6 +34,7 @@ from dbx.services.rate_limits import (
     LINK_REPORTS,
     LINK_VIEWS,
     NEW_LINKS,
+    Limit,
     RateLimiter,
 )
 
@@ -154,36 +151,65 @@ class LinkService:
         await self._session.commit()
 
 
-class PublicLinkService:
+class _VisitorService:
     """The visitor's side: no sign-in, limited by IP address."""
 
-    def __init__(
-        self,
-        session: AsyncSession,
-        storage: ObjectStorage | None = None,
-        clock: Clock = utc_now,
-    ) -> None:
+    def __init__(self, session: AsyncSession, clock: Clock = utc_now) -> None:
         self._session = session
-        self._storage = storage
+        self._clock = clock
         self._links = LinkRepository(session)
         self._limiter = RateLimiter(session, clock)
-        self._clock = clock
+
+    async def _visit(
+        self, limit: Limit, token: str, address: str, *, for_update: bool = False
+    ) -> tuple[ShareLink, Node]:
+        """Count a visit from this address, then find the link and its file if the link works."""
+        await self._limiter.use_by_ip(limit, address)
+        await self._session.commit()  # a miss counts too
+        found = None
+        if _TOKEN.fullmatch(token):  # else it is not ours, and may not even be valid text
+            found = await self._links.find(
+                token, self._clock(), max_downloads=MAX_DOWNLOADS, for_update=for_update
+            )
+        if found is None:
+            raise NotFoundError(DEAD_LINK)
+        return found
+
+
+class PublicLinkService(_VisitorService):
+    """Look at a link and report it."""
 
     async def open(self, token: str, address: str) -> SharedFile:
-        await self._limiter.use_by_ip(LINK_VIEWS, address)
-        await self._session.commit()  # a miss counts too
-        link, node = await self._find(token)
+        link, node = await self._visit(LINK_VIEWS, token, address)
         return SharedFile(node.name, node.size, node.content_type, link.expires_at)
+
+    async def report(self, token: str, address: str, reason: Reason) -> None:
+        """Note the report; the link stops working once enough visitors have reported it.
+
+        The reporter's hash changes with the daily salt, so one address counts once a day.
+        """
+        link, _ = await self._visit(LINK_REPORTS, token, address, for_update=True)
+        reporter = await self._limiter.hash_address(address)
+        reports = await self._links.report(link.id, reporter, reason)
+        if reports >= REPORTS_TO_PAUSE:
+            link.paused_at = self._clock()
+        await self._session.commit()
+
+
+class SharedFileService(_VisitorService):
+    """Get the file behind a link."""
+
+    def __init__(
+        self, session: AsyncSession, storage: ObjectStorage, clock: Clock = utc_now
+    ) -> None:
+        super().__init__(session, clock)
+        self._storage = storage
 
     async def download(self, token: str, address: str) -> FileLink:
         """Count one download and sign it. A signed URL counts, used or not: storage does not
         tell us, and the URL works for anybody until it expires."""
-        if self._storage is None:
-            raise UnavailableError("File storage is unavailable.")
-        await self._limiter.use_by_ip(LINK_DOWNLOADS, address)
-        await self._session.commit()
         # Under the row lock, so downloads at once cannot pass the limit of the link.
-        link, node = await self._find(token, for_update=True)
+        link, node = await self._visit(LINK_DOWNLOADS, token, address, for_update=True)
         if node.storage_key is None:
             raise NotFoundError(DEAD_LINK)
         get = self._storage.presign_get(
@@ -196,11 +222,7 @@ class PublicLinkService:
     async def preview(self, token: str, address: str) -> FileLink:
         """Sign the shared picture for the link's own page. It is not a download, so it does not
         count as one; the limits per address and per size keep it from replacing downloads."""
-        if self._storage is None:
-            raise UnavailableError("File storage is unavailable.")
-        await self._limiter.use_by_ip(LINK_PREVIEWS, address)
-        await self._session.commit()
-        _, node = await self._find(token)
+        _, node = await self._visit(LINK_PREVIEWS, token, address)
         if node.storage_key is None:
             raise NotFoundError(DEAD_LINK)
         content_type = preview_type(node.name, node.content_type)
@@ -218,48 +240,3 @@ class PublicLinkService:
             now=self._clock(),
         )
         return FileLink(get.url, get.expires_at)
-
-    async def report(self, token: str, address: str, reason: Reason) -> None:
-        """Note the report; the link stops working once enough visitors have reported it.
-
-        The reporter's hash changes with the daily salt, so one address counts once a day.
-        """
-        await self._limiter.use_by_ip(LINK_REPORTS, address)
-        await self._session.commit()
-        link, _ = await self._find(token, for_update=True)
-        reporter = await self._limiter.hash_address(address)
-        if await self._links.report(link.id, reporter, reason) >= REPORTS_TO_PAUSE:
-            link.paused_at = self._clock()
-        await self._session.commit()
-
-    async def _find(self, token: str, *, for_update: bool = False) -> tuple[ShareLink, Node]:
-        found = None
-        if _TOKEN.fullmatch(token):  # else it is not ours, and may not even be valid text
-            found = await self._links.find(
-                token, self._clock(), max_downloads=MAX_DOWNLOADS, for_update=for_update
-            )
-        if found is None:
-            raise NotFoundError(DEAD_LINK)
-        return found
-
-
-def get_link_service(session: Annotated[AsyncSession, Depends(get_session)]) -> LinkService:
-    return LinkService(session)
-
-
-def get_public_link_service(
-    session: Annotated[AsyncSession, Depends(get_session)],
-) -> PublicLinkService:
-    return PublicLinkService(session)
-
-
-def get_public_link_service_with_storage(
-    settings: Annotated[Settings, Depends(get_settings)],
-    session: Annotated[AsyncSession, Depends(get_session)],
-) -> PublicLinkService:
-    """For downloads and previews: storage has to be configured."""
-    try:
-        storage = S3Storage.from_settings(settings)
-    except StorageError as exc:
-        raise UnavailableError("File storage is unavailable.") from exc
-    return PublicLinkService(session, storage)

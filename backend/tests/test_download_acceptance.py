@@ -24,10 +24,8 @@ from dbx.core.auth import TokenVerifier
 from dbx.core.config import Settings, get_settings
 from dbx.repositories.models import Node, NodeKind, NodeStatus
 from dbx.repositories.storage import PresignedGet, PresignedPut, S3Storage, object_key
-from dbx.services.files import FileService, get_file_service_with_storage
-from dbx.services.users import CurrentUser
 from tests.auth_helpers import AUDIENCE, ISSUER, JWKS_URL, FakeNeonAuth
-from tests.fake_repositories import NOW, FakeSession, use_fake_repositories
+from tests.fake_repositories import NOW, FakeSession
 
 PROBLEM_JSON = "application/problem+json"
 UNREACHABLE_DB = "postgresql+asyncpg://dbx:dbx@127.0.0.1:1/dbx"
@@ -74,34 +72,8 @@ class SpyStorage:
 
 
 @pytest.fixture
-def db() -> FakeSession:
-    session = FakeSession()
-    session.add_user("alice")
-    session.add_user("bob")
-    return session
-
-
-@pytest.fixture
 def storage() -> SpyStorage:
     return SpyStorage()
-
-
-@pytest.fixture
-def who(
-    app: FastAPI, db: FakeSession, storage: SpyStorage, monkeypatch: pytest.MonkeyPatch
-) -> dict[str, str]:
-    """Requests act as the signed-in user named in who["id"] (default alice)."""
-    use_fake_repositories(monkeypatch)
-    current = {"id": "alice"}
-    app.dependency_overrides[deps.current_user] = lambda: CurrentUser(
-        current["id"], f"{current['id']}@example.com"
-    )
-    app.dependency_overrides[get_file_service_with_storage] = lambda: FileService(
-        db,  # type: ignore[arg-type]
-        storage,  # type: ignore[arg-type]
-        clock=lambda: NOW,
-    )
-    return current
 
 
 def add_file(
@@ -165,7 +137,7 @@ NAMES = [
 ]
 
 
-@pytest.mark.usefixtures("who")
+@pytest.mark.usefixtures("signed_in")
 async def test_ac1_ready_file_returns_200_with_url_and_expires_at_only(
     client: AsyncClient, db: FakeSession
 ) -> None:
@@ -181,7 +153,7 @@ async def test_ac1_ready_file_returns_200_with_url_and_expires_at_only(
     assert isinstance(body["expires_at"], str)
 
 
-@pytest.mark.usefixtures("who")
+@pytest.mark.usefixtures("signed_in")
 async def test_ac1_expires_at_is_utc_and_5_minutes_from_now(
     client: AsyncClient, db: FakeSession
 ) -> None:
@@ -193,7 +165,7 @@ async def test_ac1_expires_at_is_utc_and_5_minutes_from_now(
     assert expires_at == NOW + timedelta(minutes=5)
 
 
-@pytest.mark.usefixtures("who")
+@pytest.mark.usefixtures("signed_in")
 async def test_ac1_url_is_a_presigned_get_valid_for_5_minutes_on_the_owners_object(
     client: AsyncClient, db: FakeSession, storage: SpyStorage
 ) -> None:
@@ -211,7 +183,7 @@ async def test_ac1_url_is_a_presigned_get_valid_for_5_minutes_on_the_owners_obje
     assert storage.gets[0][2] == timedelta(minutes=5)
 
 
-@pytest.mark.usefixtures("who")
+@pytest.mark.usefixtures("signed_in")
 @pytest.mark.parametrize("name", NAMES)
 async def test_ac1_url_makes_storage_send_attachment_with_the_original_name(
     client: AsyncClient, db: FakeSession, name: str
@@ -227,7 +199,7 @@ async def test_ac1_url_makes_storage_send_attachment_with_the_original_name(
     assert all(" " <= c <= "~" for c in fallback.group(1)), fallback.group(1)
 
 
-@pytest.mark.usefixtures("who")
+@pytest.mark.usefixtures("signed_in")
 async def test_ac1_ascii_name_survives_in_the_fallback_too(
     client: AsyncClient, db: FakeSession
 ) -> None:
@@ -286,7 +258,7 @@ NOT_YOURS = {
 }
 
 
-@pytest.mark.usefixtures("who")
+@pytest.mark.usefixtures("signed_in")
 @pytest.mark.parametrize("case", list(NOT_YOURS), ids=list(NOT_YOURS))
 async def test_ac2_is_404_problem_json_and_nothing_is_signed(
     client: AsyncClient, db: FakeSession, storage: SpyStorage, case: str
@@ -301,7 +273,7 @@ async def test_ac2_is_404_problem_json_and_nothing_is_signed(
     assert storage.gets == []
 
 
-@pytest.mark.usefixtures("who")
+@pytest.mark.usefixtures("signed_in")
 async def test_ac2_every_404_is_identical_so_nothing_hints_that_the_file_exists(
     client: AsyncClient, db: FakeSession
 ) -> None:
@@ -327,15 +299,15 @@ async def test_ac2_every_404_is_identical_so_nothing_hints_that_the_file_exists(
         assert h == ref, case
 
 
-@pytest.mark.usefixtures("who")
+@pytest.mark.usefixtures("signed_in")
 async def test_ac2_owner_of_the_file_still_gets_it_while_others_get_404(
-    client: AsyncClient, db: FakeSession, who: dict[str, str]
+    client: AsyncClient, db: FakeSession, signed_in: dict[str, str]
 ) -> None:
     file_id = add_file(db, owner="alice")
 
-    who["id"] = "bob"
+    signed_in["id"] = "bob"
     theirs = await download(client, file_id)
-    who["id"] = "alice"
+    signed_in["id"] = "alice"
     mine = await download(client, file_id)
 
     assert_not_found(theirs)
@@ -358,11 +330,11 @@ def neon(app: FastAPI, monkeypatch: pytest.MonkeyPatch, storage: SpyStorage) -> 
         auth_issuer=ISSUER,
         auth_audience=AUDIENCE,
     )
-    app.dependency_overrides[get_file_service_with_storage] = lambda: FileService(
-        FakeSession(),  # type: ignore[arg-type]
-        storage,  # type: ignore[arg-type]
-        clock=lambda: NOW,
-    )
+    app.dependency_overrides |= {
+        deps.get_session: FakeSession,
+        deps.get_storage: lambda: storage,
+        deps.get_clock: lambda: lambda: NOW,
+    }
     return fake
 
 
@@ -400,7 +372,7 @@ async def test_ac3_no_or_invalid_token_is_401_problem_json(
 # ---------------------------------------------------------------- AC4: the endpoint only signs
 
 
-@pytest.mark.usefixtures("who")
+@pytest.mark.usefixtures("signed_in")
 async def test_ac4_endpoint_only_signs_no_bytes_no_storage_io_no_redirect(
     client: AsyncClient, db: FakeSession, storage: SpyStorage
 ) -> None:
@@ -418,18 +390,14 @@ async def test_ac4_endpoint_only_signs_no_bytes_no_storage_io_no_redirect(
     assert storage.gets == [(object_key("alice", file_id), "report.pdf", timedelta(minutes=5))]
 
 
-@pytest.mark.usefixtures("who")
+@pytest.mark.usefixtures("signed_in")
 async def test_ac4_each_call_signs_a_fresh_link_relative_to_its_own_clock(
     app: FastAPI, client: AsyncClient, db: FakeSession, storage: SpyStorage
 ) -> None:
     file_id = add_file(db)
     later = NOW + timedelta(hours=1)
     first = (await download(client, file_id)).json()
-    app.dependency_overrides[get_file_service_with_storage] = lambda: FileService(
-        db,  # type: ignore[arg-type]
-        storage,  # type: ignore[arg-type]
-        clock=lambda: later,
-    )
+    app.dependency_overrides[deps.get_clock] = lambda: lambda: later
 
     second = (await download(client, file_id)).json()
 

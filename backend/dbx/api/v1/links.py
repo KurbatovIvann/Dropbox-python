@@ -2,29 +2,21 @@
 
 import uuid
 from datetime import datetime
-from typing import Annotated, Literal
+from typing import Literal
 
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, status
 from pydantic import BaseModel, Field
 
-from dbx.api.deps import CurrentUserDep, client_address
+from dbx.api.deps import (
+    AddressDep,
+    CurrentUserDep,
+    LinkServiceDep,
+    PublicLinkServiceDep,
+    SharedFileServiceDep,
+)
 from dbx.api.problems import problems
 from dbx.api.v1.files import FileLinkOut
-from dbx.services.links import (
-    MAX_DOWNLOADS,
-    LinkInfo,
-    LinkService,
-    PublicLinkService,
-    Reason,
-    get_link_service,
-    get_public_link_service,
-    get_public_link_service_with_storage,
-)
-
-LinkServiceDep = Annotated[LinkService, Depends(get_link_service)]
-PublicLinkServiceDep = Annotated[PublicLinkService, Depends(get_public_link_service)]
-AddressDep = Annotated[str, Depends(client_address)]
-
+from dbx.services.links import MAX_DOWNLOADS, LinkInfo, Reason
 
 router = APIRouter(tags=["links"])
 public_router = APIRouter(prefix="/public/links", tags=["public links"])
@@ -138,7 +130,7 @@ async def open_link(
 async def download_link(
     token: str,
     address: AddressDep,
-    service: Annotated[PublicLinkService, Depends(get_public_link_service_with_storage)],
+    service: SharedFileServiceDep,
 ) -> FileLinkOut:
     link = await service.download(token, address)
     return FileLinkOut(url=link.url, expires_at=link.expires_at)
@@ -153,7 +145,7 @@ async def download_link(
 async def preview_link(
     token: str,
     address: AddressDep,
-    service: Annotated[PublicLinkService, Depends(get_public_link_service_with_storage)],
+    service: SharedFileServiceDep,
 ) -> FileLinkOut:
     link = await service.preview(token, address)
     return FileLinkOut(url=link.url, expires_at=link.expires_at)

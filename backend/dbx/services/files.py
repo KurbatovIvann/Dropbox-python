@@ -1,21 +1,17 @@
-"""The signed-in user's files: the list (spec "List"), delete (DRO-61), download (DRO-80)."""
+"""The signed-in user's files: download, preview and delete (DRO-61, DRO-80, DRO-106)."""
 
 import logging
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Annotated
 
-from fastapi import Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from dbx.core.clock import Clock, utc_now
-from dbx.core.config import Settings, get_settings
-from dbx.core.db import get_session
-from dbx.core.errors import NoPreviewError, NotFoundError, UnavailableError
+from dbx.core.errors import NoPreviewError, NotFoundError
 from dbx.repositories.models import Node, NodeKind, NodeStatus
 from dbx.repositories.nodes import NodeRepository
-from dbx.repositories.storage import ObjectStorage, S3Storage, StorageError
+from dbx.repositories.storage import ObjectStorage, StorageError
 from dbx.repositories.users import UserRepository
 from dbx.services.rate_limits import FILE_OPENS, RateLimiter
 
@@ -73,20 +69,14 @@ FILE_URL_TTL = timedelta(minutes=5)
 
 
 class FileService:
+    """What needs the stored object; `FolderService` lists files."""
+
     def __init__(
-        self,
-        session: AsyncSession,
-        storage: ObjectStorage | None = None,
-        clock: Clock = utc_now,
+        self, session: AsyncSession, storage: ObjectStorage, clock: Clock = utc_now
     ) -> None:
         self._session = session
         self._storage = storage
         self._clock = clock
-
-    async def list_files(self, owner_id: str) -> list[FileInfo]:
-        """The owner's ready, non-deleted files, newest first."""
-        nodes = await NodeRepository(self._session).list_ready_files(owner_id)
-        return [FileInfo.of(node) for node in nodes]
 
     async def download(self, owner_id: str, file_id: uuid.UUID) -> FileLink:
         """A presigned GET for one of the owner's ready files, valid for 5 minutes (DRO-80).
@@ -97,9 +87,9 @@ class FileService:
         Limited to `FILE_OPENS`; a refused request does not count.
         Only signs (local, no I/O): the bytes go from storage to the browser (ADR-004).
         """
-        storage, key, node = await self._stored(owner_id, file_id)
+        key, node = await self._stored(owner_id, file_id)
         await self._count_open(owner_id)
-        get = storage.presign_get(
+        get = self._storage.presign_get(
             key, filename=node.name, expires_in=FILE_URL_TTL, now=self._clock()
         )
         return FileLink(get.url, get.expires_at)
@@ -109,12 +99,12 @@ class FileService:
 
         The same rule and the same limit as `download`.
         """
-        storage, key, node = await self._stored(owner_id, file_id)
+        key, node = await self._stored(owner_id, file_id)
         content_type = preview_type(node.name, node.content_type)
         if content_type is None:
             raise NoPreviewError("This kind of file has no preview.")
         await self._count_open(owner_id)
-        get = storage.presign_inline(
+        get = self._storage.presign_inline(
             key,
             name=node.name,
             content_type=content_type,
@@ -123,10 +113,8 @@ class FileService:
         )
         return FileLink(get.url, get.expires_at)
 
-    async def _stored(self, owner_id: str, file_id: uuid.UUID) -> tuple[ObjectStorage, str, Node]:
-        """The owner's ready file and where its bytes are, or `NotFoundError` as in `download`."""
-        if self._storage is None:
-            raise UnavailableError("File storage is unavailable.")
+    async def _stored(self, owner_id: str, file_id: uuid.UUID) -> tuple[str, Node]:
+        """The object key and the row of the owner's ready file; else `NotFoundError`."""
         node = await NodeRepository(self._session).get_owned(file_id, owner_id)
         if (
             node is None
@@ -135,7 +123,7 @@ class FileService:
             or node.storage_key is None
         ):
             raise NotFoundError("File not found.")
-        return self._storage, node.storage_key, node
+        return node.storage_key, node
 
     async def _count_open(self, owner_id: str) -> None:
         await RateLimiter(self._session, self._clock).use(FILE_OPENS, owner_id)
@@ -152,11 +140,9 @@ class FileService:
         The node and `used_bytes` change in one transaction, under the user row lock (the same
         lock order as `complete`: user, then node). The object is deleted after the commit, so
         no transaction stays open across a storage call. If that DELETE fails the file is
-        already gone for the user and its bytes are no longer counted; the object is left
-        orphaned in the bucket and logged (accepted for now, see DRO-61).
+        already gone for the user and its bytes are no longer counted; the upload sweep deletes
+        the object later.
         """
-        if self._storage is None:
-            raise UnavailableError("File storage is unavailable.")
         user = await UserRepository(self._session).get_for_update(owner_id)
         node = await NodeRepository(self._session).get_owned(file_id, owner_id, for_update=True)
         if (
@@ -177,20 +163,3 @@ class FileService:
             await self._storage.delete(key)
         except StorageError as exc:
             log.warning("file %s deleted but its object was not: %s", file_id, exc)
-
-
-def get_file_service(session: Annotated[AsyncSession, Depends(get_session)]) -> FileService:
-    """For reads: no storage needed, so the list works even when storage is not configured."""
-    return FileService(session)
-
-
-def get_file_service_with_storage(
-    settings: Annotated[Settings, Depends(get_settings)],
-    session: Annotated[AsyncSession, Depends(get_session)],
-) -> FileService:
-    """For delete, download and preview: storage has to be configured."""
-    try:
-        storage = S3Storage.from_settings(settings)
-    except StorageError as exc:
-        raise UnavailableError("File storage is unavailable.") from exc
-    return FileService(session, storage)
