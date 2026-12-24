@@ -9,11 +9,13 @@ from dbx.api.problems import register_problem_handlers
 from dbx.api.v1 import health
 from dbx.api.v1.router import api_router
 from dbx.core.config import Settings, get_settings
+from dbx.core.error_tracking import start_error_tracking
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
     """Build the ASGI app. Tests call this to get a fresh instance."""
     settings = settings or get_settings()
+    start_error_tracking(settings)
     app = FastAPI(
         title=settings.app_name,
         version="0.1.0",

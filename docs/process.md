@@ -239,7 +239,7 @@ database for a sign of life took 1.1 seconds from the United States, and 0.25 af
   show who acted. The handoff comments do.
 - **Browser tests do not run on pull requests** (DRO-49). They run during a deploy and by hand.
 - **Some planned parts are missing:** automatic release notes (DRO-79), comparison of screenshots,
-  and error tracking in the app (DRO-126).
+  and error tracking in the web app (DRO-126; the API has it).
 - **The automatic fix stage of the conveyor has not repaired a real task yet.** It ran once, for
   DRO-31, and its fix was refused as described above. No task has had a red review verdict.
 - **The conveyor needs Ivan's computer to be on.** It also stops until he confirms any change to the
