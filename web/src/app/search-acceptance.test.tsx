@@ -18,6 +18,7 @@ const file = (name: string, created_at = "2026-12-10T08:30:00Z"): FileItem => ({
   size: 1024,
   content_type: null,
   created_at,
+  parent_id: null,
 });
 const FOUND = [
   { ...file("laptop-receipt.pdf"), path: [{ id: "d1", name: "Contracts" }] },

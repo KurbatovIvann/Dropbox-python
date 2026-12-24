@@ -130,4 +130,19 @@ Code is organised by feature. ESLint (`eslint-plugin-boundaries`) enforces the i
 | `src/components/ui/` | shadcn/ui components (owned code, added with `pnpm dlx shadcn@latest add <name>`) |
 | `src/lib/` | Framework-free helpers |
 
+### API types
+
+The web app does not describe API payloads by hand. The backend's OpenAPI schema is committed as
+`web/openapi.json`, and `web/src/lib/api-schema.gen.ts` is generated from it. After a change to a
+route or a Pydantic model, run this and commit both files:
+
+```sh
+pnpm --dir web api:update
+```
+
+Two checks catch a forgotten update: `backend/tests/test_openapi_contract.py` compares the schema
+with the API, and `make fe-typecheck` compares the types with the schema. Only the types are
+generated. The HTTP client stays by hand (`web/src/lib/api.ts`), because the part that matters is
+its own: the token refresh after a 401.
+
 Every interactive element gets an accessible role or a `data-testid`.

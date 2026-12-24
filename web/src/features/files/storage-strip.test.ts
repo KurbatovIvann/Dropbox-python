@@ -5,7 +5,14 @@ import type { FileItem } from "@/lib/api";
 import { groupByKind } from "./storage-strip";
 
 function file(name: string, size: number): FileItem {
-  return { id: name, name, size, content_type: null, created_at: "2026-12-20T10:00:00Z" };
+  return {
+    id: name,
+    name,
+    size,
+    content_type: null,
+    created_at: "2026-12-20T10:00:00Z",
+    parent_id: null,
+  };
 }
 
 describe("groupByKind", () => {

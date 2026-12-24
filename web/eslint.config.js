@@ -9,7 +9,7 @@ import globals from "globals";
 import tseslint from "typescript-eslint";
 
 export default defineConfig(
-  { ignores: ["dist", "coverage", "playwright-report", "test-results", "src/routeTree.gen.ts"] },
+  { ignores: ["dist", "coverage", "playwright-report", "test-results", "src/**/*.gen.ts"] },
   js.configs.recommended,
   tseslint.configs.strictTypeChecked,
   tseslint.configs.stylisticTypeChecked,

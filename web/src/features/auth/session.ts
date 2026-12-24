@@ -1,4 +1,4 @@
-import { apiJson } from "@/lib/api";
+import { apiSend } from "@/lib/api";
 import { refreshSession, signOut, type AuthUser } from "@/lib/auth";
 
 /**
@@ -7,7 +7,7 @@ import { refreshSession, signOut, type AuthUser } from "@/lib/auth";
  */
 export async function finishSignIn(): Promise<AuthUser> {
   try {
-    await apiJson<{ id: string; email: string }>("/me");
+    await apiSend("/me");
   } catch (error) {
     await signOut();
     throw error;

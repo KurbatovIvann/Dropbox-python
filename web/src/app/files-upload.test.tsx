@@ -32,6 +32,7 @@ const EXISTING: FileItem = {
   size: 1024,
   content_type: "text/plain",
   created_at: "2026-12-10T08:30:00Z",
+  parent_id: null,
 };
 
 function problem(status: number, title: string, detail: string) {
@@ -113,6 +114,7 @@ function serveUploads(
         size: 5,
         content_type: "text/plain",
         created_at: "2026-12-14T07:00:00Z",
+        parent_id: null,
       };
       files.unshift(file);
       return HttpResponse.json(file);
