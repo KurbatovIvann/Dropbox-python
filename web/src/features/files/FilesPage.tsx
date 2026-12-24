@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 
 import { FileGrid, FileTable, type OpenFile } from "@/components/FileList";
 import { GridIcon, ListIcon } from "@/components/icons";
@@ -27,10 +27,20 @@ interface FilesPageProps {
   folderId?: string | null;
   onOpen: OpenFile;
   onShare: ShareFile;
+  /** The upload button of the header. The route puts it there: features do not know each other. */
+  upload?: ReactNode;
+  /** For a folder without files: how to add some. */
+  uploadHere?: ReactNode;
 }
 
 /** `/` (`folderId` null) and `/folders/<id>`: folders by name, then files, newest first. */
-export function FilesPage({ folderId = null, onOpen, onShare }: FilesPageProps) {
+export function FilesPage({
+  folderId = null,
+  onOpen,
+  onShare,
+  upload,
+  uploadHere,
+}: FilesPageProps) {
   const isTop = folderId === null;
   const folder = useQuery(folderQuery(folderId));
   // Every file, for the storage strip at the top level.
@@ -48,6 +58,8 @@ export function FilesPage({ folderId = null, onOpen, onShare }: FilesPageProps) 
   // Without an answer about all files the page still works, just without the strip.
   const isLoading = folder.isPending || (isTop && folder.isSuccess && all.isPending);
 
+  const isEmpty = contents !== undefined && !isLoading && !hasItems;
+
   function changeView(next: View) {
     saveChoice(VIEW_KEY, next);
     setView(next);
@@ -59,10 +71,12 @@ export function FilesPage({ folderId = null, onOpen, onShare }: FilesPageProps) 
       above={!isTop && contents && <Breadcrumbs crumbs={contents.breadcrumbs} />}
       note={hasItems && <Summary contents={contents} space={space} />}
       actions={
-        contents && (
+        (contents ?? folder.isPending) && (
           <>
-            <NewFolder parentId={folderId} />
             {hasItems && <ViewSwitch view={view} onChange={changeView} />}
+            <NewFolder parentId={folderId} />
+            {/* On a phone the button in the empty folder is enough: the floating one would cover it. */}
+            <div className={isEmpty ? "max-md:hidden" : "contents"}>{upload}</div>
           </>
         )
       }
@@ -81,7 +95,7 @@ export function FilesPage({ folderId = null, onOpen, onShare }: FilesPageProps) 
           }}
         />
       )}
-      {contents && !isLoading && !hasItems && <NoFiles folder={!isTop} />}
+      {isEmpty && <NoFiles folder={!isTop}>{uploadHere}</NoFiles>}
       {hasItems && !isLoading && (
         <Contents
           contents={contents}
