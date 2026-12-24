@@ -52,7 +52,8 @@ async def test_the_pages_hold_every_match_once(session: AsyncSession) -> None:
     # Everything here was created in one transaction, so at the very same moment.
     pages = [await SearchService(session).search("alice", "trip", at) for at in (0, 50, 100)]
 
-    found = [f.item.id for page in pages for f in [*page.folders, *page.files]]
+    found = [f.item.id for page in pages for f in page.folders]
+    found += [f.item.id for page in pages for f in page.files]
     assert len(found) == len(expected) == 124
     assert set(found) == expected
     assert [len(page.folders) for page in pages] == [4, 0, 0]
