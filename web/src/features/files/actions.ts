@@ -7,7 +7,7 @@ import { reasonOf } from "@/lib/api-error";
 import { focusPageTitle } from "@/lib/focus";
 import { LEAVING, type Leaving } from "@/lib/leaving";
 import { restoreItem, trashItem } from "@/lib/trash";
-import { downloadFile, isNotPreview } from "@/lib/file-links";
+import { downloadFile, refreshLists } from "@/lib/file-links";
 
 import { filesQuery, folderQuery, foldersQueryKey, type FolderContents } from "./queries";
 
@@ -29,8 +29,7 @@ export function useCreateFolder() {
         folderQuery(parentId).queryKey,
         (contents) => contents && { ...contents, folders: [...contents.folders, folder] },
       );
-      // Search finds folders too.
-      void queryClient.invalidateQueries({ predicate: isNotPreview });
+      void refreshLists(queryClient);
       return folder;
     },
     [queryClient],
@@ -71,8 +70,7 @@ export function useChangeItem(id: string) {
         jsonBody("PATCH", change satisfies Schemas["NodeChange"]),
       );
       showChange(queryClient, id, change);
-      // It can be in any list: a folder, all files, Recent, the search results.
-      void queryClient.invalidateQueries({ predicate: isNotPreview });
+      void refreshLists(queryClient);
     },
     [id, queryClient],
   );
@@ -85,7 +83,7 @@ export function useTrashItem({ id, name }: Item) {
   const undo = async () => {
     try {
       const restored = await restoreItem(id);
-      await queryClient.invalidateQueries({ predicate: isNotPreview });
+      await refreshLists(queryClient);
       notify({ text: `“${restored.name}” is back.` });
     } catch (error) {
       notify({ text: `Could not restore “${name}”. ${reasonOf(error)}`, isError: true });
@@ -101,7 +99,7 @@ export function useTrashItem({ id, name }: Item) {
     onSuccess: async () => {
       showChange(queryClient, id, "trashed");
       notify({ text: `“${name}” is in trash.`, action: { label: "Undo", run: undo } });
-      await queryClient.invalidateQueries({ predicate: isNotPreview });
+      await refreshLists(queryClient);
     },
     onError: (error) => {
       notify({ text: `Could not move “${name}” to trash. ${reasonOf(error)}`, isError: true });

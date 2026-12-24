@@ -69,7 +69,7 @@ export function EmptyTrash({ count }: { count: number }) {
           <Question id={null}>
             {count === 1
               ? "The item in trash will be gone. Nobody can bring it back."
-              : `All ${String(count)} items in trash will be gone. Nobody can bring them back.`}
+              : `All ${count} items in trash will be gone. Nobody can bring them back.`}
           </Question>
         </Dialog>
       )}

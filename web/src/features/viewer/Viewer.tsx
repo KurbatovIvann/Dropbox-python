@@ -41,7 +41,7 @@ export function Viewer({ files, startId, onClose }: ViewerProps) {
       className="m-0 h-dvh max-h-none w-screen max-w-none border-0 bg-background"
     >
       <div className="flex h-full flex-col">
-        <Bar file={file} position={`${String(index + 1)} of ${String(files.length)}`} />
+        <Bar file={file} position={`${index + 1} of ${files.length}`} />
         <div className="flex min-h-0 flex-1 max-lg:flex-col">
           <div className="relative min-h-0 min-w-0 flex-1 bg-secondary">
             {/* The key: a new file starts anew, without the last one's error. */}

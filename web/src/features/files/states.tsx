@@ -2,7 +2,7 @@ import { Link } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 
 import { Centered, Loading, PULSE, RowsSkeleton } from "@/components/page-states";
-import { GRID } from "@/components/FileList";
+import { GRID } from "@/components/FileGrid";
 import { Button } from "@/components/ui/button";
 
 interface FilesSkeletonProps {

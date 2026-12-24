@@ -1,8 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
-
 import type { ReactNode } from "react";
 
-import { FileTable, type OpenFile } from "@/components/FileList";
+import type { OpenFile } from "@/components/file-list-parts";
+import { FileTable } from "@/components/FileTable";
 import { Page } from "@/components/Page";
 import { LoadFailed } from "@/components/page-states";
 import type { FileItem } from "@/lib/api";

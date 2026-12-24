@@ -14,7 +14,7 @@ export function formatSize(bytes: number): string {
 
 /** "1 file", "5 files" */
 export function formatFileCount(count: number): string {
-  return `${String(count)} ${count === 1 ? "file" : "files"}`;
+  return `${count} ${count === 1 ? "file" : "files"}`;
 }
 
 const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
@@ -38,7 +38,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 /** From now until an ISO timestamp, in started days: "29 days", "1 day". */
 export function formatTimeLeft(iso: string, now = Date.now()): string {
   const days = Math.max(1, Math.ceil((new Date(iso).getTime() - now) / DAY_MS));
-  return days === 1 ? "1 day" : `${String(days)} days`;
+  return days === 1 ? "1 day" : `${days} days`;
 }
 
 const dayFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "full" });

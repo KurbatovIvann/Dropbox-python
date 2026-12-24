@@ -1,4 +1,4 @@
-import { queryOptions } from "@tanstack/react-query";
+import { queryOptions, type QueryClient } from "@tanstack/react-query";
 
 import { apiJson, type Schemas } from "./api";
 
@@ -18,9 +18,12 @@ export const previewQuery = (id: string) =>
     refetchOnReconnect: false,
   });
 
-/** For refreshing the lists after a change: links to the content stay good. */
 export const isNotPreview = ({ queryKey }: { queryKey: readonly unknown[] }) =>
   queryKey[0] !== PREVIEW;
+
+/** After a change to an item, which can be in any list. Links to the content stay good. */
+export const refreshLists = (queryClient: QueryClient) =>
+  queryClient.invalidateQueries({ predicate: isNotPreview });
 
 /** Saves the file. The answer is an attachment, so the page stays where it is. */
 export async function downloadFile(id: string): Promise<void> {

@@ -31,8 +31,8 @@ export function TrashPage() {
       note={
         items.length > 0 && (
           <p className="text-muted-foreground tabular-nums" data-testid="trash-summary">
-            {items.length === 1 ? "1 item" : `${String(items.length)} items`}, {formatSize(size)}.
-            It still counts toward your {quota ? formatSize(quota) : "space"}.
+            {items.length === 1 ? "1 item" : `${items.length} items`}, {formatSize(size)}. It still
+            counts toward your {quota ? formatSize(quota) : "space"}.
           </p>
         )
       }

@@ -18,7 +18,7 @@ fakeServer(
   ...getFiles(() => [SEA]),
   http.get("*/api/v1/files/sea/preview", async () => {
     await delay(100); // the picture with an old link fails before the new link is here
-    const url = `https://storage.test/sea?signature=${String(expiry.size + 1)}`;
+    const url = `https://storage.test/sea?signature=${expiry.size + 1}`;
     const until = Date.now() + 5 * MINUTE;
     expiry.set(url, until);
     return apiAnswer("FileLinkOut", { url, expires_at: new Date(until).toISOString() });

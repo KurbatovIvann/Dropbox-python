@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 
-import { ApiError, StorageUploadError } from "@/lib/api";
+import { ApiError } from "@/lib/api";
 
 import { uploadErrorMessage } from "./messages";
+import { StorageUploadError } from "./storage";
 
 describe("uploadErrorMessage", () => {
   it.each([

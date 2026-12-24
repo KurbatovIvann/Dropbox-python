@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 
 import { FileIcon } from "@/components/FileIcon";
 import { useNotify } from "@/components/Notice";
@@ -11,7 +11,8 @@ import { focusPageTitle } from "@/lib/focus";
 import { formatDate } from "@/lib/format";
 
 import { CopyButton } from "./CopyButton";
-import { linksQuery, turnOffLink, whyStopped, type SharedLink } from "./queries";
+import { linksQuery, whyStopped, type SharedLink } from "./queries";
+import { useTurnOffLink } from "./use-turn-off-link";
 
 /** `/links`: every link that works now. */
 export function SharedLinksPage() {
@@ -23,7 +24,7 @@ export function SharedLinksPage() {
       note={
         items.length > 0 && (
           <p className="text-muted-foreground" data-testid="links-summary">
-            {items.length === 1 ? "1 active link" : `${String(items.length)} active links`}
+            {items.length === 1 ? "1 active link" : `${items.length} active links`}
           </p>
         )
       }
@@ -136,15 +137,9 @@ function LinkRow({ link }: { link: SharedLink }) {
 }
 
 function TurnOff({ link }: { link: SharedLink }) {
-  const queryClient = useQueryClient();
   const notify = useNotify();
-  const off = useMutation({
-    mutationFn: () => turnOffLink(link.id),
+  const off = useTurnOffLink(link, {
     onSuccess: () => {
-      queryClient.setQueryData(linksQuery.queryKey, (all) =>
-        all?.filter((other) => other.id !== link.id),
-      );
-      void queryClient.invalidateQueries({ queryKey: linksQuery.queryKey });
       notify({ text: `The link to “${link.name}” no longer works.` });
       focusPageTitle();
     },
