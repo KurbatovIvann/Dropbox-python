@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 
-class AlreadyRunning(RuntimeError):
+class AlreadyRunningError(RuntimeError):
     """Another conveyor process holds the lock."""
 
 
@@ -25,7 +25,7 @@ def single_run(state_dir: Path) -> Iterator[None]:
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
-            raise AlreadyRunning(str(state_dir / "conveyor.lock")) from exc
+            raise AlreadyRunningError(str(state_dir / "conveyor.lock")) from exc
         yield
     finally:
         os.close(fd)

@@ -8,7 +8,8 @@ import pytest
 
 from conveyor.config import CLAIM_TOOLS, PICK_TOOLS, REPORT_TOOLS, Config
 from conveyor.conveyor import Conveyor
-from conveyor.host import FetchError, HostError, SessionResult
+from conveyor.errors import FetchError, HostError
+from conveyor.sessions import SessionResult
 from conveyor.state import RunLog
 
 from .fakes import FakeHost, ok

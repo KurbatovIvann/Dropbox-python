@@ -9,7 +9,7 @@ import pytest
 import conveyor.__main__ as cli
 from conveyor.config import Config
 from conveyor.conveyor import Conveyor
-from conveyor.host import HostError
+from conveyor.errors import HostError
 from conveyor.pulls import AgentPull, Verdict, parse_pull
 from conveyor.review import is_test_path
 from conveyor.state import RunLog, single_run

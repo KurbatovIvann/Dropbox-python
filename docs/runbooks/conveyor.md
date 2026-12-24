@@ -445,7 +445,7 @@ WSL, and set `CONVEYOR_ALLOW_WSL_INTEROP=false` so a pass refuses while interop 
 | `CONVEYOR_DAILY_PICK_CAP` | `40` | Read-only sessions (pick, resume check) per day |
 | `CONVEYOR_TIMEZONE` | `Europe/Kyiv` | Where a "day" for the caps starts and ends (IANA name) |
 | `CONVEYOR_DAILY_STEWARD_CAP` | `6` | Steward sessions (fix, report, limit) per day |
-| `CONVEYOR_IDLE_BACKOFF_S` | `3600` | Pause after a pick that found nothing |
+| `CONVEYOR_IDLE_BACKOFF_S` | `3540` | Pause after a pick that found nothing |
 | `CONVEYOR_PICK_MAX_TURNS` | `30` | `--max-turns` for the pick and report sessions |
 | `CONVEYOR_PICK_TIMEOUT_S` | `600` | Wall-clock limit for the pick and report sessions |
 | `CONVEYOR_MAX_TURNS` | `200` | `--max-turns` for the Implementer |

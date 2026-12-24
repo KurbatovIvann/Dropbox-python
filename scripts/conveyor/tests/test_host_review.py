@@ -9,8 +9,10 @@ from pathlib import Path
 import pytest
 
 from conveyor.config import Config
-from conveyor.host import HostError, LocalHost, locked_settings
+from conveyor.errors import HostError
+from conveyor.host import LocalHost
 from conveyor.review import is_test_path
+from conveyor.sandbox import locked_settings
 
 from .fakes import pull
 from .test_host import git, host_for
@@ -128,7 +130,7 @@ def test_qa_push_refuses_symlinks(repo: Path, tmp_path: Path, pr_head: str) -> N
     host = host_for(repo, tmp_path)
     worktree = host.pr_worktree(BRANCH, pr_head, "qa")
     (worktree / "backend" / "tests").mkdir(parents=True)
-    os.symlink("/etc/passwd", worktree / "backend" / "tests" / "link.py")
+    (worktree / "backend" / "tests" / "link.py").symlink_to("/etc/passwd")
     git("add", "backend/tests/link.py", cwd=worktree)
     git("commit", "-q", "-m", "test: link", cwd=worktree)
     with pytest.raises(HostError, match="symlink"):
@@ -216,7 +218,7 @@ def test_agent_pulls_reads_heads_and_statuses(monkeypatch: pytest.MonkeyPatch) -
          "repos/o/r/pulls": [item, {**item, "number": 5, "head": None}],
          f"repos/o/r/commits/{sha}/statuses": [status]},
     )  # fmt: skip
-    pulls = LocalHost(Config(repo="o/r")).agent_pulls()
+    pulls = LocalHost(Config(repo="o/r")).github.agent_pulls()
     assert [(p.number, p.statuses["qa"].state) for p in pulls] == [(4, "success")]
     assert pulls[0].files == (".github/workflows/x.yml",)
     assert seen[0][2] == "repos/o/r/pulls?state=open&base=main&per_page=100&page=1"
@@ -244,14 +246,14 @@ def test_statuses_are_read_past_the_first_page(monkeypatch: pytest.MonkeyPatch) 
         return subprocess.CompletedProcess(args, 0, json.dumps(answer), "")
 
     monkeypatch.setattr(subprocess, "run", run)
-    pulls = LocalHost(Config(repo="o/r")).agent_pulls()
+    pulls = LocalHost(Config(repo="o/r")).github.agent_pulls()
     assert pulls[0].statuses["qa"].state == "success"
 
 
 def test_dispatch_status_uses_the_relay(monkeypatch: pytest.MonkeyPatch) -> None:
     seen = fake_gh(monkeypatch, {})
     host = LocalHost(Config(repo="o/r"))
-    host.dispatch_status("e" * 40, "ai-review", "failure", "2 Important findings")
+    host.github.dispatch_status("e" * 40, "ai-review", "failure", "2 Important findings")
     argv = seen[0]
     assert argv[:5] == ["gh", "api", "-X", "POST", "repos/o/r/dispatches"]
     assert "event_type=agent-status" in argv and "client_payload[context]=ai-review" in argv
@@ -263,21 +265,21 @@ def test_dispatch_status_uses_the_relay(monkeypatch: pytest.MonkeyPatch) -> None
         ("e" * 40, "qa", "success", "x" * 141),
     ):
         with pytest.raises(HostError):
-            host.dispatch_status(*bad)
+            host.github.dispatch_status(*bad)
     assert len(seen) == 1
 
 
 def test_mark_ready_and_label(monkeypatch: pytest.MonkeyPatch) -> None:
     seen = fake_gh(monkeypatch, {"graphql": {"data": {}}})
     host = LocalHost(Config(repo="o/r"))
-    host.add_label(7, "preview")
-    host.mark_ready(pull())
+    host.github.add_label(7, "preview")
+    host.github.mark_ready(pull())
     assert seen[0] == ["gh", "api", "-X", "POST", "repos/o/r/issues/7/labels", "-f",
                        "labels[]=preview"]  # fmt: skip
     assert "graphql" in seen[1] and "id=PR_node" in seen[1]
     assert any("markPullRequestReadyForReview" in a for a in seen[1])
     with pytest.raises(HostError):
-        host.mark_ready(pull().__class__(**{**pull().__dict__, "node_id": "x) { evil }"}))
+        host.github.mark_ready(pull().__class__(**{**pull().__dict__, "node_id": "x) { evil }"}))
 
 
 def test_wait_preview_needs_vercel_success_and_its_link(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -292,20 +294,20 @@ def test_wait_preview_needs_vercel_success_and_its_link(monkeypatch: pytest.Monk
         {f"repos/o/r/commits/{pr.sha}/statuses": [ok_status],
          "repos/o/r/issues/7/comments": [comment, spoof]},
     )  # fmt: skip
-    assert host.wait_preview(pr) == link
+    assert host.github.wait_preview(pr) == link
     building = {**ok_status, "state": "pending"}
     fake_gh(
         monkeypatch,
         {f"repos/o/r/commits/{pr.sha}/statuses": [building],
          "repos/o/r/issues/7/comments": [comment]},
     )  # fmt: skip
-    assert host.wait_preview(pr) is None
+    assert host.github.wait_preview(pr) is None
     fake_gh(
         monkeypatch,
         {f"repos/o/r/commits/{pr.sha}/statuses": [ok_status],
          "repos/o/r/issues/7/comments": [spoof]},
     )  # fmt: skip
-    assert host.wait_preview(pr) is None
+    assert host.github.wait_preview(pr) is None
 
 
 def test_preview_host_is_the_only_extra_sandbox_domain(tmp_path: Path) -> None:

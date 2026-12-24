@@ -16,7 +16,8 @@ import pytest
 import conveyor.__main__ as cli
 from conveyor.config import SAFE_PERMISSION_MODES, Config, ConfigError
 from conveyor.conveyor import Conveyor
-from conveyor.host import LocalHost, Session, SessionResult
+from conveyor.host import LocalHost
+from conveyor.sessions import Session, SessionResult
 from conveyor.state import RunLog, single_run
 
 from .fakes import FakeHost
@@ -56,7 +57,7 @@ def test_missing_gh_binary_means_paused(monkeypatch: pytest.MonkeyPatch) -> None
         raise FileNotFoundError("gh")
 
     monkeypatch.setattr(subprocess, "run", no_gh)
-    assert LocalHost(Config()).paused_variable() is True
+    assert LocalHost(Config()).github.paused_variable() is True
 
 
 @pytest.mark.parametrize("value", ["", "0", "no", "paused", "true"])
@@ -64,7 +65,7 @@ def test_any_value_but_false_means_paused(monkeypatch: pytest.MonkeyPatch, value
     monkeypatch.setattr(
         subprocess, "run", lambda args, **_: subprocess.CompletedProcess(args, 0, value, "")
     )
-    assert LocalHost(Config()).paused_variable() is True
+    assert LocalHost(Config()).github.paused_variable() is True
 
 
 # Given the session ends, Then the outcome is in the run log and, without a PR, needs-human.
@@ -124,8 +125,8 @@ def test_second_process_exits_at_once(
 def test_lock_holds_across_processes(tmp_path: Path) -> None:
     script = (
         "import sys; from pathlib import Path; from conveyor.state import single_run, "
-        "AlreadyRunning\ntry:\n    with single_run(Path(sys.argv[1])): print('got')\n"
-        "except AlreadyRunning: print('busy')"
+        "AlreadyRunningError\ntry:\n    with single_run(Path(sys.argv[1])): print('got')\n"
+        "except AlreadyRunningError: print('busy')"
     )
     env = {**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[2])}
     with single_run(tmp_path):

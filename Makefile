@@ -4,7 +4,7 @@
 # Aggregate targets (check, test, dev, ...) fan out to both halves.
 
 UV ?= uv
-PY_SRC := backend scripts
+PY_SRC := backend scripts .claude/hooks
 FE_DIR := web
 PNPM ?= pnpm
 GITLEAKS ?= gitleaks
@@ -85,6 +85,7 @@ be-lint: ## Lint backend (ruff)
 
 be-typecheck: ## Type-check backend (mypy --strict)
 	$(UV) run mypy
+	$(UV) run mypy .claude/hooks
 
 be-imports: ## Enforce layer boundaries (import-linter)
 	$(UV) run lint-imports

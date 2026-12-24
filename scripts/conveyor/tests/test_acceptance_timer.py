@@ -169,8 +169,8 @@ def _units(tmp_path: Path) -> list[str]:
 
 def _enabled_anything(calls: str) -> bool:
     return bool(
-        re.search(r"^systemctl --user (enable|start|daemon-reload)", calls, re.M)
-        or re.search(r"^loginctl enable-linger", calls, re.M)
+        re.search(r"^systemctl --user (enable|start|daemon-reload)", calls, re.MULTILINE)
+        or re.search(r"^loginctl enable-linger", calls, re.MULTILINE)
     )
 
 
@@ -178,12 +178,12 @@ def test_happy_install_writes_no_unit_before_the_smoke_test_passes(tmp_path: Pat
     code, out, calls = _install(tmp_path, **_GOOD)
     assert code == 0, out
     # While `make conveyor-smoke` ran, no unit file existed yet.
-    smoke = re.search(r"^make .*conveyor-smoke\nunits-during-make: (.*)$", calls, re.M)
+    smoke = re.search(r"^make .*conveyor-smoke\nunits-during-make: (.*)$", calls, re.MULTILINE)
     assert smoke, calls
     assert smoke.group(1).strip() == ""
     assert calls.index("conveyor-smoke") < calls.index("systemctl --user enable --now")
     assert _units(tmp_path) == ALL_UNITS
-    assert re.search(r"^systemctl --user enable --now .*dbx-conveyor\.timer", calls, re.M)
+    assert re.search(r"^systemctl --user enable --now .*dbx-conveyor\.timer", calls, re.MULTILINE)
 
 
 @pytest.mark.parametrize(
@@ -238,7 +238,7 @@ def test_install_never_overwrites_the_kill_switch_when_it_cannot_read_it(tmp_pat
 def test_install_creates_a_missing_kill_switch_as_false(tmp_path: Path) -> None:
     code, out, calls = _install(tmp_path, FAKE_LINEAR="1")  # gh api answers 404
     assert code == 0, out
-    assert re.search(r"^gh variable set AGENTS_PAUSED .*--body false", calls, re.M)
+    assert re.search(r"^gh variable set AGENTS_PAUSED .*--body false", calls, re.MULTILINE)
 
 
 @pytest.mark.parametrize("paused", [[True], [False, True], [False, False, True]])
@@ -462,7 +462,7 @@ _BAD_CHECKOUTS = {
 
 
 def _first(calls: str, pattern: str) -> int:
-    match = re.search(pattern, calls, re.M)
+    match = re.search(pattern, calls, re.MULTILINE)
     assert match, (pattern, calls)
     return match.start()
 
@@ -503,7 +503,7 @@ def test_a_failed_reinstall_leaves_the_old_timers_stopped(
         calls, r"^systemctl --user stop dbx-conveyor\.service dbx-conveyor-clean\.service$"
     )
     # Both happen before any check that talks to gh, the session user or make.
-    first_check = re.search(r"^(gh |sudo |make )", calls, re.M)
+    first_check = re.search(r"^(gh |sudo |make )", calls, re.MULTILINE)
     if first_check:
         assert stop_timers < first_check.start() and stop_services < first_check.start()
     assert not _enabled_anything(calls), calls
@@ -603,7 +603,9 @@ def test_uninstall_stops_a_running_pass_and_removes_the_preflight(tmp_path: Path
     code, out, calls = _install(tmp_path, "--uninstall")
     assert code == 0, out
     assert re.search(
-        r"^systemctl --user stop dbx-conveyor\.service dbx-conveyor-clean\.service$", calls, re.M
+        r"^systemctl --user stop dbx-conveyor\.service dbx-conveyor-clean\.service$",
+        calls,
+        re.MULTILINE,
     )
     assert _units(tmp_path) == []
     assert not (tmp_path / ".local" / "libexec" / "dbx-conveyor" / "preflight.sh").exists()
