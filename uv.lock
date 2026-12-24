@@ -371,6 +371,7 @@ dependencies = [
     { name = "httpx" },
     { name = "pydantic-settings" },
     { name = "pyjwt", extra = ["crypto"] },
+    { name = "sentry-sdk" },
     { name = "sqlalchemy", extra = ["asyncio"] },
 ]
 
@@ -399,6 +400,7 @@ requires-dist = [
     { name = "httpx", specifier = ">=0.29.0" },
     { name = "pydantic-settings", specifier = ">=2.16.4" },
     { name = "pyjwt", extras = ["crypto"], specifier = ">=2.15.1" },
+    { name = "sentry-sdk", specifier = ">=3.1.0" },
     { name = "sqlalchemy", extras = ["asyncio"], specifier = ">=2.1.10" },
 ]
 
