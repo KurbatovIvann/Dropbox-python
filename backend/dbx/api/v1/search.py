@@ -2,14 +2,14 @@
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Query
 from pydantic import BaseModel, Field, StringConstraints
 
-from dbx.api.deps import CurrentUserDep
+from dbx.api.deps import CurrentUserDep, SearchServiceDep
 from dbx.api.v1.files import FileOut
 from dbx.api.v1.folders import CrumbOut, FolderOut
 from dbx.services.folders import Crumb
-from dbx.services.search import PAGE_SIZE, SearchService, get_search_service
+from dbx.services.search import PAGE_SIZE
 
 router = APIRouter(tags=["files"])
 
@@ -48,7 +48,7 @@ def _crumbs(path: list[Crumb]) -> list[CrumbOut]:
 async def search(
     q: SearchText,
     user: CurrentUserDep,
-    service: Annotated[SearchService, Depends(get_search_service)],
+    service: SearchServiceDep,
     offset: Annotated[int, Query(ge=0, le=10_000)] = 0,
 ) -> SearchResults:
     page = await service.search(user.id, q, offset)

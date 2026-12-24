@@ -1,14 +1,14 @@
 """What files and folders have in common: rename and move (DRO-102)."""
 
 import uuid
-from typing import Annotated, Literal
+from typing import Literal
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter
 from pydantic import BaseModel, Field, model_validator
 
-from dbx.api.deps import CurrentUserDep
+from dbx.api.deps import CurrentUserDep, OrganiseServiceDep
 from dbx.api.problems import problems
-from dbx.services.organise import UNSET, OrganiseService, get_organise_service
+from dbx.services.organise import UNSET
 
 router = APIRouter(tags=["nodes"])
 
@@ -50,7 +50,7 @@ async def change_node(
     node_id: uuid.UUID,
     body: NodeChange,
     user: CurrentUserDep,
-    service: Annotated[OrganiseService, Depends(get_organise_service)],
+    service: OrganiseServiceDep,
 ) -> NodeOut:
     info = await service.change(
         user.id,

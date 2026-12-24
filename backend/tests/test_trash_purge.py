@@ -5,12 +5,9 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from dbx.core.config import Settings
 from dbx.repositories.models import Node, NodeKind, NodeStatus
-from dbx.services import trash_purge
-from dbx.services.trash import KEEP_FOR, PURGE_BATCH, TrashService
-from dbx.services.trash_purge import MAX_STUCK, PurgeReport, TrashPurger, build_trash_purger
-from dbx.services.upload_sweep import SweepConfigError
+from dbx.services.trash import KEEP_FOR, TrashService
+from dbx.services.trash_purge import MAX_STUCK, PURGE_BATCH, PurgeReport, TrashPurger
 from tests.fake_repositories import NOW, FakeSession, use_fake_repositories
 from tests.fake_storage import FakeStorage
 
@@ -80,22 +77,21 @@ async def test_a_deletion_that_was_interrupted_is_finished_at_any_age(
     db: FakeSession, storage: FakeStorage, purger: TrashPurger
 ) -> None:
     folder = await trashed(db, storage, NOW, files=PURGE_BATCH + 1)
-    service = TrashService(db, storage, lambda: NOW)  # type: ignore[arg-type]
-    assert await service.delete_forever("alice", folder.id) is True
+    assert await purger.delete_forever("alice", folder.id) is True
 
     assert await purger.run() == PurgeReport(expired=1, purged=1)
     assert folder.deleted_at is not None
 
 
 async def test_a_big_item_goes_in_batches_and_a_run_has_a_limit(
-    db: FakeSession, storage: FakeStorage, purger: TrashPurger, monkeypatch: pytest.MonkeyPatch
+    db: FakeSession, storage: FakeStorage, purger: TrashPurger
 ) -> None:
-    monkeypatch.setattr(trash_purge, "MAX_FILES", 2 * PURGE_BATCH)
+    limit = 2 * PURGE_BATCH
     folder = await trashed(db, storage, OLD, files=2 * PURGE_BATCH + 1)
 
-    assert await purger.run() == PurgeReport(expired=1, purged=2 * PURGE_BATCH)
+    assert await purger.run(limit) == PurgeReport(expired=1, purged=limit)
     assert (folder.deleted_at, db.users["alice"].used_bytes) == (None, 10)
-    assert await purger.run() == PurgeReport(expired=1, purged=1)
+    assert await purger.run(limit) == PurgeReport(expired=1, purged=1)
     assert (folder.deleted_at is not None, db.users["alice"].used_bytes) == (True, 0)
 
 
@@ -133,9 +129,9 @@ async def test_a_bad_object_does_not_hold_up_later_items(
 
 
 async def test_the_state_is_checked_again_before_deleting(
-    db: FakeSession, storage: FakeStorage
+    db: FakeSession, storage: FakeStorage, purger: TrashPurger
 ) -> None:
-    service = TrashService(db, storage, lambda: NOW)  # type: ignore[arg-type]
+    service = TrashService(db, lambda: NOW)  # type: ignore[arg-type]
     restored = await trashed(db, storage, OLD)
     await service.restore("alice", restored.id)
     again = await trashed(db, storage, OLD)
@@ -143,11 +139,6 @@ async def test_the_state_is_checked_again_before_deleting(
     await service.put("alice", again.id)
 
     for folder in (restored, again):
-        assert await service.purge_expired("alice", folder.id, NOW - KEEP_FOR) is None
+        assert await purger.purge_expired("alice", folder.id, NOW - KEEP_FOR) is None
 
     assert (storage.deleted, db.users["alice"].used_bytes) == ([], 20)
-
-
-def test_storage_must_be_configured() -> None:
-    with pytest.raises(SweepConfigError):
-        build_trash_purger(Settings(_env_file=None), None)  # type: ignore[arg-type]

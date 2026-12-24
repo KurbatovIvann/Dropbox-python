@@ -37,24 +37,18 @@ from datetime import datetime, timedelta
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from dbx.core.clock import Clock, utc_now
-from dbx.core.config import Settings
-from dbx.core.errors import UnavailableError
 from dbx.repositories.models import Node, NodeStatus, User
 from dbx.repositories.nodes import NodeRepository
-from dbx.repositories.storage import ObjectStorage, S3Storage, StorageError
+from dbx.repositories.storage import ObjectStorage, StorageError
 from dbx.repositories.users import UserRepository
 from dbx.services.uploads import UPLOAD_URL_GRACE, UPLOAD_URL_TTL
 
 
-class SweepConfigError(Exception):
-    """Storage is not configured or its endpoint is invalid."""
-
-
 class _Outcome(enum.Enum):
-    COUNTED = "counted"
-    RELEASED = "released"
-    SKIPPED = "skipped"
-    FAILED = "failed"
+    COUNTED = enum.auto()
+    RELEASED = enum.auto()
+    SKIPPED = enum.auto()
+    FAILED = enum.auto()
 
 
 @dataclass(slots=True)
@@ -67,6 +61,18 @@ class SweepReport:
     skipped: int = 0  # settled by a concurrent request (e.g. complete) since it was selected
     failed: int = 0  # also a late object that could not be deleted
     failed_ids: list[uuid.UUID] = field(default_factory=list)
+
+    def add(self, outcome: _Outcome, file_id: uuid.UUID) -> None:
+        match outcome:
+            case _Outcome.COUNTED:
+                self.counted += 1
+            case _Outcome.RELEASED:
+                self.released += 1
+            case _Outcome.SKIPPED:
+                self.skipped += 1
+            case _Outcome.FAILED:
+                self.failed += 1
+                self.failed_ids.append(file_id)
 
 
 @dataclass(frozen=True, slots=True)
@@ -126,17 +132,14 @@ class UploadSweeper:
                 outcome = await self._settle(candidate)
             except StorageError:
                 outcome = _Outcome.FAILED
-            if outcome is _Outcome.FAILED:
-                report.failed_ids.append(candidate.id)
-            setattr(report, outcome.value, getattr(report, outcome.value) + 1)
+            report.add(outcome, candidate.id)
         for candidate in watched:
             try:
                 clean = await self._delete_late_object(candidate)
             except StorageError:
                 clean = False
             if not clean:
-                report.failed += 1
-                report.failed_ids.append(candidate.id)
+                report.add(_Outcome.FAILED, candidate.id)
         return report
 
     @staticmethod
@@ -204,17 +207,3 @@ class UploadSweeper:
         user = await UserRepository(self._session).get_for_update(c.owner_id)
         node = await NodeRepository(self._session).get_for_update(c.id)
         return user, node
-
-
-def build_upload_sweeper(settings: Settings, session: AsyncSession) -> UploadSweeper:
-    """A sweeper on the configured storage, with the age and batch size from settings."""
-    try:
-        storage = S3Storage.from_settings(settings)
-    except (UnavailableError, StorageError) as exc:  # not configured, or a malformed endpoint
-        raise SweepConfigError("file storage is not configured") from exc
-    return UploadSweeper(
-        session,
-        storage,
-        min_age=timedelta(hours=settings.sweep_min_age_hours),
-        batch_size=settings.sweep_batch_size,
-    )

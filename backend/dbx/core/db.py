@@ -1,19 +1,11 @@
 """Async SQLAlchemy engine and sessions (ADR-004: Neon pooled URL, asyncpg, NullPool)."""
 
-from collections.abc import AsyncGenerator
 from functools import lru_cache
-from typing import Annotated
 
-from fastapi import Depends
-from sqlalchemy.ext.asyncio import (
-    AsyncEngine,
-    AsyncSession,
-    async_sessionmaker,
-    create_async_engine,
-)
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
 from sqlalchemy.pool import NullPool
 
-from dbx.core.config import Settings, get_settings
+from dbx.core.config import Settings
 from dbx.core.errors import UnavailableError
 
 
@@ -29,17 +21,13 @@ def _engine_for(url: str) -> AsyncEngine:
     )
 
 
-def get_engine(settings: Annotated[Settings, Depends(get_settings)]) -> AsyncEngine:
+def get_engine(settings: Settings) -> AsyncEngine:
     """The process-wide engine for the configured URL (one per distinct URL)."""
     if not settings.database_url:
         raise UnavailableError("The database is not configured.")
     return _engine_for(settings.database_url)
 
 
-async def get_session(
-    engine: Annotated[AsyncEngine, Depends(get_engine)],
-) -> AsyncGenerator[AsyncSession]:
-    """FastAPI dependency: one session per request; the caller commits."""
-    factory = async_sessionmaker(engine, expire_on_commit=False)
-    async with factory() as session:
-        yield session
+def new_session(settings: Settings) -> AsyncSession:
+    """A session to use in `async with`; whoever uses it commits."""
+    return AsyncSession(get_engine(settings), expire_on_commit=False)

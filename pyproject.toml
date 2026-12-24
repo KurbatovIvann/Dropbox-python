@@ -99,6 +99,7 @@ skip_covered = false
 # ---------------------------------------------------------------- import-linter
 [tool.importlinter]
 root_package = "dbx"
+include_external_packages = true
 
 [[tool.importlinter.contracts]]
 name = "Layers: api -> services -> repositories -> core"
@@ -126,6 +127,12 @@ type = "forbidden"
 source_modules = ["dbx.jobs"]
 forbidden_modules = ["dbx.api", "dbx.repositories"]
 allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+name = "Only the API knows about HTTP"
+type = "forbidden"
+source_modules = ["dbx.services", "dbx.repositories", "dbx.core", "dbx.jobs"]
+forbidden_modules = ["fastapi", "starlette"]
 
 # ---------------------------------------------------------------- vercel (DRO-12)
 # One Vercel Function serves the API and the SPA (ADR-004). Vercel installs this project

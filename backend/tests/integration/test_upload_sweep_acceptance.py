@@ -21,8 +21,9 @@ from dbx.core.errors import AppError, ConflictError, NotFoundError
 from dbx.repositories.models import Node, NodeStatus, User
 from dbx.repositories.storage import S3Storage
 from dbx.repositories.users import UserRepository
-from dbx.services.upload_sweep import SweepReport, UploadSweeper, build_upload_sweeper
+from dbx.services.upload_sweep import SweepReport, UploadSweeper
 from dbx.services.uploads import UPLOAD_URL_TTL, UploadService, UploadTicket
+from tests.integration.sweeps import sweep_uploads
 from tests.integration.test_uploads import Bucket
 
 pytestmark = pytest.mark.skipif(
@@ -114,7 +115,7 @@ async def test_the_sweep_handles_only_uploads_whose_url_expired_more_than_n_hour
     not_yet = await start(uploads, session, url_expired_ago=n - timedelta(minutes=1))
     stale = await start(uploads, session, url_expired_ago=n + timedelta(minutes=5))
 
-    report = await build_upload_sweeper(storage_settings, session).run()
+    report = await sweep_uploads(storage_settings, session)
 
     assert (report.scanned, report.released) == (1, 1)
     assert (await node(session, stale.file_id)).released_at is not None
@@ -138,7 +139,7 @@ async def test_ready_files_are_never_touched(
     await session.execute(update(Node).where(Node.id == ticket.file_id).values(created_at=old))
     await session.commit()
 
-    report = await build_upload_sweeper(storage_settings, session).run()
+    report = await sweep_uploads(storage_settings, session)
 
     assert report == SweepReport()
     assert bucket.has(key(ticket.file_id))
@@ -163,7 +164,7 @@ async def test_two_sweeps_at_once_release_each_upload_exactly_once(
 
     async def one_sweep() -> SweepReport:
         async with own_session() as s:
-            return await build_upload_sweeper(storage_settings, s).run()
+            return await sweep_uploads(storage_settings, s)
 
     reports = await within_timeout(asyncio.gather(one_sweep(), one_sweep()))
 
@@ -235,7 +236,7 @@ async def test_sweep_and_complete_at_once_release_an_abandoned_upload_exactly_on
 
     async def sweep() -> SweepReport:
         async with own_session() as s:
-            return await build_upload_sweeper(storage_settings, s).run()
+            return await sweep_uploads(storage_settings, s)
 
     async def complete() -> object:
         async with own_session() as s:

@@ -1,5 +1,6 @@
 """Application settings, read from the environment (12-factor)."""
 
+from datetime import timedelta
 from functools import lru_cache
 from typing import Self
 from urllib.parse import parse_qsl, urlencode
@@ -100,6 +101,10 @@ class Settings(BaseSettings):
     # Built SPA (Vite output), relative to the working directory. Served by app.frontend()
     # when it exists; on Vercel the files are promoted to the CDN at build time (DRO-12).
     frontend_dir: str = "web/dist"
+
+    @property
+    def sweep_min_age(self) -> timedelta:
+        return timedelta(hours=self.sweep_min_age_hours)
 
     @property
     def storage_configured(self) -> bool:

@@ -39,7 +39,8 @@ class Drive:
     def __init__(self, session: AsyncSession, bucket: Bucket, storage: S3Storage) -> None:
         self.session, self.bucket, self.storage = session, bucket, storage
         self.folders = FolderService(session)
-        self.trash = TrashService(session, storage)
+        self.trash = TrashService(session)
+        self.purger = TrashPurger(session, storage)
 
     async def folder(self, name: str, parent: uuid.UUID | None = None) -> uuid.UUID:
         return (await self.folders.create("alice", name, parent)).id
@@ -164,7 +165,7 @@ async def test_deleting_forever_ends_the_group_and_nothing_else(drive: Drive) ->
     await drive.trash.put("alice", alone)
     await drive.trash.put("alice", docs)
 
-    assert await drive.trash.delete_forever("alice", docs) is False
+    assert await drive.purger.delete_forever("alice", docs) is False
 
     assert [drive.stored(f) for f in (along, alone, kept)] == [False, True, True]
     assert await drive.used() == 6
@@ -179,12 +180,11 @@ async def test_a_restore_racing_a_delete_never_brings_back_a_file_without_its_ob
 
     async def run(file_id: uuid.UUID, *, restore: bool) -> int:
         async with factory() as s:
-            service = TrashService(s, drive.storage)
             try:
                 if restore:
-                    await service.restore("alice", file_id)
+                    await TrashService(s).restore("alice", file_id)
                 else:
-                    await service.delete_forever("alice", file_id)
+                    await TrashPurger(s, drive.storage).delete_forever("alice", file_id)
             except AppError as exc:
                 return STATUS_OF[type(exc)]
             return 200
@@ -216,7 +216,7 @@ async def test_two_deletes_at_once_give_the_bytes_back_once(drive: Drive) -> Non
 
     async def empty() -> bool:
         async with factory() as s:
-            return await TrashService(s, drive.storage).delete_forever("alice", None)
+            return await TrashPurger(s, drive.storage).delete_forever("alice", None)
 
     assert list(await asyncio.gather(empty(), empty())) == [False, False]
 
@@ -303,8 +303,8 @@ async def test_a_restore_racing_the_purge_keeps_the_file_whole_or_loses_cleanly(
     async def purge(file_id: uuid.UUID) -> bool:
         async with factory() as s:
             before = datetime.now(UTC) - KEEP_FOR
-            service = TrashService(s, drive.storage)
-            return await service.purge_expired("alice", file_id, before) is not None
+            purger = TrashPurger(s, drive.storage)
+            return await purger.purge_expired("alice", file_id, before) is not None
 
     for n in range(8):
         file_id = await drive.trashed(await drive.file(f"f{n}"), 31)

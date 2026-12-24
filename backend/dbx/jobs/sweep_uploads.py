@@ -12,13 +12,14 @@ import logging
 import sys
 
 from pydantic import ValidationError
-from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from dbx.core.config import Settings
-from dbx.core.db import get_engine
+from dbx.core.db import new_session
+from dbx.core.errors import UnavailableError
 from dbx.services.rate_limits import RateLimiter
-from dbx.services.trash_purge import PurgeReport, build_trash_purger
-from dbx.services.upload_sweep import SweepConfigError, SweepReport, build_upload_sweeper
+from dbx.services.storage import open_storage
+from dbx.services.trash_purge import PurgeReport, TrashPurger
+from dbx.services.upload_sweep import SweepReport, UploadSweeper
 
 EXIT_OK, EXIT_FAILURES, EXIT_CONFIG = 0, 1, 2
 
@@ -26,34 +27,32 @@ log = logging.getLogger("dbx.jobs.sweep_uploads")
 
 
 async def sweep(settings: Settings) -> tuple[SweepReport, PurgeReport]:
-    engine = get_engine(settings)
-    try:
-        async with async_sessionmaker(engine, expire_on_commit=False)() as session:
-            await RateLimiter(session).forget_old()
-            await session.commit()
-            swept = await build_upload_sweeper(settings, session).run()
-            return swept, await build_trash_purger(settings, session).run()
-    finally:
-        await engine.dispose()
+    async with new_session(settings) as session:
+        storage = open_storage(settings)
+        await RateLimiter(session).forget_old()
+        await session.commit()
+        sweeper = UploadSweeper(
+            session,
+            storage,
+            min_age=settings.sweep_min_age,
+            batch_size=settings.sweep_batch_size,
+        )
+        return await sweeper.run(), await TrashPurger(session, storage).run()
 
 
 def load_settings() -> Settings:
-    """Settings with a database URL; raises SweepConfigError otherwise."""
     try:
-        settings = Settings()
+        return Settings()
     except ValidationError as exc:  # name the fields only: values may be secrets
         fields = ", ".join(".".join(map(str, e["loc"])) for e in exc.errors())
-        raise SweepConfigError(f"invalid settings: {fields}") from exc
-    if not settings.database_url:
-        raise SweepConfigError("the database is not configured")
-    return settings
+        raise UnavailableError(f"Invalid settings: {fields}") from None
 
 
 def main() -> int:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s %(message)s")
     try:
         report, purge = asyncio.run(sweep(load_settings()))
-    except SweepConfigError as exc:
+    except UnavailableError as exc:
         log.error("sweep not run: %s", exc)
         return EXIT_CONFIG
     # One line of words and numbers: scripts/deploy/sweep.sh shows exactly that line.

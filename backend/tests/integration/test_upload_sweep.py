@@ -13,15 +13,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from dbx.core.config import Settings
 from dbx.core.errors import AppError
-from dbx.jobs import sweep_uploads
+from dbx.jobs import sweep_uploads as job
 from dbx.repositories.models import Node, NodeKind, NodeStatus, User
 from dbx.repositories.nodes import NodeRepository
 from dbx.repositories.storage import S3Storage
 from dbx.repositories.users import UserRepository
 from dbx.services.files import FileService
 from dbx.services.trash_purge import PurgeReport
-from dbx.services.upload_sweep import SweepReport, build_upload_sweeper
+from dbx.services.upload_sweep import SweepReport
 from dbx.services.uploads import UploadService, UploadTicket
+from tests.integration.sweeps import sweep_uploads
 from tests.integration.test_uploads import Bucket
 
 pytestmark = pytest.mark.skipif(
@@ -69,7 +70,7 @@ def key(file_id: uuid.UUID) -> str:
 
 
 async def sweep(session: AsyncSession, settings: Settings) -> SweepReport:
-    return await build_upload_sweeper(settings, session).run()
+    return await sweep_uploads(settings, session)
 
 
 async def state(session: AsyncSession, file_id: uuid.UUID) -> tuple[Node, User]:
@@ -200,7 +201,7 @@ async def test_the_job_runs_one_sweep(
 ) -> None:
     ticket = await start(uploads, session, age=OLD)
 
-    result, purge = await sweep_uploads.sweep(storage_settings)
+    result, purge = await job.sweep(storage_settings)
 
     assert purge == PurgeReport()
     assert result == SweepReport(scanned=1, released=1)

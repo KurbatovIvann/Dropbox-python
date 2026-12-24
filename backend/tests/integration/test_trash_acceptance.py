@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from dbx.core.config import Settings
 from dbx.repositories.models import Node, User
 from dbx.repositories.storage import S3Storage
-from dbx.services.trash import PURGE_BATCH
+from dbx.services.trash_purge import PURGE_BATCH
 from tests.auth_helpers import FakeNeonAuth
 from tests.integration.test_uploads import BODY, Bucket, auth, bucket, neon, storage_http
 

@@ -9,51 +9,11 @@ from httpx import AsyncClient
 from dbx.api import deps
 from dbx.core.config import Settings, get_settings
 from dbx.repositories.models import Node, NodeKind, NodeStatus
-from dbx.services.files import FileService, get_file_service, get_file_service_with_storage
-from dbx.services.folders import FolderService, get_folder_service
-from dbx.services.search import SearchService, get_search_service
-from dbx.services.trash import (
-    PURGE_BATCH,
-    PURGE_PARALLEL,
-    TrashService,
-    get_trash_service,
-    get_trash_service_with_storage,
-)
-from dbx.services.uploads import UploadService, get_upload_service
-from dbx.services.users import CurrentUser
-from tests.fake_repositories import NOW, FakeSession, use_fake_repositories
+from dbx.services.trash_purge import PURGE_BATCH, PURGE_PARALLEL
+from tests.fake_repositories import NOW, FakeSession
 from tests.fake_storage import FakeStorage
 
-
-@pytest.fixture
-def db() -> FakeSession:
-    session = FakeSession()
-    session.add_user("alice")
-    session.add_user("bob")
-    return session
-
-
-@pytest.fixture
-def storage() -> FakeStorage:
-    return FakeStorage()
-
-
-@pytest.fixture(autouse=True)
-def who(
-    app: FastAPI, db: FakeSession, storage: FakeStorage, monkeypatch: pytest.MonkeyPatch
-) -> dict[str, str]:
-    use_fake_repositories(monkeypatch)
-    user = {"id": "alice"}
-    overrides = app.dependency_overrides
-    overrides[deps.current_user] = lambda: CurrentUser(user["id"], "x@example.com")
-    overrides[get_folder_service] = lambda: FolderService(db)  # type: ignore[arg-type]
-    overrides[get_file_service] = lambda: FileService(db)  # type: ignore[arg-type]
-    overrides[get_file_service_with_storage] = lambda: FileService(db, storage)  # type: ignore[arg-type]
-    overrides[get_upload_service] = lambda: UploadService(db, storage, lambda: NOW)  # type: ignore[arg-type]
-    overrides[get_search_service] = lambda: SearchService(db)  # type: ignore[arg-type]
-    overrides[get_trash_service] = lambda: TrashService(db, clock=lambda: NOW)  # type: ignore[arg-type]
-    overrides[get_trash_service_with_storage] = lambda: TrashService(db, storage, lambda: NOW)  # type: ignore[arg-type]
-    return user
+pytestmark = pytest.mark.usefixtures("signed_in")
 
 
 class Drive:
@@ -303,11 +263,11 @@ async def test_an_upload_into_a_trashed_folder_finishes_there_or_is_cancelled_wi
 
 
 async def test_somebody_elses_items_are_404(
-    client: AsyncClient, drive: Drive, who: dict[str, str]
+    client: AsyncClient, drive: Drive, signed_in: dict[str, str]
 ) -> None:
     file, trashed = drive.file("a"), drive.file("b")
     await put(client, trashed)
-    who["id"] = "bob"
+    signed_in["id"] = "bob"
 
     assert (await client.post(f"/api/v1/nodes/{file.id}/trash")).status_code == 404
     assert (await client.post(f"/api/v1/nodes/{trashed.id}/restore")).status_code == 404
@@ -318,7 +278,7 @@ async def test_somebody_elses_items_are_404(
 
 
 async def test_only_deleting_needs_storage(app: FastAPI, client: AsyncClient, drive: Drive) -> None:
-    del app.dependency_overrides[get_trash_service_with_storage]
+    del app.dependency_overrides[deps.get_storage]
     app.dependency_overrides[get_settings] = lambda: Settings(_env_file=None)
     file = drive.file("a")
     await put(client, file)

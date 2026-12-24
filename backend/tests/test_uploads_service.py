@@ -17,7 +17,7 @@ from dbx.core.errors import (
     UnavailableError,
 )
 from dbx.repositories.models import DEFAULT_QUOTA_BYTES, Node, NodeKind, NodeStatus
-from dbx.services.files import FileService
+from dbx.services.folders import FolderService
 from dbx.services.nodes import validate_name
 from dbx.services.rate_limits import UPLOAD_STARTS
 from dbx.services.uploads import (
@@ -337,7 +337,7 @@ async def test_complete_without_the_object_after_the_url_expired_hides_it_and_ke
     again = await problem(at(db, storage, moment).complete("alice", pending))
     assert isinstance(again, NotFoundError)
     assert db.users["alice"].reserved_bytes == 100
-    files = await FileService(db).list_files("alice")  # type: ignore[arg-type]
+    files = await FolderService(db).list_all_files("alice")  # type: ignore[arg-type]
     assert pending not in [f.id for f in files]
 
 
@@ -463,7 +463,7 @@ async def test_list_shows_only_the_callers_ready_files_newest_first(
         await service.complete(db.nodes[file_id].owner_id, file_id)
     db.nodes[ids[0]].deleted_at = NOW  # deleted files are hidden too
 
-    listed = await FileService(db).list_files("alice")  # type: ignore[arg-type]
+    listed = await FolderService(db).list_all_files("alice")  # type: ignore[arg-type]
 
     assert [f.id for f in listed] == [ids[1]]
-    assert [f.name for f in await FileService(db).list_files("bob")] == ["f2"]  # type: ignore[arg-type]
+    assert [f.name for f in await FolderService(db).list_all_files("bob")] == ["f2"]  # type: ignore[arg-type]

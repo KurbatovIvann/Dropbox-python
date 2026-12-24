@@ -3,12 +3,10 @@
 import enum
 import uuid
 from dataclasses import dataclass
-from typing import Annotated, Literal
+from typing import Literal
 
-from fastapi import Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from dbx.core.db import get_session
 from dbx.core.errors import ConflictError, NotFoundError
 from dbx.repositories.models import Node, NodeKind, NodeStatus
 from dbx.repositories.nodes import NodeRepository
@@ -82,9 +80,3 @@ class OrganiseService:
         node.parent_id = new_parent
         await self._session.commit()
         return NodeInfo.of(node)
-
-
-def get_organise_service(
-    session: Annotated[AsyncSession, Depends(get_session)],
-) -> OrganiseService:
-    return OrganiseService(session)
