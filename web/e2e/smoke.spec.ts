@@ -142,9 +142,10 @@ test.describe("signed in as the smoke user", () => {
       // The SPA's own bearer token, for cleanup through the API.
       page.on("request", (req) => {
         if (new URL(req.url()).origin !== origin || !req.url().includes("/api/v1/")) return;
-        void req.headerValue("authorization").then((value) => {
-          if (value?.startsWith("Bearer ")) uploaded.token = value.slice("Bearer ".length);
-        });
+        // headers() answers at once. headerValue() asks the browser, and fails the test when a
+        // request is still running at its end (DRO-133).
+        const value = req.headers().authorization;
+        if (value?.startsWith("Bearer ")) uploaded.token = value.slice("Bearer ".length);
       });
 
       // ---- sign in (on the public production domain: no bypass secret)
