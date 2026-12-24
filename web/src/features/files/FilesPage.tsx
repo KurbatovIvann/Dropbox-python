@@ -1,7 +1,9 @@
 import { useQuery } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
 
-import { FileGrid, FileTable, type OpenFile } from "@/components/FileList";
+import type { OpenFile } from "@/components/file-list-parts";
+import { FileGrid } from "@/components/FileGrid";
+import { FileTable } from "@/components/FileTable";
 import { GridIcon, ListIcon } from "@/components/icons";
 import { Page } from "@/components/Page";
 import { LoadFailed } from "@/components/page-states";

@@ -1,7 +1,8 @@
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { useState } from "react";
 
-import { FileTable, type OpenFile, type RenderMenu } from "@/components/FileList";
+import type { OpenFile, RenderMenu } from "@/components/file-list-parts";
+import { FileTable } from "@/components/FileTable";
 import { Page } from "@/components/Page";
 import { Centered, Loading, LoadFailed, RowsSkeleton } from "@/components/page-states";
 import { Button } from "@/components/ui/button";

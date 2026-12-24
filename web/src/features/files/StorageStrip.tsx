@@ -42,13 +42,13 @@ export function StorageStrip({
               "flex min-w-1.5 gap-px transition-opacity motion-reduce:transition-none",
               selected && selected !== group.kind && "opacity-25",
             )}
-            style={{ flex: `${String(group.size)} 1 0` }}
+            style={{ flex: `${group.size} 1 0` }}
           >
             {group.slices.map((size, index) => (
               <div
                 key={index}
                 className={cn("min-w-px", KIND_BACKGROUND[group.kind])}
-                style={{ flex: `${String(size)} 1 0` }}
+                style={{ flex: `${size} 1 0` }}
               />
             ))}
           </div>
@@ -57,10 +57,10 @@ export function StorageStrip({
           <div
             data-testid="strip-trash"
             className={cn("min-w-1.5 bg-muted-foreground/40", selected && "opacity-25")}
-            style={{ flex: `${String(trash)} 1 0` }}
+            style={{ flex: `${trash} 1 0` }}
           />
         )}
-        {free > 0 && <div style={{ flex: `${String(free)} 1 0` }} />}
+        {free > 0 && <div style={{ flex: `${free} 1 0` }} />}
       </div>
       {/* One row that scrolls on a phone, so the files start higher. The padding keeps focus rings. */}
       <div

@@ -26,7 +26,7 @@ describe("groupByKind", () => {
   });
 
   it("joins files too small to see into one slice, so no bytes are lost", () => {
-    const tiny = Array.from({ length: 500 }, (_, index) => file(`${String(index)}.txt`, 1));
+    const tiny = Array.from({ length: 500 }, (_, index) => file(`${index}.txt`, 1));
     const groups = groupByKind([file("film.mp4", 100_000), ...tiny]);
 
     expect(groups[0]).toEqual({ kind: "document", count: 500, size: 500, slices: [500] });

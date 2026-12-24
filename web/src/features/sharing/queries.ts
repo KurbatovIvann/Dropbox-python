@@ -35,7 +35,7 @@ export function whyStopped(link: SharedLink): { short: string; long: string } | 
   if (link.download_count >= link.max_downloads) {
     return {
       short: "Used up",
-      long: `This link no longer opens: it was used for ${String(link.max_downloads)} downloads, the most a link allows. Turn it off to make a new one.`,
+      long: `This link no longer opens: it was used for ${link.max_downloads} downloads, the most a link allows. Turn it off to make a new one.`,
     };
   }
   return null;

@@ -111,7 +111,18 @@ export default defineConfig(
   },
   {
     rules: {
-      "@typescript-eslint/restrict-template-expressions": ["error", { allowNumber: false }],
+      // The strict preset, except that a number in a text is fine. Options that are left out are allowed.
+      "@typescript-eslint/restrict-template-expressions": [
+        "error",
+        {
+          allowNumber: true,
+          allowAny: false,
+          allowBoolean: false,
+          allowNever: false,
+          allowNullish: false,
+          allowRegExp: false,
+        },
+      ],
     },
   },
   {

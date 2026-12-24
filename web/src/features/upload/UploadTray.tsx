@@ -75,10 +75,10 @@ export function UploadTray({ uploads }: { uploads: Uploads }) {
 }
 
 function title(entries: UploadEntry[], active: number): string {
-  if (active > 0) return active === 1 ? "Uploading 1 file" : `Uploading ${String(active)} files`;
+  if (active > 0) return active === 1 ? "Uploading 1 file" : `Uploading ${active} files`;
   const failed = entries.filter((entry) => entry.status === "failed").length;
   if (failed === 0) return "Uploads finished";
-  return failed === 1 ? "1 upload failed" : `${String(failed)} uploads failed`;
+  return failed === 1 ? "1 upload failed" : `${failed} uploads failed`;
 }
 
 function UploadLine({ entry, onDismiss }: { entry: UploadEntry; onDismiss: () => void }) {
@@ -164,7 +164,7 @@ function UploadState({ entry, kind }: { entry: UploadEntry; kind: FileKind }) {
                 KIND_BACKGROUND[kind],
                 isChecking && PULSE,
               )}
-              style={{ width: `${String(percent)}%` }}
+              style={{ width: `${percent}%` }}
             />
           </div>
           {isChecking ? (

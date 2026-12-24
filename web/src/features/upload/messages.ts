@@ -1,4 +1,6 @@
-import { ApiError, StorageUploadError } from "@/lib/api";
+import { ApiError } from "@/lib/api";
+
+import { StorageUploadError } from "./storage";
 
 /** A readable reason for a failed upload, for the per-file error line. */
 export function uploadErrorMessage(error: unknown): string {

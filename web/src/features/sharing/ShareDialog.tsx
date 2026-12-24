@@ -18,11 +18,11 @@ import {
   LINK_DAYS,
   linkAddress,
   linksQuery,
-  turnOffLink,
   whyStopped,
   type LinkDays,
   type SharedLink,
 } from "./queries";
+import { useTurnOffLink } from "./use-turn-off-link";
 
 interface ShareDialogProps {
   file: FileItem;
@@ -153,13 +153,13 @@ function Choose({ days, onChange, error, pending, onCreate }: ChooseProps) {
                 type="radio"
                 name="link-days"
                 className="sr-only"
-                data-testid={`link-days-${String(option)}`}
+                data-testid={`link-days-${option}`}
                 checked={days === option}
                 onChange={() => {
                   onChange(option);
                 }}
               />
-              {option === 1 ? "1 day" : `${String(option)} days`}
+              {option === 1 ? "1 day" : `${option} days`}
             </label>
           ))}
         </div>
@@ -186,15 +186,7 @@ function Choose({ days, onChange, error, pending, onCreate }: ChooseProps) {
 
 function Ready({ link, copied }: { link: SharedLink; copied: boolean }) {
   const id = useId();
-  const queryClient = useQueryClient();
-  const off = useMutation({
-    mutationFn: () => turnOffLink(link.id),
-    onSuccess: () => {
-      queryClient.setQueryData(linksQuery.queryKey, (all) =>
-        all?.filter((other) => other.id !== link.id),
-      );
-    },
-  });
+  const off = useTurnOffLink(link);
   return (
     <>
       <label htmlFor={id} className="mb-2 block text-sm font-medium">

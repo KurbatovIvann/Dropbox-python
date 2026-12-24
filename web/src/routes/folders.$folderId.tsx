@@ -2,22 +2,21 @@ import { createFileRoute } from "@tanstack/react-router";
 
 import { folderQuery } from "@/features/files/queries";
 import { FilesPage } from "@/features/files/FilesPage";
-import { useShare } from "@/features/sharing/use-share";
 import { UploadButton, UploadHere } from "@/features/upload/UploadButton";
-import { useViewer } from "@/features/viewer/use-viewer";
+
+import { startLoading } from "./-start-loading";
+import { useFileDialogs } from "./-use-file-dialogs";
 
 export const Route = createFileRoute("/folders/$folderId")({
-  // Not awaited: the page opens at once and shows its own skeleton. On hover it starts early.
   loader: ({ context, params }) => {
-    context.queryClient.query(folderQuery(params.folderId)).catch(() => undefined);
+    startLoading(context.queryClient, folderQuery(params.folderId));
   },
   component: Folder,
 });
 
 function Folder() {
   const { folderId } = Route.useParams();
-  const { open, viewer } = useViewer();
-  const { share, shareDialog } = useShare();
+  const { open, share, dialogs } = useFileDialogs();
   return (
     <>
       <FilesPage
@@ -28,8 +27,7 @@ function Folder() {
         upload={<UploadButton />}
         uploadHere={<UploadHere />}
       />
-      {viewer}
-      {shareDialog}
+      {dialogs}
     </>
   );
 }

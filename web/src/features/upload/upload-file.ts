@@ -1,4 +1,6 @@
-import { apiFetch, apiJson, jsonBody, putToStorage, type FileItem, type Schemas } from "@/lib/api";
+import { apiFetch, apiJson, jsonBody, type FileItem, type Schemas } from "@/lib/api";
+
+import { putToStorage } from "./storage";
 
 interface UploadOptions {
   /** The folder it goes to; null is the top level. */
