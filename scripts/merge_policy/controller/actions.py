@@ -53,14 +53,17 @@ def act(step: Step, repo: str, number: int, sha: str, token: str) -> bool:
     """Take the step; False if there was nothing for the controller to do."""
     todo = commands(step, repo, number, sha)
     for command in todo:
-        done = subprocess.run(  # noqa: S603 - fixed commands, no shell
-            ["gh", *command],  # noqa: S607 - the runner's own gh
-            env={"PATH": os.environ["PATH"], "HOME": os.environ["HOME"], "GH_TOKEN": token},
-            capture_output=True,
-            text=True,
-            timeout=60,
-            check=False,
-        )
+        try:
+            done = subprocess.run(  # noqa: S603 - fixed commands, no shell
+                ["gh", *command],  # noqa: S607 - the runner's own gh
+                env={"PATH": os.environ["PATH"], "HOME": os.environ["HOME"], "GH_TOKEN": token},
+                capture_output=True,
+                text=True,
+                timeout=60,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise ActionError(f"{step.action} failed: {type(exc).__name__}") from exc
         if done.returncode:
             raise ActionError(f"{step.action} failed: {done.stderr.strip()[:300]}")
     return bool(todo)
