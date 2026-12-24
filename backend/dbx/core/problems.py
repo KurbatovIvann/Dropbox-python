@@ -83,7 +83,8 @@ async def _http_exception_handler(request: Request, exc: Exception) -> JSONRespo
             status=exc.status_code,
             detail=detail,
             instance=request.url.path,
-        )
+        ),
+        headers=dict(exc.headers or {}),
     )
 
 
@@ -103,8 +104,23 @@ async def _validation_exception_handler(request: Request, exc: Exception) -> JSO
     )
 
 
+async def _unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
+    """Say nothing about the cause. Starlette raises `exc` again after the answer is sent, so
+    the server still logs the traceback."""
+    status = HTTPStatus.INTERNAL_SERVER_ERROR
+    return problem_response(
+        Problem(
+            title=status.phrase,
+            status=status.value,
+            detail="Something went wrong on our side.",
+            instance=request.url.path,
+        )
+    )
+
+
 def register_problem_handlers(app: FastAPI) -> None:
     """Make every error path return problem+json."""
     app.add_exception_handler(ProblemError, _problem_error_handler)
     app.add_exception_handler(StarletteHTTPException, _http_exception_handler)
     app.add_exception_handler(RequestValidationError, _validation_exception_handler)
+    app.add_exception_handler(Exception, _unhandled_exception_handler)

@@ -6,7 +6,12 @@ from fastapi import Depends, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from dbx.core.auth import AuthNotConfiguredError, InvalidTokenError, get_verifier
+from dbx.core.auth import (
+    AuthNotConfiguredError,
+    AuthUnavailableError,
+    InvalidTokenError,
+    get_verifier,
+)
 from dbx.core.config import Settings, get_settings
 from dbx.core.db import get_session
 from dbx.core.problems import ProblemError
@@ -42,6 +47,8 @@ async def current_user(
         claims = await verifier.verify(credentials.credentials)
     except AuthNotConfiguredError as exc:
         raise ProblemError(503, detail="Authentication is not configured.") from exc
+    except AuthUnavailableError as exc:
+        raise ProblemError(503, detail="Sign-in is unavailable. Try again shortly.") from exc
     except InvalidTokenError as exc:
         raise ProblemError(
             401, detail="Session expired or invalid.", headers=_UNAUTHORIZED
