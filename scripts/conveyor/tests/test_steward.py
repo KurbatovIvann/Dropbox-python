@@ -11,8 +11,10 @@ import pytest
 
 from conveyor.config import CLAIM_TOOLS, REPORT_TOOLS, Config
 from conveyor.conveyor import Conveyor
-from conveyor.host import BranchDiff, HostError, SessionResult
+from conveyor.errors import HostError
+from conveyor.host import BranchDiff
 from conveyor.pulls import AgentPull, Verdict
+from conveyor.sessions import SessionResult
 from conveyor.state import RunLog
 from conveyor.steward import (
     Plan,
@@ -483,7 +485,7 @@ def test_a_bad_round_or_answer_is_not_pushed(cfg: Config, tmp_path: Path, answer
     host = host_with(tmp_path, steward=ok(answer))
     assert stew(cfg, host)[0] == 1
     assert "steward-report" in host.calls and not pushed(host)
-    assert host.sessions[-1].tools == REPORT_TOOLS and host.sessions[-1].cwd == cfg.repo_dir
+    assert host.sessions[-1].tools == REPORT_TOOLS and host.sessions[-1].cwd == cfg.agent_clone
 
 
 def test_round_two_used_up_asks_a_human(cfg: Config, tmp_path: Path) -> None:
@@ -491,7 +493,7 @@ def test_round_two_used_up_asks_a_human(cfg: Config, tmp_path: Path) -> None:
     assert stew(cfg, host)[0] == 0
     assert host.calls == ["limit", "label #7 needs-human"]
     (session,) = host.sessions
-    assert session.tools == CLAIM_TOOLS and session.cwd == cfg.repo_dir
+    assert session.tools == CLAIM_TOOLS and session.cwd == cfg.agent_clone
     assert "one concrete question" in session.prompt and "off-by-one" in session.prompt
     again = host_with(tmp_path, pulls=host.pulls)
     assert stew(cfg, again) == (None, []) and again.calls == []

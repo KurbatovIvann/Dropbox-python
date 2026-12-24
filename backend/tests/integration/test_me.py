@@ -32,7 +32,6 @@ def neon(app: FastAPI, monkeypatch: pytest.MonkeyPatch, session: AsyncSession) -
             "auth_jwks_url": JWKS_URL,
             "auth_issuer": ISSUER,
             "auth_audience": AUDIENCE,
-            "allowed_emails": "alice@example.com",
         }
     )
     return fake
@@ -46,18 +45,44 @@ async def test_first_calls_create_one_user_row(
     responses = await asyncio.gather(*(client.get("/api/v1/me", headers=headers) for _ in range(5)))
 
     assert [r.status_code for r in responses] == [200] * 5
-    assert responses[0].json() == {"id": "sub-me", "email": "alice@example.com"}
+    assert responses[0].json() == {
+        "id": "sub-me",
+        "email": "alice@example.com",
+        "email_verified": True,
+        "quota_bytes": 250 * 1024**2,
+        "used_bytes": 0,
+        "reserved_bytes": 0,
+    }
     user = await UserRepository(session).get("sub-me")
     assert user is not None
     assert user.email == "alice@example.com"
 
 
-async def test_not_invited_user_gets_no_row(
+async def test_anybody_gets_an_account_with_an_unverified_email(
     client: AsyncClient, neon: FakeNeonAuth, session: AsyncSession
 ) -> None:
-    headers = {"Authorization": f"Bearer {neon.token(sub='sub-x', email='x@example.com')}"}
+    token = neon.token(sub="sub-x", email="x@example.com", emailVerified=False)
+    headers = {"Authorization": f"Bearer {token}"}
 
     response = await client.get("/api/v1/me", headers=headers)
 
-    assert response.status_code == 403
-    assert await UserRepository(session).get("sub-x") is None
+    assert response.status_code == 200
+    assert response.json()["email_verified"] is False
+    user = await UserRepository(session).get("sub-x")
+    assert user is not None
+    assert user.email_verified is False
+
+
+async def test_the_same_unverified_email_does_not_open_somebody_elses_account(
+    client: AsyncClient, neon: FakeNeonAuth
+) -> None:
+    owner = {"Authorization": f"Bearer {neon.token(sub='sub-owner')}"}
+    other = {"Authorization": f"Bearer {neon.token(sub='sub-other', emailVerified=False)}"}
+
+    first = (await client.get("/api/v1/me", headers=owner)).json()
+    second = (await client.get("/api/v1/me", headers=other)).json()
+
+    assert first["email"] == second["email"]
+    assert (first["id"], second["id"]) == ("sub-owner", "sub-other")
+    again = (await client.get("/api/v1/me", headers=owner)).json()
+    assert again == first

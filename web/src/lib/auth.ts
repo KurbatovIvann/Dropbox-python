@@ -17,6 +17,7 @@ export interface AuthSession {
 export type AuthErrorCode =
   | "invalid_credentials"
   | "user_exists"
+  | "sign_up_closed"
   | "weak_password"
   | "email_not_verified"
   | "invalid_code"
@@ -58,12 +59,12 @@ let refreshInFlight: Promise<string | null> | null = null;
 const listeners = new Set<() => void>();
 
 function loadDefaultAdapter(): Promise<AuthAdapter> {
+  const baseUrl = import.meta.env.VITE_NEON_AUTH_URL ?? "";
   // The mock is dev-only: `import.meta.env.DEV` is false in production builds, so the branch and
   // its chunk are dropped from dist/.
-  if (import.meta.env.DEV && import.meta.env.VITE_AUTH_MOCK === "true") {
-    return import("./auth-mock").then((m) => m.createMockAuthAdapter());
+  if (import.meta.env.DEV && !baseUrl) {
+    return import("./auth-mock").then((m) => m.createMockAuthAdapter(sessionStorage, m.localToken));
   }
-  const baseUrl = import.meta.env.VITE_NEON_AUTH_URL ?? "";
   return import("./neon-auth").then((m) => m.createNeonAuthAdapter(baseUrl));
 }
 
@@ -97,20 +98,23 @@ export function useAuthState(): AuthState {
   return useSyncExternalStore(subscribeAuth, getAuthState);
 }
 
+/** Throws if Neon Auth does not answer. Only its answer can say that the session is over. */
 async function readSession(forceRefresh: boolean): Promise<AuthSession | null> {
-  try {
-    const session = await (await adapter()).getSession({ forceRefresh });
-    setState(session ? { status: "signed-in", user: session.user } : { status: "signed-out" });
-    return session;
-  } catch {
-    setState({ status: "signed-out" });
-    return null;
-  }
+  const session = await (await adapter()).getSession({ forceRefresh });
+  setState(session ? { status: "signed-in", user: session.user } : { status: "signed-out" });
+  return session;
 }
 
 /** The signed-in user, loading the session once on first use. Used by the route guard. */
 export async function ensureSession(): Promise<AuthUser | null> {
-  if (state.status === "loading") await readSession(false);
+  if (state.status === "loading") {
+    try {
+      await readSession(false);
+    } catch {
+      // Nobody is known to be signed in yet, and the sign-in page is the place to try again.
+      setState({ status: "signed-out" });
+    }
+  }
   return state.status === "signed-in" ? state.user : null;
 }
 
@@ -119,17 +123,14 @@ export async function refreshSession(): Promise<AuthUser | null> {
   return (await readSession(false))?.user ?? null;
 }
 
-/** The JWT for the API. `forceRefresh` asks Neon Auth for a new one (once at a time). */
+/**
+ * The JWT for the API, or null without a session. `forceRefresh` asks Neon Auth for a new one (once
+ * at a time). Throws if Neon Auth does not answer.
+ */
 export async function getAccessToken(
   options: { forceRefresh?: boolean } = {},
 ): Promise<string | null> {
-  if (!options.forceRefresh) {
-    try {
-      return (await (await adapter()).getSession())?.token ?? null;
-    } catch {
-      return null;
-    }
-  }
+  if (!options.forceRefresh) return (await (await adapter()).getSession())?.token ?? null;
   refreshInFlight ??= readSession(true)
     .then((session) => session?.token ?? null)
     .finally(() => {

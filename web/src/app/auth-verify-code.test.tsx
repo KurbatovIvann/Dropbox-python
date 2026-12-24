@@ -1,8 +1,7 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { http, HttpResponse } from "msw/http";
-import { setupServer } from "msw/node";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { http } from "msw/http";
+import { describe, expect, it, vi } from "vitest";
 
 import { AuthClientError, setAuthAdapter, type AuthAdapter } from "@/lib/auth";
 import {
@@ -11,22 +10,13 @@ import {
   MOCK_CODE_EXPIRED,
   MOCK_CODE_TOO_MANY_ATTEMPTS,
 } from "@/lib/auth-mock";
-
-import { App } from "./App";
+import { ME, apiAnswer, fakeServer, problem } from "@/test/api";
+import { openApp } from "@/test/app";
 
 // An account whose sign-up is not finished at once (wrong codes, an expired code, a reload) can
 // still get a new code and finish, from /sign-up or later from /sign-in (DRO-27 fix round 1).
 
-const server = setupServer();
-beforeAll(() => {
-  server.listen({ onUnhandledFrame: "error" });
-});
-afterEach(() => {
-  server.resetHandlers();
-});
-afterAll(() => {
-  server.close();
-});
+const server = fakeServer();
 
 const EMAIL = "cid@example.com";
 const PASSWORD = "correct-horse";
@@ -42,17 +32,8 @@ function serveMe(...answers: (() => Response)[]) {
     }),
   );
 }
-const ok = () => HttpResponse.json({ id: `mock-${EMAIL}`, email: EMAIL });
-const verifyFirst = () =>
-  HttpResponse.json(
-    {
-      type: "about:blank",
-      title: "Forbidden",
-      status: 403,
-      detail: "Verify your email address first.",
-    },
-    { status: 403, headers: { "Content-Type": "application/problem+json" } },
-  );
+const ok = () => apiAnswer("Me", { ...ME, email: EMAIL });
+const verifyFirst = () => problem(403, "Verify your email address first.");
 
 /** The dev mock on sessionStorage, with spies; a new one stands for a page reload. */
 function mockAuth(overrides: Partial<AuthAdapter> = {}) {
@@ -60,12 +41,6 @@ function mockAuth(overrides: Partial<AuthAdapter> = {}) {
   const send = vi.spyOn(auth, "sendVerificationCode");
   setAuthAdapter(auth);
   return { send };
-}
-
-function renderAt(path: string) {
-  window.history.pushState({}, "", path);
-  render(<App />);
-  return userEvent.setup();
 }
 
 type User = ReturnType<typeof userEvent.setup>;
@@ -96,14 +71,9 @@ async function expectSignedIn() {
 }
 
 describe("email code recovery", () => {
-  beforeEach(() => {
-    window.scrollTo = vi.fn();
-    sessionStorage.clear();
-  });
-
   it("sends a new code from the sign-up code step and confirms it", async () => {
     const { send } = mockAuth();
-    const user = renderAt("/sign-up");
+    const user = openApp("/sign-up");
     await signUp(user);
 
     await user.click(screen.getByRole("button", { name: "Send a new code" }));
@@ -116,7 +86,7 @@ describe("email code recovery", () => {
   it("explains too many wrong codes, and a new code recovers", async () => {
     serveMe(ok);
     mockAuth();
-    const user = renderAt("/sign-up");
+    const user = openApp("/sign-up");
     await signUp(user);
 
     await enterCode(user, MOCK_CODE_TOO_MANY_ATTEMPTS);
@@ -138,7 +108,7 @@ describe("email code recovery", () => {
   it("explains an expired code, and a new code recovers", async () => {
     serveMe(ok);
     mockAuth();
-    const user = renderAt("/sign-up");
+    const user = openApp("/sign-up");
     await signUp(user);
 
     await enterCode(user, MOCK_CODE_EXPIRED);
@@ -153,12 +123,36 @@ describe("email code recovery", () => {
     await expectSignedIn();
   });
 
+  it("does not send a used code again when only the step after it failed", async () => {
+    serveMe(ok);
+    const mock = createMockAuthAdapter(sessionStorage);
+    const verifyEmail = vi.fn<AuthAdapter["verifyEmail"]>((email, code) =>
+      mock.verifyEmail(email, code),
+    );
+    let isDown = false;
+    mockAuth({
+      verifyEmail,
+      getSession: () => (isDown ? Promise.reject(new TypeError("Failed")) : mock.getSession()),
+    });
+    const user = openApp("/sign-up");
+    await signUp(user);
+
+    isDown = true;
+    await enterCode(user, MOCK_CODE);
+    expect(await screen.findByRole("alert")).toHaveTextContent(/could not reach the server/i);
+
+    isDown = false;
+    await user.click(screen.getByRole("button", { name: "Verify and sign in" }));
+    await expectSignedIn();
+    expect(verifyEmail).toHaveBeenCalledOnce();
+  });
+
   it("shows a readable message when sending a new code is rate limited", async () => {
     mockAuth({
       sendVerificationCode: () =>
         Promise.reject(new AuthClientError("rate_limited", "Too many requests")),
     });
-    const user = renderAt("/sign-up");
+    const user = openApp("/sign-up");
     await signUp(user);
 
     await user.click(screen.getByRole("button", { name: "Send a new code" }));
@@ -174,13 +168,13 @@ describe("email code recovery", () => {
     serveMe(ok);
     mockAuth();
     // Sign up but never enter the code.
-    let user = renderAt("/sign-up");
+    let user = openApp("/sign-up");
     await signUp(user);
 
     // Reload: the code step and everything in memory are gone.
     cleanup();
     const { send } = mockAuth();
-    user = renderAt("/sign-in");
+    user = openApp("/sign-in");
     await signIn(user);
 
     expect(await screen.findByRole("heading", { name: "Check your email" })).toBeInTheDocument();
@@ -198,7 +192,7 @@ describe("email code recovery", () => {
     serveMe(verifyFirst, ok);
     const verifyEmail = vi.fn<AuthAdapter["verifyEmail"]>(() => Promise.resolve());
     const { send } = mockAuth({ verifyEmail });
-    const user = renderAt("/sign-in");
+    const user = openApp("/sign-in");
 
     await signIn(user);
     expect(await screen.findByRole("heading", { name: "Check your email" })).toBeInTheDocument();
@@ -213,14 +207,14 @@ describe("email code recovery", () => {
 
   it("still shows the code step when the first code cannot be sent", async () => {
     mockAuth();
-    let user = renderAt("/sign-up");
+    let user = openApp("/sign-up");
     await signUp(user);
     cleanup();
     mockAuth({
       sendVerificationCode: () =>
         Promise.reject(new AuthClientError("rate_limited", "Too many requests")),
     });
-    user = renderAt("/sign-in");
+    user = openApp("/sign-in");
 
     await signIn(user);
 
@@ -231,11 +225,11 @@ describe("email code recovery", () => {
 
   it("names every control on the sign-in code step", async () => {
     mockAuth();
-    let user = renderAt("/sign-up");
+    let user = openApp("/sign-up");
     await signUp(user);
     cleanup();
     mockAuth();
-    user = renderAt("/sign-in");
+    user = openApp("/sign-in");
     await signIn(user);
     await screen.findByRole("heading", { name: "Check your email" });
 

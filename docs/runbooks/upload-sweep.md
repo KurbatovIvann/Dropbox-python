@@ -8,19 +8,40 @@ Owner: a human for the first run and for secrets (outside agent rights, ADR-002)
 - **Hourly sweep.** The workflow `sweep-uploads` (`.github/workflows/sweep-uploads.yml`) runs at
   minute 17 of every hour, and on demand (Run workflow), in the GitHub Environment `production`.
   It runs `python -m dbx.jobs.sweep_uploads` once through `scripts/deploy/sweep.sh`.
+- **Cancelled uploads** (DRO-118), and those that `complete` answered with "Upload expired", are
+  released by the first run after their URL expires (15 minutes), not a day later. A PUT that
+  began in time can still end after that, so every run checks the keys of released uploads
+  again and deletes what landed there. After the 24 hours the node loses its `storage_key`
+  and is left alone.
+- **Files deleted forever** (DRO-120) are watched the same way for the same 24 hours: until the
+  upload URL expires, the same PUT could put the object back uncounted. This also removes the
+  object of a file whose own DELETE failed. At most 500 per run, every owner in turn.
 - **What a run does.** Uploads whose presigned URL expired more than 24 hours ago and that still
   hold a reservation are either counted (the object landed with the reserved size: the node
   becomes `ready`) or their object is deleted, confirmed gone with a HEAD, and the reservation
   released. At most 500 per run (`DBX_SWEEP_MIN_AGE_HOURS`, `DBX_SWEEP_BATCH_SIZE`: the workflow
   sets neither; never set the minimum age below 24).
+- **Old trash** (DRO-109). After the uploads, the same run deletes what has been in trash for more
+  than 30 days, and finishes any "delete forever" that was interrupted: each object is deleted,
+  confirmed gone with a HEAD, and only then its bytes are given back. Age and state are checked
+  again under a lock, so an item restored meanwhile is left alone. About 500 files per run.
+- **Between the runs** (DRO-122). GitHub often starts the hourly run 4 to 10 hours late. So after
+  answering `GET /api/v1/me` the API does a small part of the same work itself
+  (`dbx/services/cleanup.py`): at most once in 10 minutes, about 25 items of each kind (trash goes
+  by up to 100 files of an item), at most 5 seconds per step. It may stop at any point; the next
+  run goes on. It logs a warning with a count or an exception type only. In `rate_counters`,
+  `cleanup` is a run that started and `cleanup-done` one that reached its end.
 - **Outcome.** The run summary and a notice show the counts
-  (`scanned counted released skipped failed`). Exit 1 (some uploads failed: they are retried
-  next run, or the job crashed: the annotation names the exception type) and exit 2 (config
-  error: it names the setting) fail the run. Exception messages are never printed: the logs of
+  (`scanned counted released skipped failed` for uploads; `expired`, the trashed items due,
+  and `purged` and `unpurged`, their files, for trash). Exit 1 (some uploads or trashed files
+  failed: they are retried next run, or the job crashed: the annotation names the exception
+  type) and exit 2 (config error: it names the setting) fail the run. Exception messages are never printed: the logs of
   this public repository are public, and a database error carries user ids and object keys.
 - **Paused** while the repository variable `AGENTS_PAUSED` is `true`: the sweep deletes objects
   and changes quota counters, so an incident is investigated on unchanged data. Reservations of
-  abandoned uploads simply wait for the next run.
+  abandoned uploads simply wait for the next run. This does not stop the API's own cleanup: for
+  that, set `DBX_CLEANUP_ON_REQUEST=false` in the Vercel project's production environment and
+  deploy again. Do both when an incident needs unchanged data.
 
 Secrets used (environment `production`):
 
@@ -62,7 +83,7 @@ Secrets used (environment `production`):
 
 - "DBX_DATABASE_URL ..." or "the R2 key is not set": a secret is missing or wrong in the
   `production` environment (a human fixes it).
-- `failed=N`: those uploads are retried next hour; if the same count fails for several runs,
-  open an issue with the run link.
+- `failed=N` or `unpurged=N`: those uploads or trashed files are retried next hour; if the
+  same count fails for several runs, open an issue with the run link.
 - "crashed with <exception type>": open an issue with the run link; the traceback frames are in
   the step log.

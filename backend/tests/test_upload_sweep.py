@@ -1,20 +1,17 @@
 """UploadSweeper with in-memory repositories and storage (DRO-38)."""
 
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 import pytest
-from pydantic import SecretStr
 
-from dbx.core.config import Settings
-from dbx.core.problems import ProblemError
+from dbx.core.errors import AppError, ConflictError
 from dbx.repositories.models import NodeStatus
 from dbx.repositories.storage import StorageError
+from dbx.services.files import FileService
 from dbx.services.upload_sweep import (
-    SweepConfigError,
     SweepReport,
     UploadSweeper,
-    build_upload_sweeper,
 )
 from dbx.services.uploads import UPLOAD_URL_GRACE, UPLOAD_URL_TTL, UploadService
 from tests.fake_repositories import NOW, FakeSession, use_fake_repositories
@@ -43,13 +40,15 @@ def storage() -> FakeStorage:
     return FakeStorage()
 
 
-def sweeper(db: FakeSession, storage: FakeStorage, batch_size: int = 100) -> UploadSweeper:
+def sweeper(
+    db: FakeSession, storage: FakeStorage, batch_size: int = 100, at: datetime = LATER
+) -> UploadSweeper:
     return UploadSweeper(
         db,  # type: ignore[arg-type]
         storage,
         min_age=MIN_AGE,
         batch_size=batch_size,
-        clock=lambda: LATER,
+        clock=lambda: at,
     )
 
 
@@ -73,7 +72,7 @@ def counters(db: FakeSession) -> tuple[int, int]:
 async def expire_via_complete(db: FakeSession, storage: FakeStorage, file_id: uuid.UUID) -> None:
     """`complete` after the URL window: "Upload expired", soft-deleted, reservation kept."""
     late = UploadService(db, storage, clock=lambda: NOW + timedelta(hours=1))  # type: ignore[arg-type]
-    with pytest.raises(ProblemError) as exc:
+    with pytest.raises(AppError) as exc:
         await late.complete("alice", file_id)
     assert exc.value.title == "Upload expired"
 
@@ -185,7 +184,7 @@ async def test_a_size_mismatch_released_by_complete_is_not_released_again(
     upload's reservation."""
     mismatched = await upload(db, storage)
     storage.objects[key(mismatched)] = 99
-    with pytest.raises(ProblemError):
+    with pytest.raises(AppError):
         await uploads(db, storage).complete("alice", mismatched)
     other = await upload(db, storage)
     db.nodes[other].created_at = LATER  # still uploading, holds its 100 bytes
@@ -305,6 +304,71 @@ async def test_counters_that_drop_before_the_release_are_left_for_a_human(
     assert db.nodes[file_id].released_at is None
 
 
+# ---------------------------------------------------------------- hidden uploads (DRO-118)
+
+URL_EXPIRED = NOW + UPLOAD_URL_TTL + UPLOAD_URL_GRACE + timedelta(seconds=1)
+
+
+async def test_a_cancelled_upload_is_released_once_its_url_expired(
+    db: FakeSession, storage: FakeStorage
+) -> None:
+    cancelled, running = await upload(db, storage), await upload(db, storage)
+    await uploads(db, storage).cancel("alice", cancelled)
+    storage.objects[key(cancelled)] = 100
+
+    before = await sweeper(db, storage, at=NOW + UPLOAD_URL_TTL).run()
+    assert before == SweepReport()  # a PUT may still start
+    assert counters(db) == (0, 200)
+
+    after = await sweeper(db, storage, at=URL_EXPIRED).run()
+
+    assert after == SweepReport(scanned=1, released=1)
+    assert storage.objects == {}
+    assert counters(db) == (0, 100)  # the running upload is left alone
+    assert db.nodes[running].deleted_at is None
+
+
+async def test_an_object_that_lands_after_an_early_release_is_deleted(
+    db: FakeSession, storage: FakeStorage
+) -> None:
+    file_id = await upload(db, storage)
+    await uploads(db, storage).cancel("alice", file_id)
+    await sweeper(db, storage, at=URL_EXPIRED).run()
+    storage.objects[key(file_id)] = 100  # a PUT that began before the URL expired
+
+    assert await sweeper(db, storage, at=URL_EXPIRED + timedelta(hours=1)).run() == SweepReport()
+    assert storage.objects == {}
+    assert db.nodes[file_id].storage_key == key(file_id)  # still watched
+
+    storage.objects[key(file_id)] = 100  # an even slower one
+    await sweeper(db, storage).run()
+
+    assert storage.objects == {}
+    assert db.nodes[file_id].storage_key is None  # for good
+    assert counters(db) == (0, 0)
+
+
+async def test_a_late_object_that_cannot_be_deleted_is_reported_and_retried(
+    db: FakeSession,
+) -> None:
+    storage = FlakyStorage()
+    file_id = await upload(db, storage)
+    await uploads(db, storage).cancel("alice", file_id)
+    await sweeper(db, storage, at=URL_EXPIRED).run()
+    storage.objects[key(file_id)] = 100
+    storage.undeletable.add(key(file_id))
+
+    assert await sweeper(db, storage).run() == SweepReport(failed=1, failed_ids=[file_id])
+    storage.undeletable.clear()
+    storage.fail_delete = True
+    assert await sweeper(db, storage).run() == SweepReport(failed=1, failed_ids=[file_id])
+    storage.fail_delete = False
+
+    assert await sweeper(db, storage).run() == SweepReport()
+    assert storage.objects == {}
+    assert db.nodes[file_id].storage_key is None
+
+
 # ---------------------------------------------------------------- concurrency with complete
 
 
@@ -363,35 +427,70 @@ async def test_complete_during_the_sweep_cannot_count_an_object_being_deleted(
             return 100  # what complete saw just before the sweep's DELETE
 
     storage = SweepBetweenHeadAndLock()
-    with pytest.raises(ProblemError) as exc:
+    with pytest.raises(ConflictError):
         await UploadService(db, storage, clock=lambda: LATER).complete("alice", file_id)  # type: ignore[arg-type]
 
-    assert exc.value.status == 409
     assert reports == [SweepReport(scanned=1, released=1)]
     assert db.nodes[file_id].status == NodeStatus.PENDING
     assert counters(db) == (0, 0)
 
 
-# ---------------------------------------------------------------- wiring
+async def deleted_file(db: FakeSession, storage: FakeStorage) -> uuid.UUID:
+    """Uploaded, completed and deleted forever at NOW; then the same PUT is sent again."""
+    file_id = await upload(db, storage)
+    storage.objects[key(file_id)] = 100
+    await uploads(db, storage).complete("alice", file_id)
+    await FileService(db, storage, lambda: NOW).delete("alice", file_id)  # type: ignore[arg-type]
+    assert storage.objects == {}
+    storage.objects[key(file_id)] = 100
+    return file_id
 
 
-def test_build_without_storage_is_a_config_error(db: FakeSession) -> None:
-    with pytest.raises(SweepConfigError):
-        build_upload_sweeper(Settings(_env_file=None), db)  # type: ignore[arg-type]
+async def test_a_put_repeated_after_the_file_was_deleted_is_swept(
+    db: FakeSession, storage: FakeStorage
+) -> None:
+    file_id = await deleted_file(db, storage)
+    in_time, expired = NOW + UPLOAD_URL_TTL, NOW + UPLOAD_URL_TTL + timedelta(minutes=2)
+
+    await sweeper(db, storage, at=in_time).run()
+    assert storage.objects  # the URL still works: checked once it does not
+    assert await sweeper(db, storage, at=expired).run() == SweepReport()
+    assert (storage.objects, counters(db)) == ({}, (0, 0))
+
+    storage.objects[key(file_id)] = 100  # that PUT began in time and ended only now
+    await sweeper(db, storage).run()
+    assert storage.objects == {}
+    assert db.nodes[file_id].storage_key is None  # nothing left to watch
 
 
-def test_build_reads_age_and_batch_size_from_settings(db: FakeSession) -> None:
-    settings = Settings(
-        _env_file=None,
-        storage_endpoint_url="http://storage.test",
-        storage_bucket="b",
-        storage_access_key_id="k",
-        storage_secret_access_key=SecretStr("s"),
-        sweep_min_age_hours=48,
-        sweep_batch_size=7,
-    )
+async def test_a_visible_or_trashed_file_is_never_watched(
+    db: FakeSession, storage: FakeStorage
+) -> None:
+    visible, trashed = await upload(db, storage), await upload(db, storage)
+    for file_id in (visible, trashed):
+        storage.objects[key(file_id)] = 100
+        await uploads(db, storage).complete("alice", file_id)
+    db.nodes[trashed].trashed_at = NOW
+    db.nodes[trashed].purge_started_at = NOW
 
-    built = build_upload_sweeper(settings, db)  # type: ignore[arg-type]
+    await sweeper(db, storage).run()
 
-    assert built._batch_size == 7
-    assert built.cutoff() < built._clock() - timedelta(hours=48)
+    assert set(storage.objects) == {key(visible), key(trashed)}
+    assert counters(db) == (200, 0)
+
+
+async def test_a_late_object_of_a_deleted_file_that_stays_is_reported_and_retried(
+    db: FakeSession, storage: FakeStorage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    file_id = await deleted_file(db, storage)
+
+    async def fail(key: str) -> None:
+        raise StorageError("down")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(storage, "delete", fail)
+        assert await sweeper(db, storage).run() == SweepReport(failed=1, failed_ids=[file_id])
+    assert db.nodes[file_id].storage_key is not None
+
+    assert await sweeper(db, storage).run() == SweepReport()
+    assert storage.objects == {}

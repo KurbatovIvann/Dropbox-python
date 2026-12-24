@@ -17,12 +17,13 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from dbx.core.config import Settings
 from dbx.core.db import get_engine
-from dbx.core.problems import ProblemError
+from dbx.core.errors import AppError, ConflictError, NotFoundError
 from dbx.repositories.models import Node, NodeStatus, User
 from dbx.repositories.storage import S3Storage
 from dbx.repositories.users import UserRepository
-from dbx.services.upload_sweep import SweepReport, UploadSweeper, build_upload_sweeper
+from dbx.services.upload_sweep import SweepReport, UploadSweeper
 from dbx.services.uploads import UPLOAD_URL_TTL, UploadService, UploadTicket
+from tests.integration.sweeps import sweep_uploads
 from tests.integration.test_uploads import Bucket
 
 pytestmark = pytest.mark.skipif(
@@ -53,7 +54,7 @@ def own_session() -> AsyncSession:
 
 @pytest.fixture
 async def uploads(session: AsyncSession, storage_settings: Settings) -> UploadService:
-    await UserRepository(session).get_or_create(USER, "sweep-qa@example.com")
+    await UserRepository(session).create(USER, "sweep-qa@example.com")
     await session.commit()
     return UploadService(session, S3Storage.from_settings(storage_settings))
 
@@ -114,7 +115,7 @@ async def test_the_sweep_handles_only_uploads_whose_url_expired_more_than_n_hour
     not_yet = await start(uploads, session, url_expired_ago=n - timedelta(minutes=1))
     stale = await start(uploads, session, url_expired_ago=n + timedelta(minutes=5))
 
-    report = await build_upload_sweeper(storage_settings, session).run()
+    report = await sweep_uploads(storage_settings, session)
 
     assert (report.scanned, report.released) == (1, 1)
     assert (await node(session, stale.file_id)).released_at is not None
@@ -138,7 +139,7 @@ async def test_ready_files_are_never_touched(
     await session.execute(update(Node).where(Node.id == ticket.file_id).values(created_at=old))
     await session.commit()
 
-    report = await build_upload_sweeper(storage_settings, session).run()
+    report = await sweep_uploads(storage_settings, session)
 
     assert report == SweepReport()
     assert bucket.has(key(ticket.file_id))
@@ -163,7 +164,7 @@ async def test_two_sweeps_at_once_release_each_upload_exactly_once(
 
     async def one_sweep() -> SweepReport:
         async with own_session() as s:
-            return await build_upload_sweeper(storage_settings, s).run()
+            return await sweep_uploads(storage_settings, s)
 
     reports = await within_timeout(asyncio.gather(one_sweep(), one_sweep()))
 
@@ -189,11 +190,24 @@ async def test_sweep_and_complete_at_once_count_a_finished_upload_exactly_once(
     await session.execute(update(Node).where(Node.id == ticket.file_id).values(created_at=old))
     await session.commit()
 
+    # The race is about an upload that the sweep has already picked, so complete starts then.
+    # Before that, complete may win outright and leave the sweep nothing to report.
+    picked = asyncio.Event()
+
+    class SignallingStorage(S3Storage):
+        async def object_size(self, key: str) -> int | None:
+            picked.set()
+            return await super().object_size(key)
+
     async def sweep() -> SweepReport:
         async with own_session() as s:
-            return await build_upload_sweeper(storage_settings, s).run()
+            storage = SignallingStorage.from_settings(storage_settings)
+            return await UploadSweeper(
+                s, storage, min_age=min_age(storage_settings), batch_size=10
+            ).run()
 
     async def complete() -> object:
+        await picked.wait()
         async with own_session() as s:
             service = UploadService(s, S3Storage.from_settings(storage_settings))
             return await service.complete(USER, ticket.file_id)
@@ -222,20 +236,20 @@ async def test_sweep_and_complete_at_once_release_an_abandoned_upload_exactly_on
 
     async def sweep() -> SweepReport:
         async with own_session() as s:
-            return await build_upload_sweeper(storage_settings, s).run()
+            return await sweep_uploads(storage_settings, s)
 
     async def complete() -> object:
         async with own_session() as s:
             service = UploadService(s, S3Storage.from_settings(storage_settings))
             try:
                 return await service.complete(USER, ticket.file_id)
-            except ProblemError as exc:
+            except AppError as exc:
                 return exc
 
     report, completed = await within_timeout(asyncio.gather(sweep(), complete()))
 
-    assert isinstance(completed, ProblemError), completed  # nothing to count
-    assert completed.status in (404, 409)
+    # Nothing to count.
+    assert isinstance(completed, NotFoundError | ConflictError), completed
     assert (report.released, report.failed, report.counted) == (1, 0, 0), report
     final = await node(session, ticket.file_id)
     assert final.status == NodeStatus.PENDING

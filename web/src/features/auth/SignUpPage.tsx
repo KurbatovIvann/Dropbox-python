@@ -5,7 +5,7 @@ import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { signUp } from "@/lib/auth";
 
-import { AuthCard } from "./AuthCard";
+import { AuthScreen } from "./AuthScreen";
 import { FormField } from "./FormField";
 import { finishSignIn } from "./session";
 import { field, secret, useSubmit } from "./use-submit";
@@ -37,7 +37,10 @@ export function SignUpPage() {
   const footer = (
     <>
       Already have an account?{" "}
-      <Link to="/sign-in" className="font-medium text-foreground underline">
+      <Link
+        to="/sign-in"
+        className="-my-3 inline-block py-3 font-semibold text-foreground underline"
+      >
         Sign in
       </Link>
     </>
@@ -55,30 +58,38 @@ export function SignUpPage() {
   }
 
   return (
-    <AuthCard
+    <AuthScreen
       title="Create an account"
-      description="Sign-up is open to invited emails only."
+      description="250 MB of space, files up to 100 MB each. No code, no waiting."
       footer={footer}
     >
       <form
         key="credentials"
-        className="grid gap-4"
+        className="grid gap-5"
         onSubmit={credentials.onSubmit}
         aria-label="Sign up"
       >
-        <FormField id="sign-up-email" label="Email" type="email" autoComplete="email" />
+        <FormField
+          id="sign-up-email"
+          label="Email"
+          type="email"
+          autoComplete="username"
+          readOnly={credentials.pending}
+        />
         <FormField
           id="sign-up-password"
           label="Password"
           type="password"
           autoComplete="new-password"
           minLength={8}
+          readOnly={credentials.pending}
+          hint="At least 8 characters"
         />
         {credentials.error && <Alert data-testid="sign-up-error">{credentials.error}</Alert>}
-        <Button type="submit" disabled={credentials.pending} data-testid="sign-up-submit">
+        <Button type="submit" size="lg" pending={credentials.pending} data-testid="sign-up-submit">
           {credentials.pending ? "Creating account…" : "Sign up"}
         </Button>
       </form>
-    </AuthCard>
+    </AuthScreen>
   );
 }

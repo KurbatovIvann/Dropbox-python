@@ -1,7 +1,7 @@
 """Object storage (R2 in the cloud, MinIO locally) through boto3's S3 client (ADR-004).
 
-Bytes never pass through the API: the browser PUTs to a presigned URL. The signature always
-covers `Content-Length` (DRO-13: without it R2 accepts a body of any size).
+Bytes never pass through the API: the browser PUTs to and GETs from presigned URLs. The PUT
+signature always covers `Content-Length` (DRO-13: without it R2 accepts a body of any size).
 """
 
 import asyncio
@@ -9,25 +9,19 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from functools import lru_cache
 from typing import TYPE_CHECKING, Protocol
+from urllib.parse import quote
 
 import boto3
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
 from dbx.core.config import Settings
-from dbx.core.problems import ProblemError
+from dbx.core.errors import UnavailableError
 
 if TYPE_CHECKING:
     from mypy_boto3_s3 import S3Client
 
 _MISSING = {"404", "NoSuchKey", "NotFound"}
-
-
-class StorageNotConfiguredError(ProblemError):
-    """Endpoint, bucket or keys are missing (503 problem+json)."""
-
-    def __init__(self) -> None:
-        super().__init__(503, detail="File storage is not configured.")
 
 
 class StorageError(Exception):
@@ -41,12 +35,26 @@ class PresignedPut:
     expires_at: datetime
 
 
+@dataclass(frozen=True, slots=True)
+class PresignedGet:
+    url: str
+    expires_at: datetime
+
+
 class ObjectStorage(Protocol):
     """What the services need from storage; tests use an in-memory fake."""
 
     def presign_put(
         self, key: str, *, size: int, content_type: str, expires_in: timedelta, now: datetime
     ) -> PresignedPut: ...
+
+    def presign_get(
+        self, key: str, *, filename: str, expires_in: timedelta, now: datetime
+    ) -> PresignedGet: ...
+
+    def presign_inline(
+        self, key: str, *, name: str, content_type: str, expires_in: timedelta, now: datetime
+    ) -> PresignedGet: ...
 
     async def object_size(self, key: str) -> int | None: ...
 
@@ -58,6 +66,18 @@ class ObjectStorage(Protocol):
 def object_key(user_id: str, file_id: object) -> str:
     """`users/<user_id>/<file_id>`: the user's file name never goes into the key."""
     return f"users/{user_id}/{file_id}"
+
+
+def content_disposition(filename: str) -> str:
+    """`attachment` with the name twice (RFC 6266): an ASCII fallback and UTF-8 `filename*`.
+
+    The fallback replaces anything outside printable ASCII, and `"` and `\\`, with `_`, so the
+    quoted string never needs escaping. `filename*` percent-encodes every byte that is not an
+    RFC 5987 attr-char, so the original name survives exactly.
+    """
+    fallback = "".join(c if " " <= c <= "~" and c not in '"\\' else "_" for c in filename)
+    encoded = quote(filename, safe="!#$&+-.^_`|~")
+    return f"attachment; filename=\"{fallback}\"; filename*=UTF-8''{encoded}"
 
 
 @lru_cache(maxsize=4)
@@ -91,7 +111,7 @@ class S3Storage:
     @classmethod
     def from_settings(cls, settings: Settings, timeout_s: float = 10.0) -> "S3Storage":
         if not settings.storage_configured:
-            raise StorageNotConfiguredError
+            raise UnavailableError("File storage is not configured.")
         try:
             client = _client(
                 settings.storage_endpoint_url,
@@ -119,6 +139,47 @@ class S3Storage:
             ExpiresIn=int(expires_in.total_seconds()),
         )
         return PresignedPut(url, {"Content-Type": content_type}, now + expires_in)
+
+    def presign_get(
+        self, key: str, *, filename: str, expires_in: timedelta, now: datetime
+    ) -> PresignedGet:
+        """A GET URL whose response is saved as `filename` (local, no I/O).
+
+        The disposition is a signed `response-content-disposition` query parameter, so storage
+        sends `Content-Disposition: attachment` and the browser saves instead of rendering. The
+        type is forced too: what the uploader claimed (HTML, SVG) must never decide that.
+        """
+        url = self._client.generate_presigned_url(
+            "get_object",
+            Params={
+                "Bucket": self._bucket,
+                "Key": key,
+                "ResponseContentDisposition": content_disposition(filename),
+                "ResponseContentType": "application/octet-stream",
+            },
+            ExpiresIn=int(expires_in.total_seconds()),
+        )
+        return PresignedGet(url, now + expires_in)
+
+    def presign_inline(
+        self, key: str, *, name: str, content_type: str, expires_in: timedelta, now: datetime
+    ) -> PresignedGet:
+        """A GET URL whose answer the browser shows, as `content_type` whatever is stored.
+
+        The signature covers both response headers, so the link cannot be changed to another
+        type. The type stored with the object came from the uploader and is never used.
+        """
+        url = self._client.generate_presigned_url(
+            "get_object",
+            Params={
+                "Bucket": self._bucket,
+                "Key": key,
+                "ResponseContentType": content_type,
+                "ResponseContentDisposition": f"inline; filename*=UTF-8''{quote(name, safe='')}",
+            },
+            ExpiresIn=int(expires_in.total_seconds()),
+        )
+        return PresignedGet(url, now + expires_in)
 
     async def object_size(self, key: str) -> int | None:
         """The stored size of the object, or None when it does not exist."""

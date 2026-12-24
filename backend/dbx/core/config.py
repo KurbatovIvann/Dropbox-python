@@ -1,5 +1,6 @@
 """Application settings, read from the environment (12-factor)."""
 
+from datetime import timedelta
 from functools import lru_cache
 from typing import Self
 from urllib.parse import parse_qsl, urlencode
@@ -19,43 +20,53 @@ _LIBPQ_ONLY_PARAMS = frozenset({"channel_binding", "gssencmode"})
 def normalize_database_url(url: str) -> str:
     """Turn a libpq-style Postgres URL (what Neon and Vercel give) into an asyncpg one.
 
-    `postgres://` and `postgresql://` become `postgresql+asyncpg://`; `sslmode` becomes `ssl`
-    (an explicit `ssl` wins over `sslmode`) and libpq-only options are dropped. Everything
-    else is kept byte for byte: URLs that already name a driver, empty hosts (Unix sockets)
-    and percent-encoded credentials. Empty stays empty (= not configured).
+    `postgres://` and `postgresql://` become `postgresql+asyncpg://`. For asyncpg URLs only,
+    `sslmode` becomes `ssl` (an explicit `ssl` wins over `sslmode`) and libpq-only options are
+    dropped. Everything else is kept byte for byte: URLs for other drivers, empty hosts (Unix
+    sockets), percent-encoded credentials and a `#fragment`. Empty stays empty (= not
+    configured).
     """
     for prefix in _LIBPQ_SCHEMES:
         if url.startswith(prefix):
             url = f"{ASYNC_PG_SCHEME}://{url.removeprefix(prefix)}"
             break
+    if not url.startswith(f"{ASYNC_PG_SCHEME}://"):
+        return url
+    url, hash_sign, fragment = url.partition("#")
     base, sep, query = url.partition("?")
     if not sep:
-        return url
+        return f"{url}{hash_sign}{fragment}"
     pairs = parse_qsl(query, keep_blank_values=True)
     keys = {key for key, _ in pairs}
     if "sslmode" not in keys and not keys & _LIBPQ_ONLY_PARAMS:
-        return url
+        return f"{url}{hash_sign}{fragment}"
     kept = [
         ("ssl" if key == "sslmode" else key, value)
         for key, value in pairs
         if key not in _LIBPQ_ONLY_PARAMS and not (key == "sslmode" and "ssl" in keys)
     ]
-    return f"{base}?{urlencode(kept)}" if kept else base
+    rebuilt = f"{base}?{urlencode(kept)}" if kept else base
+    return f"{rebuilt}{hash_sign}{fragment}"
 
 
 class Settings(BaseSettings):
     """Runtime configuration. Every field can be set via a `DBX_`-prefixed env var."""
 
+    # `populate_by_name` lets code (and tests) pass aliased fields by their field name, e.g.
+    # `Settings(storage_access_key_id=...)`. Side effect: each aliased field is also read from
+    # `DBX_<FIELD_NAME>`, so `DBX_NEON_DATABASE_URL` works as a second fallback name for
+    # `DATABASE_URL`. Set `DBX_DATABASE_URL` or `DATABASE_URL`; the third name is not supported.
     model_config = SettingsConfigDict(
         env_prefix="DBX_", env_file=".env", extra="ignore", populate_by_name=True
     )
 
-    app_name: str = "Dropbox-python"
+    app_name: str = "Komora API"
     environment: str = "local"
     # Postgres DSN. Empty = not configured. A non-empty `DBX_DATABASE_URL` (process env or
     # .env) wins; otherwise the `DATABASE_URL` that the Neon-Managed Vercel integration sets
-    # (pooled, libpq style) is used. Either is normalised for asyncpg (DRO-19).
-    database_url: str = ""
+    # (pooled, libpq style) is used. Either is normalised for asyncpg (DRO-19). It holds the
+    # password, so it stays out of repr() (and so out of logs and tracebacks).
+    database_url: str = Field(default="", repr=False)
     # Only the fallback source for `database_url`; read it from there, not from here.
     neon_database_url: str = Field(default="", validation_alias="DATABASE_URL", repr=False)
     # Neon Auth (ADR-006). The API verifies the EdDSA JWT itself against this JWKS; `iss` and
@@ -63,8 +74,6 @@ class Settings(BaseSettings):
     auth_jwks_url: str = ""
     auth_issuer: str = ""
     auth_audience: str = ""
-    # Closed sign-up: comma-separated emails that may use the API (case-insensitive).
-    allowed_emails: str = ""
     # S3-compatible endpoint (R2 in the cloud, MinIO locally). Empty = not configured.
     storage_endpoint_url: str = ""
     # Object storage (ADR-004). Uploads and /readyz need endpoint, bucket and both keys; the
@@ -86,9 +95,23 @@ class Settings(BaseSettings):
     # hours ago, so this must outlast the slowest plausible PUT; at most this many per run.
     sweep_min_age_hours: float = Field(default=24.0, ge=1)
     sweep_batch_size: int = Field(default=500, ge=1, le=10_000)
+    # The API also does a small part of that cleanup itself, after a request (DRO-122). Turn it
+    # off to investigate an incident on unchanged data.
+    cleanup_on_request: bool = True
+    # Error tracking (ADR-005). Empty = off. The release is the commit that Vercel deployed.
+    sentry_dsn: str = Field(
+        default="", validation_alias=AliasChoices("DBX_SENTRY_DSN", "SENTRY_DSN")
+    )
+    release: str | None = Field(
+        default=None, validation_alias=AliasChoices("DBX_RELEASE", "VERCEL_GIT_COMMIT_SHA")
+    )
     # Built SPA (Vite output), relative to the working directory. Served by app.frontend()
     # when it exists; on Vercel the files are promoted to the CDN at build time (DRO-12).
     frontend_dir: str = "web/dist"
+
+    @property
+    def sweep_min_age(self) -> timedelta:
+        return timedelta(hours=self.sweep_min_age_hours)
 
     @property
     def storage_configured(self) -> bool:
@@ -100,10 +123,6 @@ class Settings(BaseSettings):
                 self.storage_secret_access_key.get_secret_value(),
             )
         )
-
-    @property
-    def allowed_email_set(self) -> frozenset[str]:
-        return frozenset(e.strip().lower() for e in self.allowed_emails.split(",") if e.strip())
 
     @model_validator(mode="after")
     def _resolve_database_url(self) -> Self:

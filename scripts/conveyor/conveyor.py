@@ -12,17 +12,16 @@ ends in a needs-human report or, after a pause, in a resume on the next pass.
 
 from __future__ import annotations
 
-import time
 from collections.abc import Callable
-from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
 from conveyor.claim import Claim, ClaimError, parse_claim
-from conveyor.config import CLAIM_TOOLS, PICK_TOOLS, REPORT_TOOLS, Config
-from conveyor.host import FetchError, Host, HostError, Session, SessionResult
+from conveyor.config import CLAIM_TOOLS, PICK_TOOLS, REPORT_TOOLS
+from conveyor.errors import FetchError, HostError, log_detail
 from conveyor.review import ReviewStage
-from conveyor.state import RunLog
+from conveyor.sessions import Session
+from conveyor.stage import Stage
 from conveyor.steward import Steward
 
 Out = Callable[[str], None]
@@ -97,23 +96,7 @@ HANDOFF = """**Handoff · Implementer** · needs-human
 - Time: see the run log"""
 
 
-def _detail(exc: Exception) -> str:
-    """Command output behind an error, for the local log only (never Linear)."""
-    return exc.detail if isinstance(exc, HostError) else type(exc).__name__
-
-
-def _last_line(text: str) -> str:
-    lines = [line.strip().strip("`").strip() for line in text.splitlines()]
-    return next((line for line in reversed(lines) if line), "")
-
-
-@dataclass
-class Conveyor:
-    cfg: Config
-    host: Host
-    log: RunLog
-    out: Out
-
+class Conveyor(Stage):
     def run(self, dry_run: bool) -> int:
         """One pass. Exit code: 0 done or nothing to do, 1 a step failed.
 
@@ -125,7 +108,7 @@ class Conveyor:
         if not dry_run and (self.log.pending_push() or self.log.pending_claim()):
             # Resumed work obeys the work caps and the back-off, like a new claim.
             return self._resume() if self._budget_left(dry_run) else 0
-        review = ReviewStage(self.cfg, self.host, self.log, self.out, self._session)
+        review = ReviewStage(self.cfg, self.host, self.log, self.out)
         if (reviewed := review.run(dry_run)) is not None:
             return reviewed
         # Red agent PRs next (DRO-77): own budget, not held back by the idle-pick back-off.
@@ -133,7 +116,7 @@ class Conveyor:
         # one that failed hands the PR to a human and the pass goes on: a red PR never blocks
         # new work (DRO-75 C4).
         fixed = Steward(self.cfg, self.host, self.log, self.out).run(dry_run)
-        if fixed == 0 or (fixed is not None and self.host.paused_variable()):
+        if fixed == 0 or (fixed is not None and self.host.github.paused_variable()):
             return fixed or 0
         if not self._budget_left(dry_run):
             return fixed or 0
@@ -168,8 +151,10 @@ class Conveyor:
         may have undone the claim or added needs-human meanwhile. A pause keeps it pending."""
         self.out(f"resuming {claim.issue}: implemented earlier, push waited on the kill switch")
         prompt = CHECK_PROMPT.format(issue=claim.issue, branch=claim.branch)
-        result = self._session("check", self._linear_session(prompt, PICK_TOOLS), issue=claim.issue)
-        answer = _last_line(result.text)
+        result = self._session(
+            "check", self._linear_session("implementer", prompt, PICK_TOOLS), issue=claim.issue
+        )
+        answer = result.last_line
         if answer == "GONE":
             self.out(f"{claim.issue}: the claim no longer stands; not pushed")
             self.log.write("push_refused", issue=claim.issue, error="claim no longer stands")
@@ -178,7 +163,7 @@ class Conveyor:
             self.out(f"{claim.issue}: could not check the claim ({result.detail}); retry later")
             return 1
         # PAUSED means wait, not gone. The check can take minutes: re-read the variable too.
-        if answer == "PAUSED" or self.host.paused_variable():
+        if answer == "PAUSED" or self.host.github.paused_variable():
             reason = "agents-paused label" if answer == "PAUSED" else "AGENTS_PAUSED"
             self.out(f"paused ({reason}) before the resumed push of {claim.issue}; still pending")
             self.log.write("paused", issue=claim.issue, reason=f"{reason} before resumed push")
@@ -189,7 +174,7 @@ class Conveyor:
 
     def _gates(self, dry_run: bool) -> bool:
         """The kill switch, a halt, a planted .git and the trust latch."""
-        if self.host.paused_variable():
+        if self.host.github.paused_variable():
             reason = "the repository variable AGENTS_PAUSED is true, missing or unreadable"
             self.out(f"paused: {reason}; nothing done")
             if not dry_run:
@@ -311,35 +296,9 @@ class Conveyor:
             return False
         return True
 
-    def _session(self, stage: str, session: Session, **fields: object) -> SessionResult:
-        self.log.write("session_start", stage=stage, agent=session.agent, **fields)
-        started = time.monotonic()
-        result = self.host.run_session(session)
-        self.log.write(
-            "session_end",
-            stage=stage,
-            outcome=result.outcome,
-            detail=result.detail,
-            session_id=result.session_id,
-            turns=result.turns,
-            seconds=round(time.monotonic() - started),
-            **fields,
-        )
-        return result
-
-    def _linear_session(self, prompt: str, tools: tuple[str, ...]) -> Session:
-        return Session(
-            agent="implementer",
-            prompt=prompt,
-            cwd=self.cfg.agent_clone,
-            tools=tools,
-            max_turns=self.cfg.pick_max_turns,
-            timeout_s=self.cfg.pick_timeout_s,
-        )
-
     def _pick(self, dry_run: bool) -> Claim | None:
         """Read-only: which issue to claim. Always `dontAsk` with read tools only."""
-        session = self._linear_session(PICK_PROMPT, PICK_TOOLS)
+        session = self._linear_session("implementer", PICK_PROMPT, PICK_TOOLS)
         if dry_run:  # a dry run writes nothing, not even the local run log
             return parse_claim(self.host.run_session(session).text)
         result = self._session("pick", session)
@@ -355,15 +314,15 @@ class Conveyor:
         return claim
 
     def _claim(self, claim: Claim) -> int:
-        if self.host.paused_variable():  # the pick can take minutes: check again before writing
+        if self.host.github.paused_variable():  # the pick can take minutes
             self.out(f"paused before claiming {claim.issue}; nothing claimed")
             self.log.write("paused", issue=claim.issue, reason="AGENTS_PAUSED before claim")
             return 0
         prompt = CLAIM_PROMPT.format(issue=claim.issue, branch=claim.branch)
         result = self._session(
-            "claim", self._linear_session(prompt, CLAIM_TOOLS), issue=claim.issue
+            "claim", self._linear_session("implementer", prompt, CLAIM_TOOLS), issue=claim.issue
         )
-        answer = _last_line(result.text)
+        answer = result.last_line
         if answer == "SKIPPED":
             self.log.write("pick_answer", answer="skipped", issue=claim.issue)
             self.out(f"{claim.issue} was no longer eligible; nothing claimed")
@@ -375,7 +334,7 @@ class Conveyor:
         return self._implement(claim)
 
     def _implement(self, claim: Claim) -> int:
-        if self.host.paused_variable():  # the next unpaused pass resumes this claim
+        if self.host.github.paused_variable():  # the next unpaused pass resumes this claim
             self.out(f"paused after claiming {claim.issue}; it resumes on the next pass")
             self.log.write("paused", issue=claim.issue, reason="AGENTS_PAUSED after claim")
             return 0
@@ -384,13 +343,13 @@ class Conveyor:
             fingerprint = self.host.git_fingerprint()
         except FetchError as exc:  # not the checkout's fault: retry, do not halt (DRO-76)
             self.out(f"{claim.issue}: could not fetch main; the next pass retries the claim")
-            self.log.write("fetch_failed", issue=claim.issue, detail=_detail(exc))
+            self.log.write("fetch_failed", issue=claim.issue, detail=log_detail(exc))
             return 1
         except (HostError, OSError) as exc:
-            self.log.write("worktree_failed", issue=claim.issue, detail=_detail(exc))
+            self.log.write("worktree_failed", issue=claim.issue, detail=log_detail(exc))
             self.cfg.state_dir.mkdir(parents=True, exist_ok=True)
             (self.cfg.state_dir / HALT_FILE).write_text(
-                f"host git could not create the worktree for {claim.branch}: {_detail(exc)}\n"
+                f"host git could not create the worktree for {claim.branch}: {log_detail(exc)}\n"
             )
             return self._stop(claim, f"could not create the worktree ({exc})")
         session = Session(
@@ -403,7 +362,7 @@ class Conveyor:
             permission_mode=self.cfg.permission_mode,
         )
         result = self._session("implement", session, issue=claim.issue, branch=claim.branch)
-        if self.host.paused_variable():  # the next unpaused pass pushes (pending_push)
+        if self.host.github.paused_variable():  # the next unpaused pass pushes (pending_push)
             self.out(f"paused while {claim.issue} ran; branch {claim.branch} not pushed yet")
             self.log.write("push_pending", issue=claim.issue, branch=claim.branch)
             return 0
@@ -422,10 +381,12 @@ class Conveyor:
         try:
             self.host.push_branch(worktree, claim.branch)
         except (HostError, OSError) as exc:
-            self.log.write("push_refused", issue=claim.issue, error=str(exc), detail=_detail(exc))
+            self.log.write(
+                "push_refused", issue=claim.issue, error=str(exc), detail=log_detail(exc)
+            )
             return self._stop(claim, f"the Implementer session ended ({detail}); not pushed: {exc}")
         self.log.write("pushed", issue=claim.issue, branch=claim.branch)
-        pr = self.host.pull_request_url(claim.branch)
+        pr = self.host.github.pull_request_url(claim.branch)
         self.log.write("outcome", issue=claim.issue, outcome=outcome, pr=pr)
         self.out(f"{claim.issue}: session {outcome} ({detail}); PR: {pr or 'none'}")
         if pr is None:
@@ -439,9 +400,9 @@ class Conveyor:
             issue=claim.issue, branch=claim.branch, reason=reason, comment=comment
         )
         result = self._session(
-            "report", self._linear_session(prompt, REPORT_TOOLS), issue=claim.issue
+            "report", self._linear_session("implementer", prompt, REPORT_TOOLS), issue=claim.issue
         )
-        answer = _last_line(result.text)
+        answer = result.last_line
         event = "needs_human" if answer == "DONE" else "needs_human_failed"
         self.log.write(event, issue=claim.issue, reason=reason, answer=answer[:40])
         self.out(f"{claim.issue}: {event.replace('_', ' ')} ({reason})")

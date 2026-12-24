@@ -1,37 +1,20 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw/http";
-import { setupServer } from "msw/node";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { AuthClientError, setAuthAdapter, type AuthAdapter, type AuthSession } from "@/lib/auth";
 import { createMockAuthAdapter, MOCK_CODE } from "@/lib/auth-mock";
-
-import { App } from "./App";
+import { ME, apiAnswer, fakeServer, problem } from "@/test/api";
+import { openApp } from "@/test/app";
 
 // QA acceptance tests for DRO-27 (ADR-010), written from the "Done when" list and the spec "UI" /
 // "Auth" sections. They complement auth-flow.test.tsx with the paths it does not walk.
 
-const server = setupServer();
-beforeAll(() => {
-  server.listen({ onUnhandledFrame: "error" });
-});
-afterEach(() => {
-  server.resetHandlers();
-});
-afterAll(() => {
-  server.close();
-});
+const server = fakeServer();
 
 const EMAIL = "bea@example.com";
 const SESSION_KEY = "dbx-auth-mock-session";
-
-function problem(status: number, detail: string) {
-  return HttpResponse.json(
-    { type: "about:blank", title: "Error", status, detail },
-    { status, headers: { "Content-Type": "application/problem+json" } },
-  );
-}
 
 /** Serve /api/v1/me with one answer per call (the last one repeats); records the bearer. */
 function serveMe(...answers: (() => Response)[]) {
@@ -40,18 +23,12 @@ function serveMe(...answers: (() => Response)[]) {
     http.get("*/api/v1/me", ({ request }) => {
       seen.push(request.headers.get("Authorization"));
       const answer = answers[Math.min(seen.length, answers.length) - 1];
-      return answer ? answer() : HttpResponse.json({ id: "x", email: EMAIL });
+      return answer ? answer() : ok();
     }),
   );
   return seen;
 }
-const ok = () => HttpResponse.json({ id: `mock-${EMAIL}`, email: EMAIL });
-
-function renderAt(path: string) {
-  window.history.pushState({}, "", path);
-  render(<App />);
-  return userEvent.setup();
-}
+const ok = () => apiAnswer("Me", { ...ME, email: EMAIL });
 
 type User = ReturnType<typeof userEvent.setup>;
 
@@ -115,14 +92,12 @@ function customAdapter(overrides: Partial<AuthAdapter> = {}) {
 
 describe("DRO-27 acceptance", () => {
   beforeEach(() => {
-    window.scrollTo = vi.fn();
-    sessionStorage.clear();
     setAuthAdapter(createMockAuthAdapter(sessionStorage));
   });
 
   describe("anonymous visitor", () => {
     it("is redirected from / to /sign-in and sees no header", async () => {
-      renderAt("/");
+      openApp("/");
 
       expect(await screen.findByRole("heading", { name: "Sign in" })).toBeInTheDocument();
       expect(window.location.pathname).toBe("/sign-in");
@@ -132,7 +107,7 @@ describe("DRO-27 acceptance", () => {
 
     it("is redirected again after signing out and opening / once more", async () => {
       sessionStorage.setItem(SESSION_KEY, EMAIL);
-      const user = renderAt("/");
+      const user = openApp("/");
       await user.click(await screen.findByRole("button", { name: "Sign out" }));
       await screen.findByRole("heading", { name: "Sign in" });
 
@@ -146,7 +121,7 @@ describe("DRO-27 acceptance", () => {
     });
 
     it("can move between /sign-in and /sign-up by the links", async () => {
-      const user = renderAt("/sign-in");
+      const user = openApp("/sign-in");
 
       await user.click(await screen.findByRole("link", { name: "Sign up" }));
       expect(await screen.findByRole("heading", { name: "Create an account" })).toBeInTheDocument();
@@ -161,7 +136,7 @@ describe("DRO-27 acceptance", () => {
   describe("sign-in", () => {
     it("lands on / with the email in the header after valid credentials", async () => {
       const seen = serveMe(ok);
-      const user = renderAt("/sign-in");
+      const user = openApp("/sign-in");
 
       await fillSignIn(user, "correct-horse");
 
@@ -172,7 +147,7 @@ describe("DRO-27 acceptance", () => {
 
     it("keeps the typed email and lets the person retry after wrong credentials", async () => {
       serveMe(ok);
-      const user = renderAt("/sign-in");
+      const user = openApp("/sign-in");
 
       await fillSignIn(user, "wrong-password");
       expect(await screen.findByRole("alert")).toHaveTextContent("Wrong email or password.");
@@ -188,18 +163,18 @@ describe("DRO-27 acceptance", () => {
       expect(window.location.pathname).toBe("/");
     });
 
-    it("shows a 403 without a detail as a readable 'not invited' message", async () => {
+    it("shows a 403 without a detail as a readable message", async () => {
       serveMe(() =>
         HttpResponse.json(
           { type: "about:blank", title: "Forbidden", status: 403 },
           { status: 403, headers: { "Content-Type": "application/problem+json" } },
         ),
       );
-      const user = renderAt("/sign-in");
+      const user = openApp("/sign-in");
 
       await fillSignIn(user, "correct-horse");
 
-      expect(await screen.findByRole("alert")).toHaveTextContent(/not invited/i);
+      expect(await screen.findByRole("alert")).toHaveTextContent(/cannot sign in/i);
       expect(window.location.pathname).toBe("/sign-in");
       expect(sessionStorage.getItem(SESSION_KEY)).toBeNull();
       expect(screen.queryByTestId("header-email")).not.toBeInTheDocument();
@@ -207,7 +182,7 @@ describe("DRO-27 acceptance", () => {
 
     it("refreshes once after a 401 and still lands on /", async () => {
       const seen = serveMe(() => problem(401, "Session expired or invalid."), ok);
-      const user = renderAt("/sign-in");
+      const user = openApp("/sign-in");
 
       await fillSignIn(user, "correct-horse");
 
@@ -218,7 +193,7 @@ describe("DRO-27 acceptance", () => {
 
     it("shows an inline error and stays signed out when the API answers 401 twice", async () => {
       const seen = serveMe(() => problem(401, "Session expired or invalid."));
-      const user = renderAt("/sign-in");
+      const user = openApp("/sign-in");
 
       await fillSignIn(user, "correct-horse");
 
@@ -230,7 +205,7 @@ describe("DRO-27 acceptance", () => {
 
     it("shows a readable error, not a crash, when the API cannot be reached", async () => {
       server.use(http.get("*/api/v1/me", () => HttpResponse.error()));
-      const user = renderAt("/sign-in");
+      const user = openApp("/sign-in");
 
       await fillSignIn(user, "correct-horse");
 
@@ -243,7 +218,7 @@ describe("DRO-27 acceptance", () => {
       customAdapter({
         signIn: () => Promise.reject(new AuthClientError("rate_limited", "Too many requests")),
       });
-      const user = renderAt("/sign-in");
+      const user = openApp("/sign-in");
 
       await fillSignIn(user, "correct-horse");
 
@@ -255,7 +230,7 @@ describe("DRO-27 acceptance", () => {
   describe("sign-up", () => {
     it("asks for the email code, then lands on / signed in", async () => {
       const seen = serveMe(ok);
-      const user = renderAt("/sign-up");
+      const user = openApp("/sign-up");
 
       await fillSignUp(user);
       expect(await screen.findByRole("heading", { name: "Check your email" })).toBeInTheDocument();
@@ -273,7 +248,7 @@ describe("DRO-27 acceptance", () => {
     it("signs in by itself when verification does not create a session", async () => {
       serveMe(ok);
       const { mocks } = customAdapter();
-      const user = renderAt("/sign-up");
+      const user = openApp("/sign-up");
 
       await fillSignUp(user);
       await user.type(await screen.findByLabelText("Email code"), "654321");
@@ -293,7 +268,7 @@ describe("DRO-27 acceptance", () => {
           return Promise.resolve({ verificationRequired: false });
         }),
       });
-      const user = renderAt("/sign-up");
+      const user = openApp("/sign-up");
 
       await fillSignUp(user);
 
@@ -302,15 +277,17 @@ describe("DRO-27 acceptance", () => {
       expect(mocks.verifyEmail).not.toHaveBeenCalled();
     });
 
-    it("shows the API's 403 inline and stays signed out for an email not on the allowlist", async () => {
-      serveMe(() => problem(403, "This account is not invited."));
-      const user = renderAt("/sign-up");
+    it("shows the API's refusal of a new account inline and stays signed out", async () => {
+      serveMe(() => problem(429, "Too many new accounts today. Try again tomorrow."));
+      const user = openApp("/sign-up");
 
       await fillSignUp(user);
       await user.type(await screen.findByLabelText("Email code"), MOCK_CODE);
       await user.click(screen.getByRole("button", { name: "Verify and sign in" }));
 
-      expect(await screen.findByRole("alert")).toHaveTextContent("This account is not invited.");
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "Too many new accounts today. Try again tomorrow.",
+      );
       expect(window.location.pathname).toBe("/sign-up");
       expect(sessionStorage.getItem(SESSION_KEY)).toBeNull();
       expect(screen.queryByTestId("header-email")).not.toBeInTheDocument();
@@ -320,7 +297,7 @@ describe("DRO-27 acceptance", () => {
       customAdapter({
         signUp: () => Promise.reject(new AuthClientError("user_exists", "User already exists")),
       });
-      const user = renderAt("/sign-up");
+      const user = openApp("/sign-up");
 
       await fillSignUp(user);
 
@@ -333,7 +310,7 @@ describe("DRO-27 acceptance", () => {
   describe("signed-in user", () => {
     it("sees the header with the email and a Sign out button after a reload", async () => {
       sessionStorage.setItem(SESSION_KEY, EMAIL);
-      renderAt("/");
+      openApp("/");
 
       const header = await screen.findByRole("banner");
       expect(header).toHaveTextContent(EMAIL);
@@ -347,7 +324,7 @@ describe("DRO-27 acceptance", () => {
 
     it("is sent away from /sign-up to /", async () => {
       sessionStorage.setItem(SESSION_KEY, EMAIL);
-      renderAt("/sign-up");
+      openApp("/sign-up");
 
       expect(await screen.findByTestId("header-email")).toHaveTextContent(EMAIL);
       expect(window.location.pathname).toBe("/");
@@ -356,7 +333,7 @@ describe("DRO-27 acceptance", () => {
 
   describe("accessibility", () => {
     it("names every control on /sign-in, including the error", async () => {
-      const user = renderAt("/sign-in");
+      const user = openApp("/sign-in");
       await screen.findByRole("heading", { name: "Sign in" });
       expect(screen.getByRole("form", { name: "Sign in" })).toBeInTheDocument();
       expectEveryControlNamed();
@@ -366,7 +343,7 @@ describe("DRO-27 acceptance", () => {
     });
 
     it("names every control on both /sign-up steps", async () => {
-      const user = renderAt("/sign-up");
+      const user = openApp("/sign-up");
       await screen.findByRole("heading", { name: "Create an account" });
       expect(screen.getByRole("form", { name: "Sign up" })).toBeInTheDocument();
       expectEveryControlNamed();
@@ -379,7 +356,7 @@ describe("DRO-27 acceptance", () => {
 
     it("names every control in the signed-in header", async () => {
       sessionStorage.setItem(SESSION_KEY, EMAIL);
-      renderAt("/");
+      openApp("/");
       await screen.findByTestId("header-email");
 
       expectEveryControlNamed();

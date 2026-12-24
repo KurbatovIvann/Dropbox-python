@@ -89,7 +89,7 @@ test("an anonymous visitor is sent to the sign-in form", async ({ page, baseURL 
   await sendBypassToApp(page, new URL(baseURL ?? "").origin);
   await page.goto("/");
 
-  await expect(page).toHaveTitle("Dropbox-python");
+  await expect(page).toHaveTitle("Komora");
   await expect(page).toHaveURL(/\/sign-in$/);
   await expect(page.getByRole("heading", { level: 1, name: "Sign in" })).toBeVisible();
   await expect(page.getByLabel("Email")).toBeVisible();
@@ -126,7 +126,7 @@ test.describe("signed in as the smoke user", () => {
 
   // Each attempt (a retry too) signs in again and uploads a new file.
   test(
-    "signs in, uploads a file and sees it in My files without a reload",
+    "signs in, uploads a file and sees it in the list without a reload",
     {
       tag: "@smoke-user",
     },
@@ -142,9 +142,10 @@ test.describe("signed in as the smoke user", () => {
       // The SPA's own bearer token, for cleanup through the API.
       page.on("request", (req) => {
         if (new URL(req.url()).origin !== origin || !req.url().includes("/api/v1/")) return;
-        void req.headerValue("authorization").then((value) => {
-          if (value?.startsWith("Bearer ")) uploaded.token = value.slice("Bearer ".length);
-        });
+        // headers() answers at once. headerValue() asks the browser, and fails the test when a
+        // request is still running at its end (DRO-133).
+        const value = req.headers().authorization;
+        if (value?.startsWith("Bearer ")) uploaded.token = value.slice("Bearer ".length);
       });
 
       // ---- sign in (on the public production domain: no bypass secret)
@@ -153,7 +154,7 @@ test.describe("signed in as the smoke user", () => {
       await page.getByLabel("Password").fill(password);
       await page.getByTestId("sign-in-submit").click();
       await expect(page.getByTestId("header-email")).toBeVisible({ timeout: 20_000 });
-      await expect(page.getByRole("heading", { level: 1, name: "My files" })).toBeVisible();
+      await expect(page.getByRole("heading", { level: 1, name: "Files" })).toBeVisible();
       await expect(page.getByTestId("files-skeleton")).toHaveCount(0, { timeout: 20_000 });
       await expect(page.getByTestId("files-error")).toHaveCount(0);
 

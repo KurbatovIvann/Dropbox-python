@@ -1,7 +1,7 @@
 """Integration fixtures: a migrated database and a bucket (DBX_INTEGRATION=1, see the CI job)."""
 
 import os
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator
 from pathlib import Path
 
 import boto3
@@ -24,12 +24,11 @@ def alembic_config() -> Config:
 
 
 @pytest.fixture(scope="session")
-def migrated() -> Iterator[None]:
+def migrated() -> None:
     """Upgrade the integration database to head once per session (sync: env.py runs its loop)."""
     if os.environ.get("DBX_INTEGRATION") != "1":
         pytest.skip("needs DBX_INTEGRATION=1 with Postgres running")
     command.upgrade(alembic_config(), "head")
-    yield
 
 
 @pytest.fixture
@@ -40,25 +39,24 @@ async def session(migrated: None) -> AsyncIterator[AsyncSession]:
     async with factory() as s:
         yield s
     async with engine.begin() as conn:
-        await conn.execute(text("TRUNCATE nodes, users"))
-
-
-# MinIO as the CI job starts it (.github/workflows/ci.yml, job test-backend); the
-# DBX_STORAGE_* variables override these throwaway values (compose.yaml uses another password).
-def _env(name: str, default: str) -> str:
-    return os.environ.get(name) or default
+        await conn.execute(
+            text("TRUNCATE nodes, users, rate_counters, rate_salts, share_links, link_reports")
+        )
 
 
 @pytest.fixture(scope="session")
 def storage_settings() -> Settings:
-    """Settings from the environment plus MinIO storage; the bucket is created if missing."""
+    """The configured storage (`.env` or `DBX_STORAGE_*`); what is not set is as in the CI job.
+    The bucket is created if missing."""
     if os.environ.get("DBX_INTEGRATION") != "1":
         pytest.skip("needs DBX_INTEGRATION=1 with Postgres and MinIO running")
+    configured = Settings()
+    secret = configured.storage_secret_access_key.get_secret_value()
     settings = Settings(
-        storage_endpoint_url=_env("DBX_STORAGE_ENDPOINT_URL", "http://127.0.0.1:9000"),
-        storage_bucket=_env("DBX_STORAGE_BUCKET", "dbx-test"),
-        storage_access_key_id=_env("DBX_STORAGE_ACCESS_KEY_ID", "dbx"),
-        storage_secret_access_key=SecretStr(_env("DBX_STORAGE_SECRET_ACCESS_KEY", "dbx-ci-only")),
+        storage_endpoint_url=configured.storage_endpoint_url or "http://127.0.0.1:9000",
+        storage_bucket=configured.storage_bucket or "dbx-test",
+        storage_access_key_id=configured.storage_access_key_id or "dbx",
+        storage_secret_access_key=SecretStr(secret or "dbx-ci-only"),
     )
     client = boto3.client(
         "s3",

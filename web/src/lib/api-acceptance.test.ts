@@ -1,6 +1,7 @@
 import { http, HttpResponse } from "msw/http";
-import { setupServer } from "msw/node";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+
+import { fakeServer } from "@/test/api";
 
 import { apiFetch, apiJson } from "./api";
 import { getAuthState, setAuthAdapter, type AuthAdapter } from "./auth";
@@ -8,16 +9,7 @@ import { getAuthState, setAuthAdapter, type AuthAdapter } from "./auth";
 // QA acceptance tests for DRO-27 (ADR-010): "Every API request carries Authorization: Bearer <JWT>;
 // a 401 refreshes the token once, then signs out." Written from the criterion, not the code.
 
-const server = setupServer();
-beforeAll(() => {
-  server.listen({ onUnhandledFrame: "error" });
-});
-afterEach(() => {
-  server.resetHandlers();
-});
-afterAll(() => {
-  server.close();
-});
+const server = fakeServer();
 
 const user = { id: "u1", email: "cy@example.com" };
 
@@ -27,7 +19,7 @@ function rotatingAdapter() {
   const adapter = {
     getSession: vi.fn(({ forceRefresh = false } = {}) => {
       if (forceRefresh) generation += 1;
-      return Promise.resolve({ user, token: `jwt-${String(generation)}` });
+      return Promise.resolve({ user, token: `jwt-${generation}` });
     }),
     signIn: vi.fn(() => Promise.resolve()),
     signUp: vi.fn(() => Promise.resolve({ verificationRequired: true })),

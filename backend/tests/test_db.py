@@ -5,11 +5,12 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 import pytest
-from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
+from sqlalchemy.ext.asyncio import AsyncEngine
 from sqlalchemy.pool import NullPool
 
 from dbx.core.config import Settings
-from dbx.core.db import DatabaseNotConfiguredError, get_engine, get_session
+from dbx.core.db import get_engine, new_session
+from dbx.core.errors import UnavailableError
 from dbx.repositories.probes import NotConfiguredProbe, ProbeResult, SqlProbe
 
 URL = "postgresql+asyncpg://dbx:dbx@127.0.0.1:1/dbx"
@@ -20,7 +21,7 @@ def settings(url: str) -> Settings:
 
 
 def test_engine_is_not_built_without_a_url() -> None:
-    with pytest.raises(DatabaseNotConfiguredError):
+    with pytest.raises(UnavailableError):
         get_engine(settings(""))
 
 
@@ -45,15 +46,9 @@ def test_neon_url_builds_an_engine_with_ssl_for_asyncpg() -> None:
     assert engine.url.query == {"ssl": "require"}
 
 
-async def test_session_dependency_yields_a_session_bound_to_the_engine() -> None:
-    engine = get_engine(settings(URL))
-    sessions = get_session(engine)
-
-    session = await anext(sessions)
-
-    assert isinstance(session, AsyncSession)
-    assert session.bind is engine
-    await sessions.aclose()
+async def test_a_session_uses_the_configured_engine() -> None:
+    async with new_session(settings(URL)) as session:
+        assert session.bind is get_engine(settings(URL))
 
 
 async def test_sql_probe_reports_refused_connection_by_type() -> None:

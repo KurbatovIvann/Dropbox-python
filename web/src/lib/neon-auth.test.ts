@@ -1,20 +1,12 @@
 import { http, HttpResponse } from "msw/http";
-import { setupServer } from "msw/node";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
+
+import { fakeServer } from "@/test/api";
 
 import { AuthClientError } from "./auth";
 import { createNeonAuthAdapter, jwtExpiresAt, toAuthError } from "./neon-auth";
 
-const server = setupServer();
-beforeAll(() => {
-  server.listen({ onUnhandledFrame: "error" });
-});
-afterEach(() => {
-  server.resetHandlers();
-});
-afterAll(() => {
-  server.close();
-});
+const server = fakeServer();
 const AUTH = "https://auth.example.test/neondb/auth";
 const user = { id: "u1", email: "ann@example.com", emailVerified: true, name: "ann" };
 
@@ -74,6 +66,15 @@ describe("createNeonAuthAdapter", () => {
     await expect(createNeonAuthAdapter(AUTH).getSession()).resolves.toBeNull();
   });
 
+  it("tells a refused session from an auth server that is down", async () => {
+    const auth = createNeonAuthAdapter(AUTH);
+    server.use(http.get(`${AUTH}/get-session`, () => new HttpResponse(null, { status: 401 })));
+    await expect(auth.getSession()).resolves.toBeNull();
+
+    server.use(http.get(`${AUTH}/get-session`, () => new HttpResponse(null, { status: 503 })));
+    await expect(auth.getSession()).rejects.toMatchObject({ code: "unknown" });
+  });
+
   it("maps wrong credentials to invalid_credentials", async () => {
     server.use(
       http.post(`${AUTH}/sign-in/email`, () =>
@@ -106,6 +107,24 @@ describe("createNeonAuthAdapter", () => {
       verificationRequired: true,
     });
     expect(body).toMatchObject({ email: "ann@example.com", password: "secret-pw", name: "ann" });
+  });
+
+  it("maps a closed sign-up to sign_up_closed", async () => {
+    server.use(
+      http.post(`${AUTH}/sign-up/email`, () =>
+        HttpResponse.json(
+          {
+            code: "EMAIL_PASSWORD_SIGN_UP_DISABLED",
+            message: "Email and password sign up is not enabled",
+          },
+          { status: 400 },
+        ),
+      ),
+    );
+
+    await expect(
+      createNeonAuthAdapter(AUTH).signUp("ann@example.com", "correct-horse"),
+    ).rejects.toMatchObject({ code: "sign_up_closed" });
   });
 
   it("verifies the email code through the email OTP endpoint", async () => {

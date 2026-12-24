@@ -35,6 +35,7 @@ export function toAuthError(error: BetterAuthError): AuthClientError {
     INVALID_EMAIL: "invalid_credentials",
     USER_ALREADY_EXISTS: "user_exists",
     USER_ALREADY_EXISTS_USE_ANOTHER_EMAIL: "user_exists",
+    EMAIL_PASSWORD_SIGN_UP_DISABLED: "sign_up_closed",
     PASSWORD_TOO_SHORT: "weak_password",
     PASSWORD_TOO_LONG: "weak_password",
     EMAIL_NOT_VERIFIED: "email_not_verified",
@@ -43,10 +44,7 @@ export function toAuthError(error: BetterAuthError): AuthClientError {
     TOO_MANY_ATTEMPTS: "too_many_attempts",
   };
   const mapped = byCode[code] ?? (error.status === 429 ? "rate_limited" : "unknown");
-  return new AuthClientError(
-    mapped,
-    error.message ?? `Auth request failed (${String(error.status)})`,
-  );
+  return new AuthClientError(mapped, error.message ?? `Auth request failed (${error.status})`);
 }
 
 function notConfigured(): AuthAdapter {
@@ -77,6 +75,8 @@ export function createNeonAuthAdapter(baseUrl: string): AuthAdapter {
         },
       },
     });
+    // The session was refused, which is an answer. Any other error is not: the session may be fine.
+    if (error?.status === 401) return null;
     if (error) throw toAuthError(error);
     if (!data || !captured.jwt) return null;
     return { user: { id: data.user.id, email: data.user.email }, token: captured.jwt };

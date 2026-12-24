@@ -16,6 +16,7 @@ NEON_POOLED = (
 def _clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("DBX_DATABASE_URL", raising=False)
     monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.delenv("DBX_NEON_DATABASE_URL", raising=False)
 
 
 def test_reads_database_url_from_vercel_neon_integration(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -74,6 +75,27 @@ def test_fallback_url_is_not_in_repr(monkeypatch: pytest.MonkeyPatch) -> None:
     assert "neon_database_url" not in repr(Settings(_env_file=None))
 
 
+@pytest.mark.parametrize("env_name", ["DBX_DATABASE_URL", "DATABASE_URL"])
+def test_database_password_is_not_in_repr(monkeypatch: pytest.MonkeyPatch, env_name: str) -> None:
+    password = "pw-Zq7xK2"  # noqa: S105 - fake credential for the test only
+    monkeypatch.setenv(env_name, f"postgresql://dbx_app:{password}@h/neondb?sslmode=require")
+
+    settings = Settings(_env_file=None)
+
+    assert password in settings.database_url
+    assert password not in repr(settings)
+    assert password not in str(settings)
+
+
+def test_dbx_neon_database_url_is_the_documented_populate_by_name_side_effect(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Documented in Settings: populate_by_name also reads `DBX_<field>` for aliased fields.
+    monkeypatch.setenv("DBX_NEON_DATABASE_URL", "postgresql://u:p@h/db")
+
+    assert Settings(_env_file=None).database_url == "postgresql+asyncpg://u:p@h/db"
+
+
 def test_not_configured_when_neither_is_set() -> None:
     assert Settings(_env_file=None).database_url == ""
 
@@ -119,6 +141,20 @@ def test_field_name_still_works_in_code() -> None:
         # Only libpq-only options: the query disappears.
         ("postgresql://u@h/db?channel_binding=require", "postgresql+asyncpg://u@h/db"),
         ("mysql://u@h/db", "mysql://u@h/db"),
+        # Other drivers keep their libpq options: only asyncpg needs the rewrite.
+        (
+            "postgresql+psycopg://u@h/db?sslmode=require&channel_binding=require",
+            "postgresql+psycopg://u@h/db?sslmode=require&channel_binding=require",
+        ),
+        ("mysql://u@h/db?sslmode=REQUIRED", "mysql://u@h/db?sslmode=REQUIRED"),
+        # A fragment is kept verbatim, also when the query is rewritten.
+        (
+            "postgresql://u@h/db?sslmode=require#a%20b?sslmode=x",
+            "postgresql+asyncpg://u@h/db?ssl=require#a%20b?sslmode=x",
+        ),
+        ("postgresql://u@h/db#frag", "postgresql+asyncpg://u@h/db#frag"),
+        ("postgresql://u@h/db?ssl=require#frag", "postgresql+asyncpg://u@h/db?ssl=require#frag"),
+        ("postgresql://u@h/db?channel_binding=require#f", "postgresql+asyncpg://u@h/db#f"),
     ],
 )
 def test_normalize_database_url(raw: str, expected: str) -> None:

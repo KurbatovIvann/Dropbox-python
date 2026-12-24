@@ -15,18 +15,17 @@ import pytest
 
 from conveyor import host as host_module
 from conveyor.config import Config, ConfigError
-from conveyor.host import (
-    FetchError,
-    HostError,
-    LocalHost,
-    Session,
+from conveyor.errors import FetchError, HostError
+from conveyor.git_dir import git_symlinks
+from conveyor.host import LocalHost
+from conveyor.sandbox import (
     agent_path,
-    git_symlinks,
     locked_settings,
-    parse_session,
     session_env,
     toolchain_dirs,
+    wsl_interop_enabled,
 )
+from conveyor.sessions import Session, parse_session
 
 
 def script(path: Path, body: str) -> str:
@@ -181,6 +180,8 @@ def test_runs_claude_as_the_session_user_with_a_clean_env(
     assert settings["disableAllHooks"] is True
     assert "--dangerously-skip-permissions" not in args
     assert args[args.index("--allowedTools") + 1] == "Read,Bash(make:*)"
+    appended = args[args.index("--append-system-prompt") + 1]
+    assert "no pipes" in appended and "never on a pull request" in appended
     env = dict(line.split("=", 1) for line in env_file.read_text().splitlines() if "=" in line)
     assert "GH_TOKEN" not in env and "OWNER_ONLY" not in env
     assert env["HOME"] == str(tmp_path / "agent")
@@ -210,7 +211,7 @@ def test_paused_variable_fails_closed(
         return subprocess.CompletedProcess(args, code, stdout, "HTTP 404")
 
     monkeypatch.setattr(subprocess, "run", fake_run)
-    assert LocalHost(Config()).paused_variable() is paused
+    assert LocalHost(Config()).github.paused_variable() is paused
 
 
 def test_pull_request_url(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -222,7 +223,7 @@ def test_pull_request_url(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(subprocess, "run", fake_run)
     host = LocalHost(Config(repo="o/r", pr_wait_s=0))
-    assert host.pull_request_url("dro-1-x") == "https://github.com/o/r/pull/3"
+    assert host.github.pull_request_url("dro-1-x") == "https://github.com/o/r/pull/3"
     assert seen == ["repos/o/r/pulls?state=all&head=o:dro-1-x"]
 
 
@@ -230,7 +231,7 @@ def test_no_pull_request(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         subprocess, "run", lambda args, **_: subprocess.CompletedProcess(args, 0, "\n", "")
     )
-    assert LocalHost(Config(repo="o/r", pr_wait_s=0)).pull_request_url("b") is None
+    assert LocalHost(Config(repo="o/r", pr_wait_s=0)).github.pull_request_url("b") is None
 
 
 def test_worktree_refuses_an_existing_branch(clone: Path, agent_home: Path, tmp_path: Path) -> None:
@@ -509,11 +510,11 @@ def test_leftover_processes_are_never_killed_as_the_owner(
 
 def test_wsl_interop_flag(tmp_path: Path) -> None:
     flag = tmp_path / "WSLInterop"
-    assert host_module.wsl_interop_enabled(flag) is False
+    assert wsl_interop_enabled(flag) is False
     flag.write_text("enabled\ninterpreter /init\n")
-    assert host_module.wsl_interop_enabled(flag) is True
+    assert wsl_interop_enabled(flag) is True
     flag.write_text("disabled\n")
-    assert host_module.wsl_interop_enabled(flag) is False
+    assert wsl_interop_enabled(flag) is False
 
 
 def _export_as(host: LocalHost, monkeypatch: pytest.MonkeyPatch, script_text: str) -> None:
@@ -855,7 +856,7 @@ def test_check_git_dir_turns_any_scan_error_into_a_refusal(
     def boom(_: Path) -> list[Path]:
         raise PermissionError(13, "denied")
 
-    monkeypatch.setattr("conveyor.host.git_symlinks", boom)
+    monkeypatch.setattr("conveyor.git_dir.git_symlinks", boom)
     with pytest.raises(HostError):
         host_for(clone, tmp_path).check_git_dir()
 

@@ -6,17 +6,28 @@ from typing import Any
 
 import pytest
 
-from dbx.core.problems import ProblemError
+from dbx.core.errors import (
+    AppError,
+    ConflictError,
+    FileTooLargeError,
+    InvalidInputError,
+    NotFoundError,
+    RateLimitedError,
+    StorageFullError,
+    UnavailableError,
+)
 from dbx.repositories.models import DEFAULT_QUOTA_BYTES, Node, NodeKind, NodeStatus
-from dbx.services.files import FileService
+from dbx.services.folders import FolderService
+from dbx.services.nodes import validate_name
+from dbx.services.rate_limits import UPLOAD_STARTS
 from dbx.services.uploads import (
     GLOBAL_CAP_BYTES,
     MAX_FILE_BYTES,
+    UNVERIFIED_CAP_BYTES,
     UPLOAD_URL_GRACE,
     UPLOAD_URL_TTL,
     UploadService,
     normalize_content_type,
-    validate_name,
 )
 from tests.fake_repositories import NOW, FakeSession, use_fake_repositories
 from tests.fake_storage import FakeStorage
@@ -45,8 +56,8 @@ def service(db: FakeSession, storage: FakeStorage) -> UploadService:
     return UploadService(db, storage, clock=lambda: NOW)  # type: ignore[arg-type]
 
 
-async def problem(call: Any) -> ProblemError:
-    with pytest.raises(ProblemError) as exc:
+async def problem(call: Any) -> AppError:
+    with pytest.raises(AppError) as exc:
         await call
     return exc.value
 
@@ -88,7 +99,7 @@ async def test_start_over_100_mb_is_413(
 ) -> None:
     exc = await problem(service.start("alice", "big.iso", MAX_FILE_BYTES + 1, "x/y"))
 
-    assert exc.status == 413
+    assert isinstance(exc, FileTooLargeError)
     assert (db.nodes, storage.presigned, db.commits) == ({}, [], 0)
 
 
@@ -104,7 +115,7 @@ async def test_start_over_the_user_quota_is_507(
 
     exc = await problem(service.start("alice", "a.txt", 51, ""))
 
-    assert exc.status == 507
+    assert isinstance(exc, StorageFullError)
     assert exc.detail == "Your storage quota is full."
     assert (db.nodes, storage.presigned) == ({}, [])
 
@@ -125,28 +136,67 @@ async def test_start_over_the_global_cap_is_507(
 
     exc = await problem(service.start("alice", "a.txt", 11, ""))
 
-    assert exc.status == 507
+    assert isinstance(exc, StorageFullError)
     assert exc.detail == "The service is out of storage space."
     assert storage.presigned == []
     await service.start("alice", "a.txt", 10, "")
 
 
+async def test_unverified_accounts_share_2_gb(service: UploadService, db: FakeSession) -> None:
+    db.add_user("throwaway", used=UNVERIFIED_CAP_BYTES - 100).email_verified = False
+    await service.start("alice", "a.txt", 200, "")  # verified: not affected
+    db.users["alice"].email_verified = False
+
+    exc = await problem(service.start("alice", "a.txt", 1, ""))
+
+    assert (type(exc), exc.title) == (ConflictError, "Verify your email to upload")
+    assert db.users["alice"].reserved_bytes == 200
+    db.users["alice"].reserved_bytes = 0
+    await service.start("alice", "a.txt", 100, "")
+
+
+async def test_the_61st_upload_in_an_hour_is_429(service: UploadService, db: FakeSession) -> None:
+    for _ in range(UPLOAD_STARTS.count):
+        await service.start("alice", "a.txt", 1, "")
+
+    exc = await problem(service.start("alice", "a.txt", 1, ""))
+
+    assert isinstance(exc, RateLimitedError)
+    assert exc.retry_after_s == 3601  # NOW is on the hour
+    assert db.users["alice"].reserved_bytes == UPLOAD_STARTS.count
+    db.add_user("bob")
+    await service.start("bob", "a.txt", 1, "")
+
+
 async def test_start_for_a_missing_user_row_is_404(service: UploadService) -> None:
     exc = await problem(service.start("nobody", "a.txt", 1, ""))
 
-    assert exc.status == 404
+    assert isinstance(exc, NotFoundError)
 
 
 @pytest.mark.parametrize(
     "name",
-    ["", "x" * 256, "a/b", "/", "tab\there", "new\nline", "nul\x00", "del\x7f", "c1\x85"],
+    [
+        "",
+        "x" * 256,
+        "a/b",
+        "/",
+        "tab\there",
+        "new\nline",
+        "nul\x00",
+        "del\x7f",
+        "c1\x85",
+        "\ud800",
+        "  ",
+        "\u202egpj.exe",
+    ],
 )
 async def test_invalid_names_are_422(
     service: UploadService, storage: FakeStorage, name: str
 ) -> None:
     exc = await problem(service.start("alice", name, 1, ""))
 
-    assert exc.status == 422
+    assert isinstance(exc, InvalidInputError)
     assert storage.presigned == []
 
 
@@ -164,13 +214,30 @@ def test_valid_content_types_pass(content_type: str) -> None:
 
 @pytest.mark.parametrize("content_type", ["text", "text/plain\r\nX-Evil: 1", "a b/c", "x/" * 200])
 def test_invalid_content_types_are_422(content_type: str) -> None:
-    with pytest.raises(ProblemError) as exc:
+    with pytest.raises(InvalidInputError):
         normalize_content_type(content_type)
-
-    assert exc.value.status == 422
 
 
 # ---------------------------------------------------------------- complete
+async def test_complete_asks_storage_outside_a_transaction(
+    service: UploadService,
+    db: FakeSession,
+    storage: FakeStorage,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ticket = await service.start("alice", "a.txt", 100, "")
+    commits_before = db.commits
+    commits_at_head: list[int] = []
+
+    async def object_size(key: str) -> int | None:
+        commits_at_head.append(db.commits)
+        return 100
+
+    monkeypatch.setattr(storage, "object_size", object_size)
+
+    await service.complete("alice", ticket.file_id)
+
+    assert commits_at_head == [commits_before + 1]
 
 
 @pytest.fixture
@@ -220,7 +287,7 @@ async def test_complete_with_a_different_size_deletes_releases_and_409s(
 
     exc = await problem(service.complete("alice", pending))
 
-    assert exc.status == 409
+    assert isinstance(exc, ConflictError)
     assert storage.deleted == [key(pending)]
     assert db.nodes[pending].deleted_at == NOW
     assert db.nodes[pending].released_at == NOW  # the sweep must not release it again
@@ -244,7 +311,7 @@ async def test_complete_without_the_object_while_the_url_is_valid_keeps_the_rese
 ) -> None:
     exc = await problem(at(db, storage, moment).complete("alice", pending))
 
-    assert exc.status == 409
+    assert isinstance(exc, ConflictError)
     assert exc.title == "Upload not finished"
     assert exc.detail is not None
     assert "not been uploaded yet" in exc.detail
@@ -260,16 +327,17 @@ async def test_complete_without_the_object_after_the_url_expired_hides_it_and_ke
 ) -> None:
     exc = await problem(at(db, storage, moment).complete("alice", pending))
 
-    assert exc.status == 409
+    assert isinstance(exc, ConflictError)
     assert exc.title == "Upload expired"
     assert db.nodes[pending].deleted_at == moment
     # Never seen, so never released here: only the stale-upload sweep releases it.
     assert (db.users["alice"].used_bytes, db.users["alice"].reserved_bytes) == (0, 100)
     assert storage.deleted == []
     # A cancelled upload is gone: completing it again is 404 and changes nothing.
-    assert (await problem(at(db, storage, moment).complete("alice", pending))).status == 404
+    again = await problem(at(db, storage, moment).complete("alice", pending))
+    assert isinstance(again, NotFoundError)
     assert db.users["alice"].reserved_bytes == 100
-    files = await FileService(db).list_files("alice")  # type: ignore[arg-type]
+    files = await FolderService(db).list_all_files("alice")  # type: ignore[arg-type]
     assert pending not in [f.id for f in files]
 
 
@@ -289,7 +357,8 @@ async def test_a_put_that_outlasts_the_url_window_stays_within_reserved_bytes(
     user = db.users["alice"]
     stored = sum(storage.objects.values())
     assert user.used_bytes + user.reserved_bytes >= stored
-    assert (await problem(at(db, storage, late).complete("alice", pending))).status == 404
+    again = await problem(at(db, storage, late).complete("alice", pending))
+    assert isinstance(again, NotFoundError)
     assert user.reserved_bytes == 100
 
 
@@ -299,7 +368,7 @@ async def test_complete_before_the_put_then_a_late_put_is_counted_in_used(
     """Regression (security review of PR #25): complete before the PUT must not release the
     reservation, or a late PUT on the still-valid URL stores bytes outside every quota."""
     early = await problem(at(db, storage, NOW + timedelta(seconds=1)).complete("alice", pending))
-    assert early.status == 409
+    assert isinstance(early, ConflictError)
     assert db.users["alice"].reserved_bytes == 100
 
     storage.objects[key(pending)] = 100  # the late PUT lands on the still-valid URL
@@ -317,13 +386,13 @@ async def test_complete_of_another_users_upload_is_404(
 
     exc = await problem(service.complete("bob", pending))
 
-    assert exc.status == 404
+    assert isinstance(exc, NotFoundError)
     assert db.nodes[pending].status == NodeStatus.PENDING
     assert db.users["alice"].reserved_bytes == 100
 
 
 async def test_complete_of_an_unknown_id_is_404(service: UploadService) -> None:
-    assert (await problem(service.complete("alice", uuid.uuid4()))).status == 404
+    assert isinstance(await problem(service.complete("alice", uuid.uuid4())), NotFoundError)
 
 
 async def test_complete_of_a_folder_is_404(service: UploadService, db: FakeSession) -> None:
@@ -331,7 +400,7 @@ async def test_complete_of_a_folder_is_404(service: UploadService, db: FakeSessi
     folder.status = NodeStatus.READY
     db.nodes[folder.id] = folder
 
-    assert (await problem(service.complete("alice", folder.id))).status == 404
+    assert isinstance(await problem(service.complete("alice", folder.id)), NotFoundError)
 
 
 async def test_storage_failure_on_complete_is_503_and_keeps_the_reservation(
@@ -341,7 +410,7 @@ async def test_storage_failure_on_complete_is_503_and_keeps_the_reservation(
 
     exc = await problem(service.complete("alice", pending))
 
-    assert exc.status == 503
+    assert isinstance(exc, UnavailableError)
     assert db.users["alice"].reserved_bytes == 100
     assert db.nodes[pending].status == NodeStatus.PENDING
 
@@ -374,7 +443,7 @@ async def test_complete_racing_a_release_is_409(
 
     exc = await problem(service.complete("alice", pending))
 
-    assert exc.status == 409
+    assert isinstance(exc, ConflictError)
     assert db.users["alice"].reserved_bytes == 0
 
 
@@ -394,7 +463,7 @@ async def test_list_shows_only_the_callers_ready_files_newest_first(
         await service.complete(db.nodes[file_id].owner_id, file_id)
     db.nodes[ids[0]].deleted_at = NOW  # deleted files are hidden too
 
-    listed = await FileService(db).list_files("alice")  # type: ignore[arg-type]
+    listed = await FolderService(db).list_all_files("alice")  # type: ignore[arg-type]
 
     assert [f.id for f in listed] == [ids[1]]
-    assert [f.name for f in await FileService(db).list_files("bob")] == ["f2"]  # type: ignore[arg-type]
+    assert [f.name for f in await FolderService(db).list_all_files("bob")] == ["f2"]  # type: ignore[arg-type]

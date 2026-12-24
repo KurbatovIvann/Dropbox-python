@@ -5,10 +5,10 @@ import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { ApiError } from "@/lib/api";
 import { AuthClientError, sendVerificationCode, signIn } from "@/lib/auth";
+import { errorMessage } from "@/lib/auth-messages";
 
-import { AuthCard } from "./AuthCard";
+import { AuthScreen } from "./AuthScreen";
 import { FormField } from "./FormField";
-import { errorMessage } from "./messages";
 import { finishSignIn } from "./session";
 import { field, secret, useSubmit } from "./use-submit";
 import { VerifyEmailStep, type Credentials } from "./VerifyEmailStep";
@@ -59,7 +59,10 @@ export function SignInPage() {
   const footer = (
     <>
       No account yet?{" "}
-      <Link to="/sign-up" className="font-medium text-foreground underline">
+      <Link
+        to="/sign-up"
+        className="-my-3 inline-block py-3 font-semibold text-foreground underline"
+      >
         Sign up
       </Link>
     </>
@@ -78,20 +81,27 @@ export function SignInPage() {
   }
 
   return (
-    <AuthCard title="Sign in" description="Use the email you were invited with." footer={footer}>
-      <form className="grid gap-4" onSubmit={onSubmit} aria-label="Sign in">
-        <FormField id="sign-in-email" label="Email" type="email" autoComplete="email" />
+    <AuthScreen title="Sign in" description="Welcome back to your files." footer={footer}>
+      <form className="grid gap-5" onSubmit={onSubmit} aria-label="Sign in">
+        <FormField
+          id="sign-in-email"
+          label="Email"
+          type="email"
+          autoComplete="username"
+          readOnly={pending}
+        />
         <FormField
           id="sign-in-password"
           label="Password"
           type="password"
           autoComplete="current-password"
+          readOnly={pending}
         />
         {error && <Alert data-testid="sign-in-error">{error}</Alert>}
-        <Button type="submit" disabled={pending} data-testid="sign-in-submit">
+        <Button type="submit" size="lg" pending={pending} data-testid="sign-in-submit">
           {pending ? "Signing in…" : "Sign in"}
         </Button>
       </form>
-    </AuthCard>
+    </AuthScreen>
   );
 }

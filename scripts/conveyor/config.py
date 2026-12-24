@@ -16,12 +16,40 @@ _DATA = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share")) 
 
 
 def _linear(*tools: str) -> tuple[str, ...]:
-    """The Linear MCP server is `linear` on WSL and `Linear` in claude.ai sessions."""
-    return tuple(f"mcp__{server}__{tool}" for tool in tools for server in ("linear", "Linear"))
+    """The Linear MCP server is `linear` on WSL and `Linear` in claude.ai sessions. Each name may
+    be an old snake_case tool (list_issues, ...) or a capability below; both servers get both
+    tool sets, so a server that renamed its tools keeps working (WSL, 2026-12-23)."""
+    names = [name for tool in tools for name in _LINEAR_NEW.get(tool, (tool,))]
+    return tuple(f"mcp__{server}__{name}" for name in names for server in ("linear", "Linear"))
 
 
-LINEAR_READ = _linear(
-    "get_project", "list_issues", "get_issue", "list_comments", "get_document", "list_documents"
+# The Linear MCP server at mcp.linear.app replaced its snake_case tools (list_issues,
+# save_issue, ...) with entity tools (ListIssues, RetrieveEntities, UpdateIssue, ...). A pick
+# session allowed only the old names was denied every read and answered NONE (2026-12-23).
+_READ_NEW = ("RetrieveEntities", "SearchEntities", "QueryIssueActivity")
+_LINEAR_NEW: dict[str, tuple[str, ...]] = {
+    "get_project": ("get_project", "ListProjects", *_READ_NEW),
+    "list_issues": ("list_issues", "ListIssues", *_READ_NEW),
+    "get_issue": ("get_issue", *_READ_NEW),
+    "list_comments": ("list_comments", *_READ_NEW),
+    "get_document": ("get_document", *_READ_NEW),
+    "list_documents": ("list_documents", "ListDocuments", *_READ_NEW),
+    # No conveyor prompt creates an issue, so save_issue maps to UpdateIssue only.
+    "save_issue": ("save_issue", "UpdateIssue"),
+    # PostComment can also target pull requests, which Linear syncs to GitHub: every session's
+    # appended system prompt (host.LINEAR_RULE) limits it to the given issue; prompt-only.
+    "save_comment": ("save_comment", "PostComment"),
+}
+
+
+def _dedupe(tools: tuple[str, ...]) -> tuple[str, ...]:
+    return tuple(dict.fromkeys(tools))
+
+
+LINEAR_READ = _dedupe(
+    _linear(
+        "get_project", "list_issues", "get_issue", "list_comments", "get_document", "list_documents"
+    )
 )
 LINEAR_WRITE = _linear("save_issue", "save_comment")
 
@@ -30,8 +58,9 @@ LINEAR_WRITE = _linear("save_issue", "save_comment")
 # These lists bound the Linear sessions; for the Implementer they are NOT a security boundary:
 # make, uv, pnpm and git aliases can run any command (see the runbook, "Known limit").
 PICK_TOOLS = LINEAR_READ
-CLAIM_TOOLS = LINEAR_READ + LINEAR_WRITE
-REPORT_TOOLS = _linear("get_issue", "list_comments") + LINEAR_WRITE
+# "Assign yourself": UpdateIssue takes a user id, which only GetCurrentUser gives.
+CLAIM_TOOLS = LINEAR_READ + LINEAR_WRITE + _linear("GetCurrentUser")
+REPORT_TOOLS = _dedupe(_linear("get_issue", "list_comments") + LINEAR_WRITE)
 IMPLEMENT_TOOLS = (
     "Read",
     "Grep",
@@ -49,7 +78,8 @@ IMPLEMENT_TOOLS = (
 # Review roles (DRO-75). Their agent files' Bash hook is off with every other hook, so the
 # allowlist is the bound: Reviewer and Security read the diff with git and write only their
 # Linear handoff; QA writes tests and runs them like the Implementer (the host pushes only test
-# paths). None has GitHub access: the conveyor relays their verdicts.
+# paths). None has a GitHub credential: the conveyor relays their verdicts. Linear's PostComment
+# could still comment on a synced pull request; only the prompt (host.LINEAR_RULE) forbids it.
 REVIEW_READ_TOOLS = (
     "Read",
     "Grep",
@@ -62,8 +92,14 @@ REVIEW_READ_TOOLS = (
     *_linear("save_comment"),
 )
 # The check before marking a PR ready reads fields only: no comments, which role sessions can
-# write (review of #48, round 2, A1).
-READY_CHECK_TOOLS = _linear("get_issue", "get_project")
+# write (review of #48, round 2, A1). Of the renamed tools only RetrieveEntities fits, and it can
+# still select comments when asked, so the prompt forbids that (prompt-only bound, 2026-12-23);
+# QueryIssueActivity and SearchEntities return comment text and stay out.
+READY_CHECK_TOOLS = tuple(
+    f"mcp__{server}__{name}"
+    for name in ("get_issue", "get_project", "RetrieveEntities")
+    for server in ("linear", "Linear")
+)
 QA_TOOLS = (
     "Read",
     "Grep",
@@ -109,7 +145,7 @@ class Config:
     daily_pick_cap: int = 40
     # Steward sessions (fix, report, limit; DRO-77) have their own budget.
     daily_steward_cap: int = 6
-    idle_backoff_s: int = 3600
+    idle_backoff_s: int = 3540  # an hour, less than one late start of the 15-minute timer
     pick_max_turns: int = 30
     max_turns: int = 200
     timeout_s: int = 3 * 3600

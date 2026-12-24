@@ -10,10 +10,11 @@ from fastapi import FastAPI
 from httpx import AsyncClient
 
 from dbx.core.config import Settings, get_settings
+from dbx.core.errors import UnavailableError
 from dbx.repositories.storage import (
     S3Storage,
     StorageError,
-    StorageNotConfiguredError,
+    content_disposition,
     object_key,
 )
 
@@ -78,6 +79,49 @@ def test_presigned_put_signs_content_length_and_type_for_15_minutes(storage: S3S
     assert {"content-length", "content-type", "host"} <= set(signed)
     assert put.headers == {"Content-Type": "text/plain"}
     assert put.expires_at == NOW + timedelta(minutes=15)
+
+
+def test_presigned_get_signs_an_attachment_disposition_for_5_minutes(storage: S3Storage) -> None:
+    get = storage.presign_get(
+        "users/u1/f1", filename="Отчёт.pdf", expires_in=timedelta(minutes=5), now=NOW
+    )
+
+    url = urlsplit(get.url)
+    query = parse_qs(url.query)
+    assert url.path == "/dbx-test/users/u1/f1"
+    assert query["X-Amz-Expires"] == ["300"]
+    assert query["X-Amz-Algorithm"] == ["AWS4-HMAC-SHA256"]
+    assert query["response-content-disposition"] == [content_disposition("Отчёт.pdf")]
+    assert get.expires_at == NOW + timedelta(minutes=5)
+
+
+@pytest.mark.parametrize(
+    ("name", "header"),
+    [
+        ("a.txt", "attachment; filename=\"a.txt\"; filename*=UTF-8''a.txt"),
+        (
+            "my report (v2).pdf",
+            'attachment; filename="my report (v2).pdf"; '
+            "filename*=UTF-8''my%20report%20%28v2%29.pdf",
+        ),
+        (
+            "Отчёт.pdf",
+            'attachment; filename="_____.pdf"; '
+            "filename*=UTF-8''%D0%9E%D1%82%D1%87%D1%91%D1%82.pdf",
+        ),
+        ("日本.txt", "attachment; filename=\"__.txt\"; filename*=UTF-8''%E6%97%A5%E6%9C%AC.txt"),
+        (
+            'say "hi"\\.txt',
+            "attachment; filename=\"say _hi__.txt\"; filename*=UTF-8''say%20%22hi%22%5C.txt",
+        ),
+        (
+            "tab\there;x=1",
+            "attachment; filename=\"tab_here;x=1\"; filename*=UTF-8''tab%09here%3Bx%3D1",
+        ),
+    ],
+)
+def test_content_disposition_follows_rfc_6266(name: str, header: str) -> None:
+    assert content_disposition(name) == header
 
 
 def test_object_key_never_contains_the_file_name() -> None:
@@ -150,7 +194,7 @@ async def test_unreachable_endpoint_is_a_storage_error() -> None:
     "missing", ["storage_endpoint_url", "storage_bucket", "storage_access_key_id"]
 )
 def test_storage_needs_endpoint_bucket_and_keys(missing: str) -> None:
-    with pytest.raises(StorageNotConfiguredError):
+    with pytest.raises(UnavailableError):
         S3Storage.from_settings(storage_settings(**{missing: ""}))
 
 

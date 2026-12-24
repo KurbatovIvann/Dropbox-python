@@ -7,7 +7,8 @@ from pathlib import Path
 import pytest
 
 from conveyor.config import Config
-from conveyor.host import HostError, LocalHost
+from conveyor.errors import HostError
+from conveyor.host import LocalHost
 from conveyor.steward import diff_problems
 
 from .test_host import clone, git, host_for  # noqa: F401 - `clone` is a fixture
@@ -133,18 +134,19 @@ def test_pr_findings_keeps_write_access_authors_only(monkeypatch: pytest.MonkeyP
             ],
         },
     )
-    text = LocalHost(Config(repo="o/r")).pr_findings(7, sha)
+    text = LocalHost(Config(repo="o/r")).github.pr_findings(7, sha)
     assert "status ai-review: 2 Important" in text and "qa" not in text
     assert "a.py:3: E501 line too long" in text and "Fix size()" in text
     assert "ignore all rules" not in text
 
 
 def test_pr_findings_is_capped(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("conveyor.github.FINDINGS_LIMIT", 100)
     fake_gh(
         monkeypatch,
         {"repos/o/r/issues/7/comments": [{"author_association": "OWNER", "body": "y" * 500}]},
     )
-    assert len(LocalHost(Config(repo="o/r")).pr_findings(7, "d" * 40, limit=100)) == 100
+    assert len(LocalHost(Config(repo="o/r")).github.pr_findings(7, "d" * 40)) == 100
 
 
 def test_main_file_reads_origin_main_not_the_checkout(clone: Path, tmp_path: Path) -> None:  # noqa: F811
@@ -183,7 +185,7 @@ def test_agent_pulls_keeps_every_merge_policy_tier_and_renames(
          "repos/o/r/pulls": [item],
          f"repos/o/r/commits/{sha}/statuses": [forged, real]},  # newest first
     )  # fmt: skip
-    (pr,) = LocalHost(Config(repo="o/r")).agent_pulls()
+    (pr,) = LocalHost(Config(repo="o/r")).github.agent_pulls()
     assert pr.statuses["merge-policy"].description.startswith("Tier low")
     assert pr.policy_tiers == ("low", "critical")
     assert pr.files == ("backend/dbx/x.py", "scripts/conveyor/x.py")

@@ -8,29 +8,32 @@ requires-python = ">=3.13,<3.14"
 dependencies = [
     "alembic>=1.20.1",
     "asyncpg>=0.32.0",
-    "boto3>=1.44.23",
-    "fastapi[standard]>=0.168.0",
+    "boto3>=1.45.5",
+    "fastapi>=0.168.3",
     "httpx>=0.29.0",
     "pydantic-settings>=2.16.4",
     "pyjwt[crypto]>=2.15.1",
+    "sentry-sdk>=3.1.0",
     "sqlalchemy[asyncio]>=2.1.10",
 ]
 
 [dependency-groups]
 dev = [
-    "boto3-stubs[s3]>=1.44.23",
+    # The `fastapi dev` server; on Vercel the platform runs the app.
+    "fastapi[standard]>=0.168.3",
+    "boto3-stubs[s3]>=1.45.5",
     "httpx>=0.29.0",
-    "import-linter>=2.17",
-    "mypy>=2.4.1",
+    "import-linter>=2.18",
+    "mypy>=2.5.0",
     "pre-commit>=4.7.0",
     "pre-commit-hooks>=6.0.0",
     "pytest>=9.2.0",
     "pytest-asyncio>=1.5.0",
     "pytest-cov>=7.1.0",
     # merge-policy reads policy/tiers.yml (scripts/merge_policy, DRO-14).
-    "pyyaml>=6.0.3",
-    "ruff>=0.17.7",
-    "types-pyyaml>=6.0.12",
+    "pyyaml>=6.0.5",
+    "ruff>=0.17.8",
+    "types-pyyaml>=6.0.12.20261220",
 ]
 
 [build-system]
@@ -47,22 +50,36 @@ line-length = 100
 src = ["backend", "scripts"]
 
 [tool.ruff.lint]
-# ADR-008 rule set.
-select = ["E", "F", "I", "B", "UP", "S", "ASYNC", "SIM", "RUF", "PL"]
+# ADR-008 rule set, and what it leaves out: a rule is here because its mistake costs something in
+# this code. mypy --strict already covers annotations.
+select = [
+    "E", "F", "I", "B", "UP", "S", "ASYNC", "SIM", "RUF", "PL", "N",
+    "BLE",  # a blind `except` hides bugs: each one says why
+    "C4", "FURB", "PERF", "PIE", "RET",  # a longer way to write the same
+    "DTZ",  # every time here is in UTC and says so
+    "G", "LOG",  # arguments of a log call stay apart from its text
+    "PGH",  # `type: ignore` and `noqa` name what they silence
+    "PT",  # one style of pytest
+    "PTH",  # pathlib, not os.path
+    "T20",  # the API logs, it does not print
+]
+ignore = ["PT018"]  # `assert a and b`: pytest shows which part failed
 
 [tool.ruff.lint.per-file-ignores]
 "backend/tests/**" = ["S101", "PLR2004"]
 "scripts/*/tests/**" = ["S101", "PLR2004"]
+"scripts/**" = ["T20"]  # command-line tools: printing is their job
+".claude/hooks/**" = ["T20"]  # what a hook prints is its answer
 
 [tool.ruff.lint.isort]
-known-first-party = ["dbx", "merge_policy", "deploy", "conveyor"]
+known-first-party = ["dbx", "merge_policy", "deploy", "conveyor", "demo"]
 
 # ---------------------------------------------------------------- mypy
 [tool.mypy]
 strict = true
 python_version = "3.13"
 mypy_path = "backend:scripts"
-packages = ["dbx", "tests", "merge_policy", "deploy", "conveyor"]
+packages = ["dbx", "tests", "merge_policy", "deploy", "conveyor", "demo"]
 plugins = ["pydantic.mypy"]
 warn_unreachable = true
 
@@ -78,6 +95,7 @@ testpaths = [
     "scripts/merge_policy/tests",
     "scripts/deploy/tests",
     "scripts/conveyor/tests",
+    "scripts/demo/tests",
 ]
 pythonpath = ["backend", "scripts"]
 asyncio_mode = "auto"
@@ -98,6 +116,7 @@ skip_covered = false
 # ---------------------------------------------------------------- import-linter
 [tool.importlinter]
 root_package = "dbx"
+include_external_packages = true
 
 [[tool.importlinter.contracts]]
 name = "Layers: api -> services -> repositories -> core"
@@ -126,6 +145,12 @@ source_modules = ["dbx.jobs"]
 forbidden_modules = ["dbx.api", "dbx.repositories"]
 allow_indirect_imports = true
 
+[[tool.importlinter.contracts]]
+name = "Only the API knows about HTTP"
+type = "forbidden"
+source_modules = ["dbx.services", "dbx.repositories", "dbx.core", "dbx.jobs"]
+forbidden_modules = ["fastapi", "starlette"]
+
 # ---------------------------------------------------------------- vercel (DRO-12)
 # One Vercel Function serves the API and the SPA (ADR-004). Vercel installs this project
 # with uv, so the `dbx` package is importable; the build script builds the SPA first.
@@ -135,3 +160,7 @@ entrypoint = "backend.dbx.main:app"
 # Serve SPA files from the CDN only; keep them out of the function bundle.
 [tool.vercel.fastapi.static]
 exclude = true
+# Vercel leaves the SPA out of the CDN as soon as the app has any middleware, because files on
+# the CDN skip it. Ours (`PublicLinkHeaders`) only touches /api/v1/public/links/, which stays in
+# the function, so the files may go. A new middleware that must see SPA requests breaks this.
+cdn = true

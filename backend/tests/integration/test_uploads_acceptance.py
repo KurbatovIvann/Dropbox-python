@@ -33,6 +33,7 @@ pytestmark = pytest.mark.skipif(
 
 MB = 1024**2
 GIB = 1024**3
+QUOTA = 250 * 1024**2  # of a new account (ADR-011)
 PROBLEM_JSON = "application/problem+json"
 BODY = b"acceptance bytes"
 
@@ -56,7 +57,6 @@ def neon(
             "auth_jwks_url": JWKS_URL,
             "auth_issuer": ISSUER,
             "auth_audience": AUDIENCE,
-            "allowed_emails": "alice@example.com,bob@example.com",
         }
     )
     app.dependency_overrides[get_settings] = lambda: settings
@@ -290,7 +290,7 @@ async def test_ac2_user_quota_counts_used_plus_reserved_plus_size(
     headers = auth(neon)
     await sign_in(client, headers)
     await session.execute(
-        update(User).where(User.id == "sub-alice").values(used_bytes=GIB - 100, reserved_bytes=50)
+        update(User).where(User.id == "sub-alice").values(used_bytes=QUOTA - 100, reserved_bytes=50)
     )
     await session.commit()
 
@@ -300,7 +300,7 @@ async def test_ac2_user_quota_counts_used_plus_reserved_plus_size(
     assert presigned == []
     assert await node_count(session) == 0
     user = await user_row(session, "sub-alice")
-    assert (user.used_bytes, user.reserved_bytes) == (GIB - 100, 50)
+    assert (user.used_bytes, user.reserved_bytes) == (QUOTA - 100, 50)
 
     exact = await start(client, headers, size=50)
 
@@ -308,13 +308,13 @@ async def test_ac2_user_quota_counts_used_plus_reserved_plus_size(
     assert (await user_row(session, "sub-alice")).reserved_bytes == 100
 
 
-async def test_ac2_default_quota_is_1_gib(
+async def test_ac2_default_quota_is_250_mb(
     client: AsyncClient, neon: FakeNeonAuth, session: AsyncSession
 ) -> None:
     headers = auth(neon)
     await sign_in(client, headers)
 
-    assert (await user_row(session, "sub-alice")).quota_bytes == GIB
+    assert (await user_row(session, "sub-alice")).quota_bytes == QUOTA
 
 
 async def test_ac2_global_cap_counts_every_users_used_and_reserved_bytes(
@@ -427,7 +427,7 @@ async def test_ac3_complete_moves_reserved_to_used_and_is_idempotent(
     async with httpx.AsyncClient() as http:
         file = await upload(client, http, headers, "a.txt")
 
-    assert set(file) == {"id", "name", "size", "content_type", "created_at"}
+    assert set(file) == {"id", "name", "size", "content_type", "created_at", "parent_id"}
     assert (file["name"], file["size"], file["content_type"]) == (
         "a.txt",
         len(BODY),
@@ -528,7 +528,7 @@ async def test_ac5_list_shows_only_the_callers_ready_live_files_newest_first(
     items = alice_list.json()["items"]
     assert [f["name"] for f in items] == ["newest.txt", "middle.txt", "oldest.txt"]
     for item in items:
-        assert set(item) == {"id", "name", "size", "content_type", "created_at"}
+        assert set(item) == {"id", "name", "size", "content_type", "created_at", "parent_id"}
         assert item["size"] == len(BODY)
     assert items[0]["created_at"].startswith("2026-01-01T02:00:00")
     assert [f["name"] for f in bob_list.json()["items"]] == ["bobs.txt"]

@@ -14,7 +14,10 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "lint": "eslint --max-warnings 0 .",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "pnpm api:check && tsc --noEmit",
+    "api:types": "openapi-typescript openapi.json -o src/lib/api-schema.gen.ts",
+    "api:check": "pnpm api:types --check",
+    "api:update": "cd .. && DBX_UPDATE_OPENAPI=1 uv run pytest -q --no-cov backend/tests/test_openapi_contract.py && pnpm --dir web api:types",
     "test": "vitest run",
     "test:watch": "vitest",
     "e2e": "playwright test",
@@ -22,6 +25,8 @@
     "check": "pnpm format:check && pnpm lint && pnpm typecheck && pnpm test"
   },
   "dependencies": {
+    "@fontsource-variable/geologica": "5.3.1",
+    "@fontsource-variable/onest": "5.3.2",
     "@radix-ui/react-slot": "^1.5.3",
     "@tanstack/react-query": "^5.108.7",
     "@tanstack/react-router": "^1.171.0",
@@ -55,6 +60,7 @@
     "globals": "^17.15.0",
     "jsdom": "^31.3.0",
     "msw": "^3.0.10",
+    "openapi-typescript": "7.13.0",
     "prettier": "^3.10.2",
     "prettier-plugin-tailwindcss": "^0.8.1",
     "tailwindcss": "^4.3.5",

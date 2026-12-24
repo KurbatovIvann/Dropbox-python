@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import contextlib
 import re
-import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -24,10 +23,12 @@ from pathlib import Path
 from typing import Any
 
 from conveyor.claim import BRANCH
-from conveyor.config import CLAIM_TOOLS, REPORT_TOOLS, Config
-from conveyor.host import BranchDiff, Host, HostError, Session, SessionResult
+from conveyor.config import CLAIM_TOOLS, REPORT_TOOLS
+from conveyor.errors import HostError, log_detail
+from conveyor.host import BranchDiff
 from conveyor.pulls import MERGE_POLICY, TIERS, AgentPull, label_tier, review_state
-from conveyor.state import RunLog
+from conveyor.sessions import Session
+from conveyor.stage import Stage
 
 STAGES = ("steward", "steward-report", "steward-limit")
 MAX_ROUNDS = 2
@@ -320,8 +321,10 @@ def diff_problems(diff: BranchDiff, extra: Iterable[str] = ()) -> list[str]:
         problems.append("it is not exactly one commit")
     if any(not SAFE_PATH.fullmatch(p) or ".." in p.split("/") for p in paths):
         problems.append("it touches a file with an unusual name")
-    for label in sorted({_protected_label(p, extra) for p in paths} - {""}):
-        problems.append(f"it changes the protected path {label}")
+    problems += [
+        f"it changes the protected path {label}"
+        for label in sorted({_protected_label(p, extra) for p in paths} - {""})
+    ]
     # Allowlist: everything else is refused too (tests get their own reasons below).
     if any(
         not may_change(p) and not _protected_label(p, extra) and not TEST_PATH.search(p)
@@ -413,22 +416,7 @@ between the lines:
 Change nothing else. Your final line must be DONE or PAUSED."""
 
 
-def _detail(exc: Exception) -> str:
-    return exc.detail if isinstance(exc, HostError) else type(exc).__name__
-
-
-def _last_line(text: str) -> str:
-    lines = [line.strip().strip("`").strip() for line in text.splitlines()]
-    return next((line for line in reversed(lines) if line), "")
-
-
-@dataclass
-class Steward:
-    cfg: Config
-    host: Host
-    log: RunLog
-    out: Out
-
+class Steward(Stage):
     def run(self, dry_run: bool) -> int | None:  # noqa: PLR0911 - one return per outcome
         """Fix at most one PR. None: nothing to do here, the pass goes on to its other stages."""
         used, cap = self.log.sessions_today(STAGES, tz=self.cfg.tz), self.cfg.daily_steward_cap
@@ -436,7 +424,7 @@ class Steward:
             self.out(f"daily Steward session cap reached ({used}/{cap})")
             return None
         try:
-            pulls = self.host.agent_pulls()
+            pulls = self.host.github.agent_pulls()
         except (HostError, OSError) as exc:
             self.out(f"Steward: could not list the agent PRs ({exc}); skipped")
             return None
@@ -474,7 +462,7 @@ class Steward:
 
     def _ci(self, pr: AgentPull) -> str:
         try:
-            return ci_state(self.host.check_runs(pr.sha))
+            return ci_state(self.host.github.check_runs(pr.sha))
         except (HostError, OSError):
             return "pending"  # unknown: do nothing now, look again next pass
 
@@ -506,43 +494,17 @@ class Steward:
     def _done(self, pr: AgentPull, result: str, **fields: object) -> None:
         self.log.write("steward_done", pr=pr.number, sha=pr.sha, result=result, **fields)
 
-    def _session(self, stage: str, session: Session, pr: AgentPull) -> SessionResult:
-        self.log.write("session_start", stage=stage, agent=session.agent, pr=pr.number)
-        started = time.monotonic()
-        result = self.host.run_session(session)
-        self.log.write(
-            "session_end",
-            stage=stage,
-            pr=pr.number,
-            outcome=result.outcome,
-            detail=result.detail,
-            session_id=result.session_id,
-            turns=result.turns,
-            seconds=round(time.monotonic() - started),
-        )
-        return result
-
     def _findings(self, pr: AgentPull) -> str:
         try:
-            text = self.host.pr_findings(pr.number, pr.sha)
+            text = self.host.github.pr_findings(pr.number, pr.sha)
         except (HostError, OSError):
             return "(the conveyor could not read the findings)"
         # Findings are PR text: they must not close the data block they are quoted in.
         return re.sub(r"(?i)<\s*/?\s*findings\s*>", "[findings tag]", text)
 
-    def _linear(self, prompt: str, tools: tuple[str, ...]) -> Session:
-        return Session(
-            agent="steward",
-            prompt=prompt,
-            cwd=self.cfg.repo_dir,
-            tools=tools,
-            max_turns=self.cfg.pick_max_turns,
-            timeout_s=self.cfg.pick_timeout_s,
-        )
-
     def _label(self, pr: AgentPull, label: str) -> bool:
         try:
-            self.host.add_label(pr.number, label)
+            self.host.github.add_label(pr.number, label)
         except (HostError, OSError) as exc:
             self.out(f"PR #{pr.number}: could not add the label {label} ({exc})")
             self.log.write("label_failed", pr=pr.number, label=label)
@@ -555,7 +517,7 @@ class Steward:
         (new head, closed), the next pass sees its new state. `report`: someone flagged it or it
         became critical; needs-human replaces the session's handoff (review round 2, A)."""
         try:
-            now = next((p for p in self.host.agent_pulls() if p.number == pr.number), None)
+            now = next((p for p in self.host.github.agent_pulls() if p.number == pr.number), None)
         except (HostError, OSError):
             return "retry", "the pull request could not be read again before the push"
         if now is None:
@@ -569,7 +531,7 @@ class Steward:
         return None
 
     def _fix(self, pr: AgentPull, step: Plan) -> int:  # noqa: PLR0911 - one per outcome
-        if self.host.paused_variable():
+        if self.host.github.paused_variable():
             self.out(f"paused before the Steward on PR #{pr.number}")
             self.log.write("paused", pr=pr.number, reason="AGENTS_PAUSED before Steward")
             return 0
@@ -587,7 +549,7 @@ class Steward:
             self.out(f"PR #{pr.number}: no Steward worktree ({exc})")
             if self._history(pr)[0] < ATTEMPTS_PER_HEAD:
                 return 1
-            self._done(pr, "worktree_failed", detail=_detail(exc))
+            self._done(pr, "worktree_failed", detail=log_detail(exc))
             return self._report(pr, "the conveyor could not create the worktree twice")
         if step.action == "review":
             rule = REVIEW_ROUND.format(round=step.round, issue=pr.issue, over=MAX_ROUNDS + 1)
@@ -613,9 +575,9 @@ class Steward:
             timeout_s=self.cfg.timeout_s,
             permission_mode=self.cfg.permission_mode,
         )
-        result = self._session("steward", session, pr)
-        answer = _last_line(result.text)
-        if answer == "PAUSED" or self.host.paused_variable():
+        result = self._session("steward", session, pr=pr.number)
+        answer = result.last_line
+        if answer == "PAUSED" or self.host.github.paused_variable():
             self.out(f"paused while the Steward ran on PR #{pr.number}; not pushed")
             self._retry(pr, "agents-paused label" if answer == "PAUSED" else "AGENTS_PAUSED")
             return 0
@@ -656,13 +618,13 @@ class Steward:
         try:
             diff = self.host.branch_diff(pr.sha, local)
         except (HostError, OSError) as exc:
-            self._done(pr, "refused", why=str(exc), detail=_detail(exc))
+            self._done(pr, "refused", why=str(exc), detail=log_detail(exc))
             return self._report(pr, "its commits could not be checked")
         if problems := diff_problems(diff, self._critical_paths()):
             self._done(pr, "refused", why=problems, files=[p for _, p in diff.changes][:50])
             self._label(pr, "needs-human")
             return self._report(pr, "; ".join(problems))
-        if self.host.paused_variable():
+        if self.host.github.paused_variable():
             self.out(f"paused before pushing the Steward fix for PR #{pr.number}")
             self._retry(pr, "AGENTS_PAUSED before the push")
             return 0
@@ -685,7 +647,7 @@ class Steward:
             )
         except (HostError, OSError) as exc:
             # The message can name a session's file: it stays in the local log.
-            self._done(pr, "refused", why=str(exc), detail=_detail(exc))
+            self._done(pr, "refused", why=str(exc), detail=log_detail(exc))
             return self._report(pr, "host git refused to push it")
         if sha is None:
             self._done(pr, "no_commit")
@@ -727,8 +689,10 @@ class Steward:
             reason=step.reason,
             findings=self._findings(pr),
         )
-        result = self._session("steward-limit", self._linear(prompt, CLAIM_TOOLS), pr)
-        answer = _last_line(result.text)
+        result = self._session(
+            "steward-limit", self._linear_session("steward", prompt, CLAIM_TOOLS), pr=pr.number
+        )
+        answer = result.last_line
         if answer == "PAUSED":
             self.out(f"PR #{pr.number}: paused (agents-paused label); asks again later")
             self._retry(pr, "agents-paused label")
@@ -740,8 +704,10 @@ class Steward:
 
     def _report(self, pr: AgentPull, reason: str) -> int:
         prompt = REPORT_PROMPT.format(number=pr.number, issue=pr.issue, reason=reason)
-        result = self._session("steward-report", self._linear(prompt, REPORT_TOOLS), pr)
-        answer = _last_line(result.text)
+        result = self._session(
+            "steward-report", self._linear_session("steward", prompt, REPORT_TOOLS), pr=pr.number
+        )
+        answer = result.last_line
         event = "needs_human" if answer == "DONE" else "needs_human_failed"
         self.log.write(event, pr=pr.number, reason=reason, answer=answer[:40])
         self._label(pr, "needs-human")

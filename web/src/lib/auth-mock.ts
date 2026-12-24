@@ -1,13 +1,14 @@
 import { AuthClientError, type AuthAdapter, type AuthSession } from "./auth";
 
-// Dev-only stand-in for Neon Auth, for screenshots and offline work: `VITE_AUTH_MOCK=true pnpm dev`.
+// Dev-only stand-in for Neon Auth, used by the dev server when VITE_NEON_AUTH_URL is not set.
 // Never bundled in production (see loadDefaultAdapter in ./auth). Rules:
 // - any email and password sign in, except the password "wrong-password";
 // - sign-up always asks for a code, and the code is 123456; until it is entered, signing in fails
 //   with email_not_verified (the account survives a reload, like a real unverified account);
 // - the code 999999 counts as too many attempts and 111111 as expired: both use the code up, so
 //   123456 works again only after "send a new code";
-// - the token is `mock.<email>`; the real API rejects it, so mock the API too (or expect 401s).
+// - with `localToken` the local API accepts the token (web/dev/local-auth.ts signs it); without it,
+//   in tests, the token is `mock.<email>`.
 
 export const MOCK_CODE = "123456";
 export const MOCK_CODE_TOO_MANY_ATTEMPTS = "999999";
@@ -18,11 +19,18 @@ const UNVERIFIED_KEY = "dbx-auth-mock-unverified";
 /** Unverified emails, each with whether its current code can still be used. */
 type Unverified = Record<string, "usable" | "spent">;
 
-function sessionFor(email: string): AuthSession {
-  return { user: { id: `mock-${email}`, email }, token: `mock.${email}` };
-}
+type TokenSource = (email: string) => Promise<string>;
 
-export function createMockAuthAdapter(storage: Storage = window.sessionStorage): AuthAdapter {
+/** A fresh token from the dev server, so it never expires in use. */
+export const localToken: TokenSource = async (email) => {
+  const response = await fetch(`/__dev/token?${new URLSearchParams({ email }).toString()}`);
+  return response.text();
+};
+
+export function createMockAuthAdapter(
+  storage: Storage = window.sessionStorage,
+  tokenFor: TokenSource = (email) => Promise.resolve(`mock.${email}`),
+): AuthAdapter {
   function unverified(): Unverified {
     return JSON.parse(storage.getItem(UNVERIFIED_KEY) ?? "{}") as Unverified;
   }
@@ -37,9 +45,10 @@ export function createMockAuthAdapter(storage: Storage = window.sessionStorage):
   }
 
   return {
-    getSession() {
+    async getSession(): Promise<AuthSession | null> {
       const email = storage.getItem(STORAGE_KEY);
-      return Promise.resolve(email ? sessionFor(email) : null);
+      if (!email) return null;
+      return { user: { id: `mock-${email}`, email }, token: await tokenFor(email) };
     },
     signIn(email, password) {
       if (password === "wrong-password") {

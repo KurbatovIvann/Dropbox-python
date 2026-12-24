@@ -213,7 +213,7 @@ def _is_review_write(path: str, fields: list[str]) -> bool:
     return False
 
 
-def _check_gh(  # noqa: PLR0911 - one return per rule
+def _check_gh(  # noqa: PLR0911, PLR0912 - one return per rule
     args: list[str], *, literal_stdin: bool = False
 ) -> str | None:
     if args[1:2] != ["api"]:
@@ -349,7 +349,7 @@ def _shell_expansion(command: str) -> str | None:
     return None
 
 
-def check(command: str) -> str | None:
+def check(command: str) -> str | None:  # noqa: PLR0911 - one return per rule
     """Return a reason to block, or None when the command is read-only."""
     if CONTROL_CHARS.search(command):
         return "control characters are not allowed"

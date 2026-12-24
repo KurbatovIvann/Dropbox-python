@@ -1,30 +1,30 @@
-import { useQueryClient } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
-import { useCallback } from "react";
 
+import { folderQuery } from "@/features/files/queries";
 import { FilesPage } from "@/features/files/FilesPage";
-import { addUploadedFile } from "@/features/files/queries";
-import { UploadButton, UploadStatusList } from "@/features/upload/UploadControls";
-import { useUploads } from "@/features/upload/use-uploads";
-import type { FileItem } from "@/lib/api";
+import { UploadButton, UploadHere } from "@/features/upload/UploadButton";
+
+import { startLoading } from "./-start-loading";
+import { useFileDialogs } from "./-use-file-dialogs";
 
 export const Route = createFileRoute("/")({
-  component: HomeRoute,
+  loader: ({ context }) => {
+    startLoading(context.queryClient, folderQuery(null));
+  },
+  component: Files,
 });
 
-/** The route wires the two features together: a finished upload lands in the file list. */
-function HomeRoute() {
-  const queryClient = useQueryClient();
-  const onUploaded = useCallback(
-    (file: FileItem) => void addUploadedFile(queryClient, file),
-    [queryClient],
-  );
-  const uploads = useUploads(onUploaded);
-
+function Files() {
+  const { open, share, dialogs } = useFileDialogs();
   return (
-    <FilesPage
-      actions={<UploadButton uploads={uploads} />}
-      status={<UploadStatusList uploads={uploads} />}
-    />
+    <>
+      <FilesPage
+        onOpen={open}
+        onShare={share}
+        upload={<UploadButton />}
+        uploadHere={<UploadHere />}
+      />
+      {dialogs}
+    </>
   );
 }
