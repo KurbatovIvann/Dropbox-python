@@ -77,7 +77,7 @@ def test_fallback_url_is_not_in_repr(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.mark.parametrize("env_name", ["DBX_DATABASE_URL", "DATABASE_URL"])
 def test_database_password_is_not_in_repr(monkeypatch: pytest.MonkeyPatch, env_name: str) -> None:
-    password = "pw-Zq7xK2"
+    password = "pw-Zq7xK2"  # noqa: S105 - fake credential for the test only
     monkeypatch.setenv(env_name, f"postgresql://dbx_app:{password}@h/neondb?sslmode=require")
 
     settings = Settings(_env_file=None)
