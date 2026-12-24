@@ -1,3 +1,4 @@
+import { Link } from "@tanstack/react-router";
 import { useState } from "react";
 
 import { FileIcon } from "@/components/FileIcon";
@@ -6,7 +7,7 @@ import { Button } from "@/components/ui/button";
 import { fileKind, KIND_BACKGROUND, type FileKind } from "@/lib/file-kind";
 import { cn } from "@/lib/utils";
 
-import { isActive, type UploadEntry, type Uploads } from "./use-uploads";
+import { isActive, type Destination, type UploadEntry, type Uploads } from "./use-uploads";
 
 /** Every upload with its progress or result, in the corner, whichever page is open. */
 export function UploadTray({ uploads }: { uploads: Uploads }) {
@@ -125,13 +126,14 @@ function UploadLine({ entry, onDismiss }: { entry: UploadEntry; onDismiss: () =>
 }
 
 function UploadState({ entry, kind }: { entry: UploadEntry; kind: FileKind }) {
+  const folder = entry.to.name ?? "its folder";
   switch (entry.status) {
     case "waiting":
-      return <p className="text-sm text-muted-foreground">Waiting</p>;
+      return <p className="truncate text-sm text-muted-foreground">Waiting to go to {folder}</p>;
     case "done":
       return (
-        <p role="status" className="text-sm text-muted-foreground">
-          Uploaded
+        <p className="flex min-w-0 gap-1 text-sm text-muted-foreground">
+          <span role="status">Uploaded</span> to <FolderLink to={entry.to} name={folder} />
         </p>
       );
     case "failed":
@@ -143,7 +145,8 @@ function UploadState({ entry, kind }: { entry: UploadEntry; kind: FileKind }) {
     case "uploading": {
       const percent = Math.round(entry.progress * 100);
       return (
-        <div className="flex items-center gap-2.5">
+        <div className="flex items-center gap-2.5 text-sm text-muted-foreground">
+          <span className="max-w-1/2 truncate">To {folder}</span>
           <div
             role="progressbar"
             aria-label={`Uploading ${entry.name}`}
@@ -157,11 +160,23 @@ function UploadState({ entry, kind }: { entry: UploadEntry; kind: FileKind }) {
               style={{ width: `${String(percent)}%` }}
             />
           </div>
-          <span className="w-10 text-right text-sm text-muted-foreground tabular-nums">
-            {percent}%
-          </span>
+          <span className="w-10 text-right tabular-nums">{percent}%</span>
         </div>
       );
     }
   }
+}
+
+function FolderLink({ to, name }: { to: Destination; name: string }) {
+  const className =
+    "truncate rounded-sm font-medium text-foreground underline underline-offset-4 outline-none focus-visible:ring-[3px] focus-visible:ring-ring";
+  return to.id === null ? (
+    <Link to="/" className={className}>
+      {name}
+    </Link>
+  ) : (
+    <Link to="/folders/$folderId" params={{ folderId: to.id }} className={className}>
+      {name}
+    </Link>
+  );
 }
