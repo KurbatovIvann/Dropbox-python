@@ -119,7 +119,7 @@ async def test_ac1_link_is_valid_for_5_minutes_and_expires_at_is_utc(
     after = datetime.now(UTC)
 
     raw = response.json()["expires_at"]
-    expires_at = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    expires_at = datetime.fromisoformat(raw)
     assert expires_at.utcoffset() == timedelta(0), raw
     slack = timedelta(seconds=2)
     assert before + timedelta(minutes=5) - slack <= expires_at <= after + timedelta(minutes=5)

@@ -53,7 +53,7 @@ class RequestCleanup:
             async with asyncio.timeout(STEP_TIMEOUT_S):
                 async with new_session(self._settings) as session:
                     return await step(session)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - the user has their answer; the next run retries
             log.warning("cleanup: %s stopped by %s", name, type(exc).__name__)
             return False
 

@@ -1,4 +1,7 @@
-"""In-memory stand-ins for the user and node repositories (unit tests, no Postgres)."""
+"""In-memory stand-ins for the repositories (unit tests, no Postgres).
+
+`repository_contract.py` holds them to what the real ones do.
+"""
 
 import uuid
 from collections.abc import Callable, Collection, Sequence
@@ -38,6 +41,9 @@ class FakeSession:
 
     async def flush(self) -> None:
         """Nothing is buffered here."""
+
+    async def save(self, node: Node) -> None:
+        self.nodes[node.id] = node
 
     def add_user(self, user_id: str, used: int = 0, reserved: int = 0) -> User:
         user = User(
@@ -150,10 +156,14 @@ class FakeNodeRepository:
             and n.storage_key is not None
             and n.created_at < created_before
         ]
-        watched.sort(key=lambda n: (n.released_at is not None, n.released_at or at))
-        for node in watched[:limit]:
+        watched.sort(key=lambda n: (n.released_at is not None, n.released_at or at, n.created_at))
+        owners = [n.owner_id for n in watched]
+        turns = [owners[:i].count(owner) for i, owner in enumerate(owners)]
+        ordered = sorted(zip(turns, watched, strict=True), key=lambda pair: pair[0])
+        taken = [node for _, node in ordered[:limit]]
+        for node in taken:
             node.released_at = at
-        return watched[:limit]
+        return taken
 
     async def list_ready_files(self, owner_id: str) -> list[Node]:
         ready = [
@@ -178,13 +188,15 @@ class FakeNodeRepository:
         return page, len(found) if page else 0
 
     async def list_ancestors(self, owner_id: str, folder_ids: Collection[uuid.UUID]) -> list[Node]:
-        return [n for id_ in folder_ids for n in await self.list_path(owner_id, id_)]
+        paths = [await self.list_path(owner_id, id_) for id_ in folder_ids]
+        return list({node.id: node for path in paths for node in path}.values())
 
     async def folder_totals(
         self, owner_id: str, folder_ids: Collection[uuid.UUID]
     ) -> dict[uuid.UUID, tuple[int, int]]:
         """Of direct files only."""
-        inside = {id_: await self.list_files_in_folder(owner_id, id_) for id_ in folder_ids}
+        own = [n.id for n in self._visible(owner_id) if n.id in folder_ids]
+        inside = {id_: await self.list_files_in_folder(owner_id, id_) for id_ in own}
         return {id_: (len(files), sum(n.size for n in files)) for id_, files in inside.items()}
 
     def _live(self, owner_id: str) -> list[Node]:
@@ -220,7 +232,7 @@ class FakeNodeRepository:
     async def list_path(self, owner_id: str, folder_id: uuid.UUID) -> list[Node]:
         path: list[Node] = []
         step: uuid.UUID | None = folder_id
-        while step is not None:
+        while step is not None and self._s.nodes[step].owner_id == owner_id:
             path.insert(0, self._s.nodes[step])
             step = path[0].parent_id
         return path
@@ -267,7 +279,8 @@ class FakeTrashRepository:
 
     async def list_roots(self, owner_id: str) -> list[tuple[Node, Node | None, int, int]]:
         out = []
-        for node in self._in_trash(owner_id):
+        latest_first = sorted(self._in_trash(owner_id), key=lambda n: n.trashed_at or NOW)[::-1]
+        for node in latest_first:
             if node.trash_root_id == node.id:
                 files = self._files(owner_id, node.id)
                 folder = self._s.nodes[node.parent_id] if node.parent_id else None
@@ -304,14 +317,15 @@ class FakeTrashRepository:
         self, trashed_before: datetime, limit: int
     ) -> list[tuple[uuid.UUID, str]]:
         found = [
-            n
+            (n.trashed_at, n)
             for n in self._s.nodes.values()
             if n.trashed_at is not None
             and n.deleted_at is None
             and n.trash_root_id == n.id
             and (n.trashed_at < trashed_before or n.purge_started_at is not None)
         ]
-        return [(n.id, n.owner_id) for n in found][:limit]
+        found.sort(key=lambda pair: pair[0])
+        return [(n.id, n.owner_id) for _, n in found][:limit]
 
     async def lock_files(self, owner_id: str, ids: Sequence[uuid.UUID]) -> list[Node]:
         return [n for n in self._files(owner_id) if n.id in ids]

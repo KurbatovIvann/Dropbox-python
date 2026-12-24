@@ -12,6 +12,8 @@ from dbx.services.users import CurrentUser
 from tests.fake_repositories import NOW, FakeSession, use_fake_repositories
 from tests.fake_storage import FakeStorage
 
+pytest.register_assert_rewrite("tests.repository_contract")
+
 
 class FakeProbe:
     def __init__(self, name: str, *, ok: bool, reason: str | None = None) -> None:
