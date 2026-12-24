@@ -88,11 +88,12 @@ stuck on a red lint check, in three steps:
    time he was needed.
 2. Its repair step prepared the right one-line fix, but the line is in an existing test file. The
    conveyor refuses such edits, so that no agent can weaken a test to get green.
-3. The session that should have reported this crashed, so the issue did not get the label that asks
-   for a person. The thread watching the run noticed it.
+3. It asked for a person with a label on the pull request. The session that should have written the
+   report and put the same label on the Linear issue crashed.
 
-The reviewer thread added that one line, merged the work as
-[PR #89](https://github.com/KurbatovIvann/Dropbox-python/pull/89) on 24 December and closed #86. The
+The reviewer thread added that one line to the conveyor's unchanged commits and merged them as
+[PR #89](https://github.com/KurbatovIvann/Dropbox-python/pull/89). It is live since 24 December, 08:43
+UTC, as v0.15.3. The
 refusal and the crash are on the list of things to fix (DRO-116).
 
 ## What stops a bad change
