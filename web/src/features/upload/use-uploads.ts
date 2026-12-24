@@ -5,7 +5,13 @@ import { ApiError, type FileItem } from "@/lib/api";
 import { uploadErrorMessage } from "./messages";
 import { uploadFile } from "./upload-file";
 
-export type UploadEntry = { key: number; name: string } & (
+/** Where an upload goes: `id` null is the top level, `name` null is not known yet. */
+export interface Destination {
+  id: string | null;
+  name: string | null;
+}
+
+export type UploadEntry = { key: number; name: string; to: Destination } & (
   | { status: "waiting" }
   | { status: "uploading"; progress: number }
   | { status: "done" }
@@ -13,7 +19,7 @@ export type UploadEntry = { key: number; name: string } & (
 );
 type UploadState = UploadEntry extends infer Entry
   ? Entry extends UploadEntry
-    ? Omit<Entry, "key" | "name">
+    ? Omit<Entry, "key" | "name" | "to">
     : never
   : never;
 
@@ -39,9 +45,12 @@ export function isActive(entry: UploadEntry): boolean {
 /**
  * A queue of uploads: one at a time, in the order they were picked, so a slow connection is not
  * split between them. One that fails or is cancelled does not stop the rest. Each goes to the folder
- * (`parentId`) that was open when it was picked.
+ * that was open when it was picked.
  */
-export function useUploads(onUploaded: (file: FileItem) => void, parentId: string | null): Uploads {
+export function useUploads(
+  onUploaded: (file: FileItem) => void,
+  { id: parentId, name: folderName }: Destination,
+): Uploads {
   const [entries, setEntries] = useState<UploadEntry[]>([]);
   const nextKey = useRef(0);
   const queue = useRef<{ key: number; file: File; parentId: string | null }[]>([]);
@@ -49,7 +58,9 @@ export function useUploads(onUploaded: (file: FileItem) => void, parentId: strin
 
   const update = useCallback((key: number, state: UploadState) => {
     setEntries((all) =>
-      all.map((entry) => (entry.key === key ? { key, name: entry.name, ...state } : entry)),
+      all.map((entry) =>
+        entry.key === key ? { key, name: entry.name, to: entry.to, ...state } : entry,
+      ),
     );
   }, []);
 
@@ -87,20 +98,27 @@ export function useUploads(onUploaded: (file: FileItem) => void, parentId: strin
     ({ files, folders = [] }: Picked) => {
       const waiting = files.map((file) => ({ key: ++nextKey.current, file, parentId }));
       const refused = folders.map((name) => ({ key: ++nextKey.current, name }));
+      const to = { id: parentId, name: folderName };
       queue.current.push(...waiting);
       // Finished lines make room for the new ones; errors stay until dismissed.
       setEntries((all) => [
         ...all.filter((entry) => entry.status !== "done"),
-        ...waiting.map(({ key, file }) => ({ key, name: file.name, status: "waiting" as const })),
+        ...waiting.map(({ key, file }) => ({
+          key,
+          name: file.name,
+          to,
+          status: "waiting" as const,
+        })),
         ...refused.map((folder) => ({
           ...folder,
+          to,
           status: "failed" as const,
           error: "Folders cannot be uploaded. Open it and pick the files inside.",
         })),
       ]);
       void runQueue();
     },
-    [parentId, runQueue],
+    [parentId, folderName, runQueue],
   );
 
   const dismiss = useCallback((key: number) => {

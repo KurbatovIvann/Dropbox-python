@@ -1,43 +1,49 @@
-import { useId, useRef, type ChangeEvent } from "react";
-
 import { UploadIcon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 
-import type { Uploads } from "./use-uploads";
+import { useUpload } from "./upload-context";
 
-/** Opens the file picker. More files can join while others are on their way. */
-export function UploadButton({ uploads }: { uploads: Uploads }) {
-  const input = useRef<HTMLInputElement>(null);
-  const inputId = useId();
+/**
+ * The main action of a folder. More files can join while others are on their way. On a phone it
+ * floats above the page, within reach of the thumb.
+ */
+export function UploadButton() {
+  const { pick, folderName } = useUpload();
+  return (
+    <Button
+      data-testid="upload-button"
+      title={folderName === null ? undefined : `Upload to ${folderName}`}
+      className="max-md:fixed max-md:right-4 max-md:bottom-20 max-md:z-10 max-md:h-13 max-md:rounded-full max-md:px-5 max-md:shadow-lg"
+      onClick={pick}
+    >
+      <UploadIcon />
+      Upload
+    </Button>
+  );
+}
 
-  function onPick(event: ChangeEvent<HTMLInputElement>) {
-    const files = Array.from(event.target.files ?? []);
-    // Reset so picking the same file again fires `change` again.
-    event.target.value = "";
-    if (files.length > 0) uploads.start({ files });
-  }
-
+/** For a page without files: how to add some, and where they go. */
+export function UploadHere() {
+  const { pick, folderName } = useUpload();
   return (
     <>
-      <label htmlFor={inputId} className="sr-only">
-        Choose files to upload
-      </label>
-      <input
-        ref={input}
-        id={inputId}
-        type="file"
-        multiple
-        className="hidden"
-        data-testid="upload-input"
-        onChange={onPick}
-      />
+      <p className="max-w-sm text-muted-foreground">
+        <span className="pointer-coarse:hidden">Drop files here, or choose them. </span>
+        Files go to{" "}
+        <strong className="font-semibold wrap-anywhere text-foreground">
+          {folderName ?? "this folder"}
+        </strong>
+        , up to 100 MB each.
+      </p>
       <Button
-        data-testid="upload-button"
-        className="max-md:h-13 max-md:rounded-full max-md:px-5 max-md:shadow-lg"
-        onClick={() => input.current?.click()}
+        variant="outline"
+        // On a phone it stands in for the floating button.
+        className="mt-2 max-md:border-transparent max-md:bg-primary max-md:text-primary-foreground"
+        data-testid="upload-here"
+        onClick={pick}
       >
         <UploadIcon />
-        Upload
+        Choose files
       </Button>
     </>
   );

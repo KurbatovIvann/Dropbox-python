@@ -16,7 +16,7 @@ import { addUploadedFile, folderQuery } from "@/features/files/queries";
 import { searchQueryKey, searchText } from "@/features/search/queries";
 import { SearchBox } from "@/features/search/SearchBox";
 import { DropArea } from "@/features/upload/DropArea";
-import { UploadButton } from "@/features/upload/UploadButton";
+import { UploadProvider } from "@/features/upload/upload-context";
 import { UploadTray } from "@/features/upload/UploadTray";
 import { useUploads } from "@/features/upload/use-uploads";
 import type { FileItem } from "@/lib/api";
@@ -82,19 +82,18 @@ function SignedInLayout({ email }: { email: string }) {
     },
     [queryClient],
   );
-  const uploads = useUploads(onUploaded, folderId);
+  // A page that is not a folder has no place of its own for files: they go to the top level.
+  const folderName = folderId === null ? "Files" : (folder?.breadcrumbs.at(-1)?.name ?? null);
+  const uploads = useUploads(onUploaded, { id: folderId, name: folderName });
 
   return (
     <NoticeProvider>
-      <AppShell
-        email={email}
-        onSignOut={() => void signOut()}
-        action={<UploadButton uploads={uploads} />}
-        search={<Search />}
-      >
-        <Outlet />
+      <AppShell email={email} onSignOut={() => void signOut()} search={<Search />}>
+        <UploadProvider uploads={uploads} folderName={folderName}>
+          <Outlet />
+        </UploadProvider>
         <UploadTray uploads={uploads} />
-        <DropArea uploads={uploads} folderName={folder?.breadcrumbs.at(-1)?.name ?? "Files"} />
+        <DropArea uploads={uploads} folderName={folderName} />
       </AppShell>
     </NoticeProvider>
   );
