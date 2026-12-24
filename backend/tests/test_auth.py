@@ -7,7 +7,13 @@ import jwt
 import pytest
 
 from dbx.core import auth
-from dbx.core.auth import AuthNotConfiguredError, Claims, InvalidTokenError, get_verifier
+from dbx.core.auth import (
+    AuthNotConfiguredError,
+    AuthUnavailableError,
+    Claims,
+    InvalidTokenError,
+    get_verifier,
+)
 from tests.auth_helpers import AUDIENCE, ISSUER, JWKS_URL, FakeNeonAuth
 
 
@@ -133,6 +139,30 @@ async def test_jwks_outage_keeps_known_keys(
 
     with pytest.raises(InvalidTokenError):
         await verifier.verify(neon.token(kid="new"))
+    assert (await verifier.verify(neon.token())).sub == "user-1"
+
+
+async def test_jwks_outage_at_the_start_is_not_the_users_fault(neon: FakeNeonAuth) -> None:
+    verifier = neon.verifier()
+    neon.fail = True
+
+    for _ in range(3):
+        with pytest.raises(AuthUnavailableError):
+            await verifier.verify(neon.token())
+
+    assert neon.fetches == 1  # a burst of requests does not become a burst of fetches
+
+
+async def test_after_a_failed_fetch_the_next_try_comes_soon(
+    neon: FakeNeonAuth, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    verifier = neon.verifier()
+    neon.fail = True
+    with pytest.raises(AuthUnavailableError):
+        await verifier.verify(neon.token())
+    neon.fail = False
+    monkeypatch.setattr(auth, "JWKS_RETRY_S", 0.0)
+
     assert (await verifier.verify(neon.token())).sub == "user-1"
 
 

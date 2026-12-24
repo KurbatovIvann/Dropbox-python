@@ -166,7 +166,20 @@ async def test_start_for_a_missing_user_row_is_404(service: UploadService) -> No
 
 @pytest.mark.parametrize(
     "name",
-    ["", "x" * 256, "a/b", "/", "tab\there", "new\nline", "nul\x00", "del\x7f", "c1\x85"],
+    [
+        "",
+        "x" * 256,
+        "a/b",
+        "/",
+        "tab\there",
+        "new\nline",
+        "nul\x00",
+        "del\x7f",
+        "c1\x85",
+        "\ud800",
+        "  ",
+        "\u202egpj.exe",
+    ],
 )
 async def test_invalid_names_are_422(
     service: UploadService, storage: FakeStorage, name: str
@@ -198,6 +211,25 @@ def test_invalid_content_types_are_422(content_type: str) -> None:
 
 
 # ---------------------------------------------------------------- complete
+async def test_complete_asks_storage_outside_a_transaction(
+    service: UploadService,
+    db: FakeSession,
+    storage: FakeStorage,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ticket = await service.start("alice", "a.txt", 100, "")
+    commits_before = db.commits
+    commits_at_head: list[int] = []
+
+    async def object_size(key: str) -> int | None:
+        commits_at_head.append(db.commits)
+        return 100
+
+    monkeypatch.setattr(storage, "object_size", object_size)
+
+    await service.complete("alice", ticket.file_id)
+
+    assert commits_at_head == [commits_before + 1]
 
 
 @pytest.fixture
