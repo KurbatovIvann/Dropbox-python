@@ -1,20 +1,16 @@
 """What files and folders have in common: rename and move (DRO-102)."""
 
 import uuid
-from typing import Annotated, Any, Literal
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field, model_validator
 
 from dbx.api.deps import CurrentUserDep
-from dbx.core.problems import PROBLEM_JSON, Problem
+from dbx.api.problems import problems
 from dbx.services.organise import UNSET, OrganiseService, get_organise_service
 
 router = APIRouter(tags=["nodes"])
-
-
-def _problems(*codes: int) -> dict[int | str, dict[str, Any]]:
-    return {code: {"model": Problem, "content": {PROBLEM_JSON: {}}} for code in codes}
 
 
 class NodeChange(BaseModel):
@@ -48,7 +44,7 @@ class NodeOut(BaseModel):
         "404 when the item or the destination is not one of the caller's; 409 when a folder "
         "would end up inside itself or next to a folder of the same name."
     ),
-    responses=_problems(404, 409, 422),
+    responses=problems(404, 409, 422),
 )
 async def change_node(
     node_id: uuid.UUID,

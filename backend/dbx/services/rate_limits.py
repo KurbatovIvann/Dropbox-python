@@ -8,13 +8,13 @@ does not count.
 import hashlib
 import hmac
 import ipaddress
-from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from dbx.core.problems import ProblemError
+from dbx.core.clock import Clock, utc_now
+from dbx.core.errors import RateLimitedError
 from dbx.repositories.rates import RateRepository
 
 HOUR = timedelta(hours=1)
@@ -54,22 +54,18 @@ LINK_PREVIEWS = Limit("link-preview-ip", 120, HOUR, "Too many requests. Try agai
 LINK_REPORTS = Limit("link-report-ip", 20, DAY, "Too many reports. Try again tomorrow.")
 
 
-def _now() -> datetime:
-    return datetime.now(UTC)
-
-
 class RateLimiter:
-    def __init__(self, session: AsyncSession, clock: Callable[[], datetime] = _now) -> None:
+    def __init__(self, session: AsyncSession, clock: Clock = utc_now) -> None:
         self._repo = RateRepository(session)
         self._clock = clock
 
     async def use(self, limit: Limit, subject: str = "") -> None:
-        """Count one use by `subject`; 429 with `Retry-After` when that is over the limit."""
+        """Count one use by `subject`; `RateLimitedError` when that is over the limit."""
         now = self._clock()
         start = _window_start(now, limit.window)
         if await self._repo.add(f"{limit.name}:{subject}", start) > limit.count:
             wait = int((start + limit.window - now).total_seconds()) + 1
-            raise ProblemError(429, detail=limit.detail, headers={"Retry-After": str(wait)})
+            raise RateLimitedError(limit.detail, retry_after_s=wait)
 
     async def use_by_ip(self, limit: Limit, address: str) -> None:
         """The same per IP address, which is stored only as a hash with today's salt."""

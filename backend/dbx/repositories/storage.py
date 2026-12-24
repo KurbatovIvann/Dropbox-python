@@ -16,19 +16,12 @@ from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
 from dbx.core.config import Settings
-from dbx.core.problems import ProblemError
+from dbx.core.errors import UnavailableError
 
 if TYPE_CHECKING:
     from mypy_boto3_s3 import S3Client
 
 _MISSING = {"404", "NoSuchKey", "NotFound"}
-
-
-class StorageNotConfiguredError(ProblemError):
-    """Endpoint, bucket or keys are missing (503 problem+json)."""
-
-    def __init__(self) -> None:
-        super().__init__(503, detail="File storage is not configured.")
 
 
 class StorageError(Exception):
@@ -118,7 +111,7 @@ class S3Storage:
     @classmethod
     def from_settings(cls, settings: Settings, timeout_s: float = 10.0) -> "S3Storage":
         if not settings.storage_configured:
-            raise StorageNotConfiguredError
+            raise UnavailableError("File storage is not configured.")
         try:
             client = _client(
                 settings.storage_endpoint_url,

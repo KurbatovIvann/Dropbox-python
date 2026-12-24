@@ -5,10 +5,10 @@ from pathlib import Path
 from fastapi import FastAPI
 
 from dbx.api.privacy import PublicLinkHeaders
+from dbx.api.problems import register_problem_handlers
 from dbx.api.v1 import health
 from dbx.api.v1.router import api_router
 from dbx.core.config import Settings, get_settings
-from dbx.core.problems import register_problem_handlers
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:

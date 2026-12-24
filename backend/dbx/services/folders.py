@@ -9,7 +9,7 @@ from fastapi import Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from dbx.core.db import get_session
-from dbx.core.problems import ProblemError
+from dbx.core.errors import NotFoundError
 from dbx.repositories.models import Node, NodeKind, NodeStatus
 from dbx.repositories.nodes import NodeRepository
 from dbx.repositories.users import UserRepository
@@ -49,11 +49,11 @@ class FolderService:
         self._session = session
 
     async def create(self, owner_id: str, name: str, parent_id: uuid.UUID | None) -> FolderInfo:
-        """Create a folder in `parent_id` (null = root); 409 when the name is taken there."""
+        """Create a folder in `parent_id` (null = root), unless the name is taken there."""
         name = validate_name(name, "folder")
         nodes = NodeRepository(self._session)
         if await UserRepository(self._session).get_for_update(owner_id) is None:
-            raise ProblemError(404, detail="User not found.")  # current_user creates it first
+            raise NotFoundError("User not found.")  # current_user creates it first
         await check_place(nodes, owner_id, parent_id)
         await check_folder_name(nodes, owner_id, parent_id, name)
         folder = await nodes.add(
@@ -70,7 +70,7 @@ class FolderService:
         return FolderInfo.of(folder)
 
     async def open(self, owner_id: str, folder_id: uuid.UUID | None) -> FolderContents:
-        """What a folder (null = root) holds; 404 when it is not one of the owner's folders."""
+        """What a folder (null = root) holds, if it is one of the owner's folders."""
         nodes = NodeRepository(self._session)
         path: list[Node] = []
         if folder_id is not None:

@@ -9,12 +9,13 @@ the next run. The job stays: it takes large backlogs and works when nobody uses 
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 from typing import Annotated
 
 from fastapi import Depends
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from dbx.core.clock import Clock, utc_now
 from dbx.core.config import Settings, get_settings
 from dbx.core.db import get_engine
 from dbx.services.rate_limits import RateLimiter
@@ -28,12 +29,8 @@ STEP_TIMEOUT_S = 5.0  # for each step, so that slow uploads do not keep trash fr
 log = logging.getLogger(__name__)
 
 
-def _now() -> datetime:
-    return datetime.now(UTC)
-
-
 class RequestCleanup:
-    def __init__(self, settings: Settings, clock: Callable[[], datetime] = _now) -> None:
+    def __init__(self, settings: Settings, clock: Clock = utc_now) -> None:
         self._settings = settings.model_copy(update={"sweep_batch_size": BATCH})
         self._clock = clock
 

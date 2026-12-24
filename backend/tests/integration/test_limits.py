@@ -9,10 +9,11 @@ from alembic import command
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from dbx.api.problems import STATUS_OF
 from dbx.core.auth import Claims
 from dbx.core.config import Settings
 from dbx.core.db import get_engine
-from dbx.core.problems import ProblemError
+from dbx.core.errors import AppError
 from dbx.jobs import sweep_uploads
 from dbx.repositories.models import RateCounter, RateSalt, User
 from dbx.repositories.storage import S3Storage
@@ -46,8 +47,8 @@ async def test_parallel_uploads_cannot_slip_past_the_limit(
         async with factory() as s:
             try:
                 await UploadService(s, storage, lambda: noon).start("alice", "a", 1, "")
-            except ProblemError as exc:
-                return exc.status
+            except AppError as exc:
+                return STATUS_OF[type(exc)]
             return 201
 
     results = await asyncio.gather(*(upload() for _ in range(8)))
@@ -69,8 +70,8 @@ async def test_parallel_sign_ups_from_one_address_stop_at_20(session: AsyncSessi
                 await service.current_user(
                     Claims(f"sub-{n // 2}", "a@example.com", email_verified=True), ADDRESS
                 )
-            except ProblemError as exc:
-                return exc.status
+            except AppError as exc:
+                return STATUS_OF[type(exc)]
             return 200
 
     results = []

@@ -9,9 +9,10 @@ from sqlalchemy import func, insert, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from dbx.api.problems import STATUS_OF
 from dbx.core.config import Settings
 from dbx.core.db import get_engine
-from dbx.core.problems import ProblemError
+from dbx.core.errors import AppError, NotFoundError
 from dbx.repositories.models import Node, NodeKind, NodeStatus
 from dbx.repositories.users import UserRepository
 from dbx.services.folders import FolderService
@@ -59,8 +60,8 @@ async def create_at_once(names: list[str]) -> list[int]:
         async with factory() as s:
             try:
                 await FolderService(s).create("alice", name, None)
-            except ProblemError as exc:
-                return exc.status
+            except AppError as exc:
+                return STATUS_OF[type(exc)]
             return 201
 
     return sorted(await asyncio.gather(*(one(name) for name in names)))
@@ -160,6 +161,5 @@ async def test_the_name_of_a_deleted_folder_is_free_again(
     second = await folders.create("alice", "docs", None)
 
     assert [f.id for f in (await folders.open("alice", None)).folders] == [second.id]
-    with pytest.raises(ProblemError) as exc:
+    with pytest.raises(NotFoundError):
         await folders.open("alice", first.id)
-    assert exc.value.status == 404

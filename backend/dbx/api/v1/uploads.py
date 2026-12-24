@@ -2,23 +2,19 @@
 
 import uuid
 from datetime import datetime
-from typing import Annotated, Any
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, status
 from pydantic import BaseModel, Field, StrictInt
 
 from dbx.api.deps import CurrentUserDep
+from dbx.api.problems import problems
 from dbx.api.v1.files import FileOut
-from dbx.core.problems import PROBLEM_JSON, Problem
 from dbx.services.uploads import UploadService, get_upload_service
 
 router = APIRouter(tags=["uploads"])
 
 UploadServiceDep = Annotated[UploadService, Depends(get_upload_service)]
-
-
-def _problems(*codes: int) -> dict[int | str, dict[str, Any]]:
-    return {code: {"model": Problem, "content": {PROBLEM_JSON: {}}} for code in codes}
 
 
 class UploadRequest(BaseModel):
@@ -39,7 +35,7 @@ class UploadTicketOut(BaseModel):
     "/uploads",
     status_code=status.HTTP_201_CREATED,
     summary="Reserve quota and get a presigned PUT URL (15 minutes)",
-    responses=_problems(404, 409, 413, 422, 429, 503, 507),
+    responses=problems(404, 409, 413, 422, 429, 503, 507),
 )
 async def start_upload(
     body: UploadRequest, user: CurrentUserDep, service: UploadServiceDep
@@ -56,7 +52,7 @@ async def start_upload(
 @router.post(
     "/uploads/{file_id}/complete",
     summary="Check the stored object and mark the file ready",
-    responses=_problems(404, 409, 503),
+    responses=problems(404, 409, 503),
 )
 async def complete_upload(
     file_id: uuid.UUID, user: CurrentUserDep, service: UploadServiceDep
@@ -68,7 +64,7 @@ async def complete_upload(
     "/uploads/{file_id}",
     status_code=status.HTTP_204_NO_CONTENT,
     summary="Cancel an unfinished upload; its bytes are released after its URL expires",
-    responses=_problems(404, 409, 503),
+    responses=problems(404, 409, 503),
 )
 async def cancel_upload(
     file_id: uuid.UUID, user: CurrentUserDep, service: UploadServiceDep

@@ -9,7 +9,8 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from sqlalchemy.pool import NullPool
 
 from dbx.core.config import Settings
-from dbx.core.db import DatabaseNotConfiguredError, get_engine, get_session
+from dbx.core.db import get_engine, get_session
+from dbx.core.errors import UnavailableError
 from dbx.repositories.probes import NotConfiguredProbe, ProbeResult, SqlProbe
 
 URL = "postgresql+asyncpg://dbx:dbx@127.0.0.1:1/dbx"
@@ -20,7 +21,7 @@ def settings(url: str) -> Settings:
 
 
 def test_engine_is_not_built_without_a_url() -> None:
-    with pytest.raises(DatabaseNotConfiguredError):
+    with pytest.raises(UnavailableError):
         get_engine(settings(""))
 
 

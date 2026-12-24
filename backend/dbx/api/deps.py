@@ -6,6 +6,7 @@ from fastapi import Depends, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from dbx.api.problems import ProblemError
 from dbx.core.auth import (
     AuthNotConfiguredError,
     AuthUnavailableError,
@@ -14,7 +15,6 @@ from dbx.core.auth import (
 )
 from dbx.core.config import Settings, get_settings
 from dbx.core.db import get_session
-from dbx.core.problems import ProblemError
 from dbx.services.users import CurrentUser, UserService
 
 _bearer = HTTPBearer(auto_error=False, description="Neon Auth JWT")
