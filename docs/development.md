@@ -1,16 +1,16 @@
 # Development
 
-How to run, check and change the app. For what it is and how it was built, start with the [README](../README.md).
+How to run, check and change the app. For what it is and how it was built, start with the [README](../README.md); why these tools, see [Tools and decisions](decisions.md).
 
 ## Repository layout
 
 | Path | What |
 | -- | -- |
 | `backend/dbx/` | FastAPI app (package `dbx`), served under `/api/v1` |
-| `backend/dbx/api/` | Routers (HTTP only) |
+| `backend/dbx/api/` | Routers, wiring (`deps.py`), RFC 9457 errors (`problems.py`): HTTP lives only here |
 | `backend/dbx/services/` | Business logic |
 | `backend/dbx/repositories/` | Data and external-system access |
-| `backend/dbx/core/` | Settings, RFC 9457 problem details |
+| `backend/dbx/core/` | Settings, application errors, database, token check |
 | `backend/tests/` | pytest suite |
 | `pyproject.toml`, `uv.lock` | Python project at the repo root (Vercel reads it from here) |
 | `web/` | React 19 SPA: Vite, strict TypeScript, TanStack Router + Query, Tailwind CSS v4 + shadcn/ui |
@@ -63,10 +63,15 @@ MinIO for Cloudflare R2. The images match CI, and the ports bind to `127.0.0.1` 
 ```bash
 cp .env.example .env        # local, throwaway values that match compose.yaml
 make services-up            # start, wait for health checks, create bucket dbx-local
-make dev                    # /api/v1/readyz now returns 200
+make be-migrate             # create the tables
+make dev                    # open http://localhost:5173; any email and password sign in
 make be-test-integration    # backend/tests/integration with DBX_INTEGRATION=1 (not part of make test)
 make services-down          # stop; data volumes are kept (docker compose down -v wipes them)
 ```
+
+Locally nothing depends on Neon Auth: the web dev server signs the tokens with a key it makes at
+start (`web/dev/local-auth.ts`), and the API checks them the way it checks real ones. Set
+`VITE_NEON_AUTH_URL` to use a real Neon Auth instead.
 
 | Service | Address | Credentials |
 | -- | -- | -- |

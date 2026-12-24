@@ -47,8 +47,7 @@
           "503": {
             "description": "Service Unavailable",
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -90,8 +89,7 @@
           },
           "404": {
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -101,8 +99,7 @@
           },
           "429": {
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -113,9 +110,9 @@
           "422": {
             "description": "Validation Error",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/Problem"
                 }
               }
             }
@@ -154,8 +151,7 @@
           },
           "404": {
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -165,8 +161,7 @@
           },
           "429": {
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -176,8 +171,7 @@
           },
           "503": {
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -188,9 +182,9 @@
           "422": {
             "description": "Validation Error",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/Problem"
                 }
               }
             }
@@ -230,8 +224,7 @@
           },
           "404": {
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -241,8 +234,7 @@
           },
           "415": {
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -252,8 +244,7 @@
           },
           "429": {
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -263,8 +254,7 @@
           },
           "503": {
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -275,9 +265,9 @@
           "422": {
             "description": "Validation Error",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/Problem"
                 }
               }
             }
@@ -319,8 +309,7 @@
           },
           "404": {
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -330,8 +319,7 @@
           },
           "422": {
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -341,8 +329,7 @@
           },
           "429": {
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -374,8 +361,7 @@
           "401": {
             "description": "Unauthorized",
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -385,8 +371,7 @@
           "429": {
             "description": "Too Many Requests",
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -396,8 +381,7 @@
           "503": {
             "description": "Service Unavailable",
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -443,8 +427,7 @@
           "401": {
             "description": "Unauthorized",
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -454,8 +437,7 @@
           "429": {
             "description": "Too Many Requests",
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -465,8 +447,7 @@
           "503": {
             "description": "Service Unavailable",
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -476,8 +457,7 @@
           "404": {
             "description": "Not Found",
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -487,8 +467,7 @@
           "409": {
             "description": "Conflict",
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -498,8 +477,7 @@
           "413": {
             "description": "Content Too Large",
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -509,8 +487,7 @@
           "422": {
             "description": "Unprocessable Content",
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -520,8 +497,7 @@
           "507": {
             "description": "Insufficient Storage",
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -573,8 +549,7 @@
           },
           "401": {
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -584,8 +559,7 @@
           },
           "429": {
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -595,8 +569,7 @@
           },
           "503": {
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -606,8 +579,7 @@
           },
           "404": {
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -617,8 +589,7 @@
           },
           "409": {
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -629,9 +600,9 @@
           "422": {
             "description": "Validation Error",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/Problem"
                 }
               }
             }
@@ -669,8 +640,7 @@
           },
           "401": {
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -680,8 +650,7 @@
           },
           "429": {
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -691,8 +660,7 @@
           },
           "503": {
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -702,8 +670,7 @@
           },
           "404": {
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -713,8 +680,7 @@
           },
           "409": {
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -725,9 +691,9 @@
           "422": {
             "description": "Validation Error",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/Problem"
                 }
               }
             }
@@ -756,8 +722,7 @@
           "401": {
             "description": "Unauthorized",
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -767,8 +732,7 @@
           "429": {
             "description": "Too Many Requests",
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -778,8 +742,7 @@
           "503": {
             "description": "Service Unavailable",
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -825,8 +788,7 @@
           },
           "401": {
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -836,8 +798,7 @@
           },
           "429": {
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -847,8 +808,7 @@
           },
           "503": {
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -858,8 +818,7 @@
           },
           "404": {
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -870,9 +829,9 @@
           "422": {
             "description": "Validation Error",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/Problem"
                 }
               }
             }
@@ -918,8 +877,7 @@
           },
           "401": {
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -929,8 +887,7 @@
           },
           "429": {
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -940,8 +897,7 @@
           },
           "503": {
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -951,8 +907,7 @@
           },
           "404": {
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -963,9 +918,9 @@
           "422": {
             "description": "Validation Error",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/Problem"
                 }
               }
             }
@@ -1011,8 +966,7 @@
           },
           "401": {
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -1022,8 +976,7 @@
           },
           "429": {
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -1033,8 +986,7 @@
           },
           "503": {
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -1044,8 +996,7 @@
           },
           "404": {
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -1055,8 +1006,7 @@
           },
           "415": {
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -1067,9 +1017,9 @@
           "422": {
             "description": "Validation Error",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/Problem"
                 }
               }
             }
@@ -1109,8 +1059,7 @@
           "401": {
             "description": "Unauthorized",
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -1120,8 +1069,7 @@
           "429": {
             "description": "Too Many Requests",
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -1131,8 +1079,7 @@
           "503": {
             "description": "Service Unavailable",
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -1142,8 +1089,7 @@
           "404": {
             "description": "Not Found",
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -1153,8 +1099,7 @@
           "409": {
             "description": "Conflict",
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -1164,8 +1109,7 @@
           "422": {
             "description": "Unprocessable Content",
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -1225,8 +1169,7 @@
           },
           "401": {
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -1236,8 +1179,7 @@
           },
           "429": {
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -1247,8 +1189,7 @@
           },
           "503": {
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -1258,8 +1199,7 @@
           },
           "404": {
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -1269,8 +1209,7 @@
           },
           "422": {
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -1329,8 +1268,7 @@
           },
           "401": {
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -1340,8 +1278,7 @@
           },
           "429": {
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -1351,8 +1288,7 @@
           },
           "503": {
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -1362,8 +1298,7 @@
           },
           "404": {
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -1373,8 +1308,7 @@
           },
           "409": {
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -1384,8 +1318,7 @@
           },
           "422": {
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -1426,8 +1359,7 @@
           },
           "401": {
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -1437,8 +1369,7 @@
           },
           "429": {
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -1448,8 +1379,7 @@
           },
           "503": {
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -1459,8 +1389,7 @@
           },
           "404": {
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -1471,9 +1400,9 @@
           "422": {
             "description": "Validation Error",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/Problem"
                 }
               }
             }
@@ -1519,8 +1448,7 @@
           },
           "401": {
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -1530,8 +1458,7 @@
           },
           "429": {
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -1541,8 +1468,7 @@
           },
           "503": {
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -1552,8 +1478,7 @@
           },
           "404": {
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -1563,8 +1488,7 @@
           },
           "409": {
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -1575,9 +1499,9 @@
           "422": {
             "description": "Validation Error",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/Problem"
                 }
               }
             }
@@ -1606,8 +1530,7 @@
           "401": {
             "description": "Unauthorized",
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -1617,8 +1540,7 @@
           "429": {
             "description": "Too Many Requests",
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -1628,8 +1550,7 @@
           "503": {
             "description": "Service Unavailable",
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -1663,8 +1584,7 @@
           "401": {
             "description": "Unauthorized",
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -1674,8 +1594,7 @@
           "429": {
             "description": "Too Many Requests",
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -1685,8 +1604,7 @@
           "503": {
             "description": "Service Unavailable",
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -1738,8 +1656,7 @@
           },
           "401": {
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -1749,8 +1666,7 @@
           },
           "429": {
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -1760,8 +1676,7 @@
           },
           "503": {
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -1771,8 +1686,7 @@
           },
           "404": {
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -1783,9 +1697,9 @@
           "422": {
             "description": "Validation Error",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/Problem"
                 }
               }
             }
@@ -1847,8 +1761,7 @@
           },
           "401": {
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -1858,8 +1771,7 @@
           },
           "429": {
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -1869,8 +1781,7 @@
           },
           "503": {
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -1881,9 +1792,9 @@
           "422": {
             "description": "Validation Error",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/Problem"
                 }
               }
             }
@@ -1939,8 +1850,7 @@
           },
           "401": {
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -1950,8 +1860,7 @@
           },
           "429": {
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -1961,8 +1870,7 @@
           },
           "503": {
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -1972,8 +1880,7 @@
           },
           "403": {
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -1983,8 +1890,7 @@
           },
           "404": {
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -1994,8 +1900,7 @@
           },
           "409": {
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -2005,8 +1910,7 @@
           },
           "422": {
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -2038,8 +1942,7 @@
           "401": {
             "description": "Unauthorized",
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -2049,8 +1952,7 @@
           "429": {
             "description": "Too Many Requests",
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -2060,8 +1962,7 @@
           "503": {
             "description": "Service Unavailable",
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -2106,8 +2007,7 @@
           },
           "401": {
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -2117,8 +2017,7 @@
           },
           "429": {
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -2128,8 +2027,7 @@
           },
           "503": {
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -2139,8 +2037,7 @@
           },
           "404": {
             "content": {
-              "application/problem+json": {},
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -2151,9 +2048,9 @@
           "422": {
             "description": "Validation Error",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/Problem"
                 }
               }
             }
@@ -2539,19 +2436,6 @@
           "path"
         ],
         "title": "FoundFolderOut"
-      },
-      "HTTPValidationError": {
-        "properties": {
-          "detail": {
-            "items": {
-              "$ref": "#/components/schemas/ValidationError"
-            },
-            "type": "array",
-            "title": "Detail"
-          }
-        },
-        "type": "object",
-        "title": "HTTPValidationError"
       },
       "HealthStatus": {
         "properties": {
@@ -3149,46 +3033,6 @@
           "expires_at"
         ],
         "title": "UploadTicketOut"
-      },
-      "ValidationError": {
-        "properties": {
-          "loc": {
-            "items": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "integer"
-                }
-              ]
-            },
-            "type": "array",
-            "title": "Location"
-          },
-          "msg": {
-            "type": "string",
-            "title": "Message"
-          },
-          "type": {
-            "type": "string",
-            "title": "Error Type"
-          },
-          "input": {
-            "title": "Input"
-          },
-          "ctx": {
-            "type": "object",
-            "title": "Context"
-          }
-        },
-        "type": "object",
-        "required": [
-          "loc",
-          "msg",
-          "type"
-        ],
-        "title": "ValidationError"
       }
     },
     "securitySchemes": {

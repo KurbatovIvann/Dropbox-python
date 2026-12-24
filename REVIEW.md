@@ -81,7 +81,7 @@ Do not comment on what CI already enforces (formatting, lint, types, import boun
       (agent-browser or Playwright) in the PR description and in the Linear handoff (ADR-008).
       Missing screenshots are Important.
 - [ ] Every interactive element has an accessible role or a `data-testid`.
-- [ ] API calls go through the generated client once it exists; no hand-written API payload types.
+- [ ] API payload types come from the generated `web/src/lib/api-schema.gen.ts`, never by hand.
 - [ ] Features do not import each other; shared code lives in `components/` or `lib/`.
 - [ ] Visual baseline changes (`toHaveScreenshot`) are explained and the tier is at least `high`.
 

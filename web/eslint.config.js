@@ -126,7 +126,7 @@ export default defineConfig(
     },
   },
   {
-    files: ["*.config.{ts,js}", "e2e/**/*.ts"],
+    files: ["*.config.{ts,js}", "e2e/**/*.ts", "dev/**/*.ts"],
     languageOptions: { globals: globals.node },
   },
   {

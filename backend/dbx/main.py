@@ -4,6 +4,7 @@ from pathlib import Path
 
 from fastapi import FastAPI
 
+from dbx.api.openapi import DocumentedAPI
 from dbx.api.privacy import PublicLinkHeaders
 from dbx.api.problems import register_problem_handlers
 from dbx.api.v1 import health
@@ -16,9 +17,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     """Build the ASGI app. Tests call this to get a fresh instance."""
     settings = settings or get_settings()
     start_error_tracking(settings)
-    app = FastAPI(
+    app = DocumentedAPI(
         title=settings.app_name,
-        version="0.1.0",
+        version=settings.release or "local",
         openapi_url="/api/v1/openapi.json",
         docs_url="/api/v1/docs",
         redoc_url=None,

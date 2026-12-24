@@ -23,6 +23,6 @@
       "@/*": ["./src/*"]
     }
   },
-  "include": ["src", "e2e", "*.config.ts"],
+  "include": ["src", "e2e", "dev", "*.config.ts"],
   "exclude": ["node_modules", "dist"]
 }
