@@ -8,8 +8,6 @@ import { focusPageTitle } from "@/lib/focus";
 import { restoreItem, trashItem } from "@/lib/trash";
 import { downloadFile, isNotPreview } from "@/lib/file-links";
 
-import { foldersQueryKey } from "./queries";
-
 /** A row of a list: a file or a folder. */
 export type Item = FileItem | FolderItem;
 
@@ -29,7 +27,8 @@ export function useCreateFolder() {
         "/folders",
         json("POST", { name, parent_id: parentId }),
       );
-      await queryClient.invalidateQueries({ queryKey: foldersQueryKey });
+      // Search finds folders too.
+      await queryClient.invalidateQueries({ predicate: isNotPreview });
       return folder;
     },
     [queryClient],

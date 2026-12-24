@@ -43,7 +43,11 @@ const server = setupServer(
   http.get("*/api/v1/me", () => HttpResponse.json({ id: "u1", email: "ann@example.com" })),
   http.get("*/api/v1/files", () => HttpResponse.json({ items: files })),
   http.get("*/api/v1/search", () =>
-    HttpResponse.json({ items: files.map((file) => ({ ...file, folder: null })) }),
+    HttpResponse.json({
+      folders: [],
+      items: files.map((file) => ({ ...file, path: [] })),
+      total: files.length,
+    }),
   ),
   http.get("*/api/v1/folders/:id", ({ params }) => {
     const id = params.id === "root" ? null : String(params.id);

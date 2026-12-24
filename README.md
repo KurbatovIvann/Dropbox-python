@@ -39,7 +39,7 @@ All of this was in production on 23 December 2026, 19:05 UTC, with release v0.15
 | Feature | Good to know |
 | -- | -- |
 | Upload by button or by dropping files anywhere, with progress | Up to 250 MB for a new account |
-| Folders, rename, move, search by file name, recent files | Search covers all folders, but does not find folders by name yet |
+| Folders, rename, move, search by file name, recent files | Search covers files and folders everywhere, best matches first |
 | Viewer for pictures and PDFs, file details, download | Other kinds of files can be downloaded |
 | Links that expire after 1, 7 or 30 days, with a page for the visitor | The visitor needs no account; the owner can turn a link off at any time |
 | Trash with restore | Items are deleted for good after 30 days |

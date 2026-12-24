@@ -20,13 +20,15 @@ const file = (name: string, created_at = "2026-12-10T08:30:00Z"): FileItem => ({
   created_at,
 });
 const FOUND = [
-  { ...file("laptop-receipt.pdf"), folder: { id: "d1", name: "Contracts" } },
-  { ...file("Old Laptop.zip"), folder: null },
+  { ...file("laptop-receipt.pdf"), path: [{ id: "d1", name: "Contracts" }] },
+  { ...file("Old Laptop.zip"), path: [] },
 ];
 
 let files: FileItem[] = [];
 let asked: string[] = [];
-let answer: (q: string) => Response = () => HttpResponse.json({ items: [] });
+const results = (items: (typeof FOUND)[number][]) =>
+  HttpResponse.json({ folders: [], items, total: items.length });
+let answer: (q: string) => Response = () => results([]);
 
 const server = setupServer(
   http.get("*/api/v1/me", () => HttpResponse.json({ id: "u1", email: "ann@example.com" })),
@@ -53,12 +55,13 @@ beforeEach(async () => {
   sessionStorage.clear();
   files = [];
   asked = [];
-  answer = () => HttpResponse.json({ items: FOUND });
+  answer = () => results(FOUND);
   const adapter = createMockAuthAdapter(sessionStorage);
   await adapter.signIn("ann@example.com", "any-password");
   setAuthAdapter(adapter);
 });
 afterEach(() => {
+  server.resetHandlers();
   window.history.pushState({}, "", "/");
 });
 
@@ -87,7 +90,7 @@ describe("search", () => {
   });
 
   it("takes punctuation literally when it marks a match", async () => {
-    answer = () => HttpResponse.json({ items: [{ ...file("a(b).txt"), folder: null }] });
+    answer = () => results([{ ...file("a(b).txt"), path: [] }]);
     await open("/search?q=(b", "Results");
 
     const row = await screen.findByTestId("file-row");
@@ -141,7 +144,7 @@ describe("search", () => {
   });
 
   it("says when nothing matches and clears the search", async () => {
-    answer = () => HttpResponse.json({ items: [] });
+    answer = () => results([]);
     const { user, box } = await open("/search?q=xyz", "Results");
     expect(await screen.findByText("Nothing is called “xyz”")).toBeInTheDocument();
 
@@ -155,7 +158,7 @@ describe("search", () => {
     let release: (response: Response) => void = () => undefined;
     answer = (q) =>
       q === "xy"
-        ? HttpResponse.json({ items: [] })
+        ? results([])
         : (new Promise<Response>((resolve) => (release = resolve)) as unknown as Response);
     const { user, box } = await open("/search?q=xy", "Results");
     await screen.findByText("Nothing is called “xy”");
@@ -163,7 +166,7 @@ describe("search", () => {
 
     expect(await screen.findByTestId("search-skeleton")).toBeInTheDocument();
     expect(screen.queryByText(/Nothing is called/)).not.toBeInTheDocument();
-    release(HttpResponse.json({ items: FOUND }));
+    release(results(FOUND));
     expect(await screen.findAllByTestId("file-row")).toHaveLength(2);
   });
 
@@ -172,7 +175,7 @@ describe("search", () => {
     answer = () =>
       fail
         ? HttpResponse.json({ title: "Bad", detail: "Try later." }, { status: 503 })
-        : HttpResponse.json({ items: FOUND });
+        : results(FOUND);
     const { user } = await open("/search?q=laptop", "Results");
     // The query client retries once by itself, a second later.
     const alert = await screen.findByTestId("search-error", {}, { timeout: 4000 });
@@ -181,6 +184,80 @@ describe("search", () => {
     fail = false;
     await user.click(within(alert).getByRole("button", { name: "Retry" }));
     expect(await screen.findAllByTestId("file-row")).toHaveLength(2);
+  });
+});
+
+describe("search in all folders", () => {
+  const folder = {
+    id: "f1",
+    name: "Laptop receipts",
+    parent_id: "d2",
+    created_at: "2026-12-10T08:30:00Z",
+    file_count: 3,
+    size: 2048,
+    path: ["Home", "Money", "2026"].map((name, index) => ({ id: `d${String(index)}`, name })),
+  };
+
+  it("shows folders first, and where each result is", async () => {
+    answer = () => HttpResponse.json({ folders: [folder], items: FOUND, total: 3 });
+    await open("/search?q=receipt%20laptop", "Results");
+
+    const row = await screen.findByTestId("folder-row");
+    expect(within(row).getByRole("link", { name: "Laptop receipts" })).toHaveAttribute(
+      "href",
+      "/folders/f1",
+    );
+    expect([...row.querySelectorAll("mark")].map((mark) => mark.textContent)).toEqual([
+      "Laptop",
+      "receipt",
+    ]);
+    const places = screen.getAllByTestId("found-in");
+    expect(places.map((place) => place.getAttribute("href"))).toEqual([
+      "/folders/d2",
+      "/folders/d1",
+      "/",
+    ]);
+    expect(places[0]).toHaveTextContent("In … / Money / 2026");
+    expect(places[0]).toHaveAttribute("title", "Files / Home / Money / 2026");
+    expect(screen.getByTestId("search-note")).toHaveTextContent(
+      "3 matches for receipt laptop, in all folders",
+    );
+  });
+
+  it("loads the matches after the first page on request", async () => {
+    let offset: string | null = null;
+    server.use(
+      http.get("*/api/v1/search", ({ request }) => {
+        offset = new URL(request.url).searchParams.get("offset");
+        const items = offset ? [{ ...file("third.txt"), path: [] }] : FOUND;
+        return HttpResponse.json({ folders: [], items, total: 3 });
+      }),
+    );
+    const { user } = await open("/search?q=laptop", "Results");
+    expect(await screen.findByText("Showing 2 of 3")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Show more" }));
+
+    await waitFor(() => {
+      expect(screen.getAllByTestId("file-row")).toHaveLength(3);
+    });
+    expect(offset).toBe("2");
+    expect(screen.queryByTestId("search-more")).not.toBeInTheDocument();
+  });
+
+  it("gets the focus with Ctrl+K, in any keyboard layout", async () => {
+    const { user, box } = await open("/recent", "Recent");
+    await user.keyboard("{Control>}[KeyK]{/Control}");
+    expect(box).toHaveFocus();
+  });
+
+  it("returns to where it began when the box is cleared", async () => {
+    const { user, box } = await open("/recent", "Recent");
+    await user.type(box, "laptop{Enter}");
+    await screen.findAllByTestId("file-row");
+    await user.clear(box);
+
+    await screen.findByRole("heading", { level: 1, name: "Recent" });
+    expect(box).toHaveValue("");
   });
 });
 

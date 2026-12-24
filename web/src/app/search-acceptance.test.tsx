@@ -20,11 +20,13 @@ const file = (name: string, created_at = "2026-12-10T08:30:00Z"): FileItem => ({
   created_at,
 });
 const FOUND = [
-  { ...file("laptop-receipt.pdf"), folder: { id: "d1", name: "Contracts" } },
-  { ...file("Old Laptop.zip"), folder: null },
+  { ...file("laptop-receipt.pdf"), path: [{ id: "d1", name: "Contracts" }] },
+  { ...file("Old Laptop.zip"), path: [] },
 ];
 
-let answer: (q: string) => Response = () => HttpResponse.json({ items: [] });
+const results = (items: (typeof FOUND)[number][]) =>
+  HttpResponse.json({ folders: [], items, total: items.length });
+let answer: (q: string) => Response = () => results([]);
 
 const server = setupServer(
   http.get("*/api/v1/me", () => HttpResponse.json({ id: "u1", email: "ann@example.com" })),
@@ -48,7 +50,7 @@ beforeEach(async () => {
   window.scrollTo = vi.fn();
   localStorage.clear();
   sessionStorage.clear();
-  answer = () => HttpResponse.json({ items: FOUND });
+  answer = () => results(FOUND);
   const adapter = createMockAuthAdapter(sessionStorage);
   await adapter.signIn("ann@example.com", "any-password");
   setAuthAdapter(adapter);
@@ -84,7 +86,7 @@ describe("searching", () => {
       let asked = "";
       answer = (q) => {
         asked = q;
-        return HttpResponse.json({ items: FOUND });
+        return results(FOUND);
       };
       const { user, box } = await open("/", "Files");
       await user.click(box);
