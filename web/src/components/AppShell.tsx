@@ -9,6 +9,7 @@ import {
   SignOutIcon,
   TrashIcon,
 } from "@/components/icons";
+import { ProgressLine } from "@/components/ProgressLine";
 import { ThemeSelect } from "@/components/ThemeSelect";
 import { Button } from "@/components/ui/button";
 
@@ -33,6 +34,7 @@ export function AppShell({ email, onSignOut, search, children }: AppShellProps) 
   const isInFolder = useLocation().pathname.startsWith("/folders/");
   return (
     <div className="min-h-dvh md:grid md:grid-cols-[17rem_minmax(0,1fr)]">
+      <ProgressLine />
       <header className="flex items-center gap-1 bg-sidebar px-4 py-2 md:sticky md:top-0 md:h-dvh md:flex-col md:items-stretch md:gap-6 md:px-4 md:py-5">
         <Link
           to="/"

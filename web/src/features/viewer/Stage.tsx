@@ -3,6 +3,7 @@ import { useState, type ReactNode } from "react";
 
 import { FileIcon } from "@/components/FileIcon";
 import { Button } from "@/components/ui/button";
+import { Spinner } from "@/components/ui/spinner";
 import type { FileItem } from "@/lib/api";
 import { reasonOf } from "@/lib/api-error";
 import { fileKind, previewKind } from "@/lib/file-kind";
@@ -51,8 +52,10 @@ export function Stage({ file }: { file: FileItem }) {
         <div
           role="status"
           aria-label="Loading the file"
-          className="absolute inset-0 m-auto size-9 animate-spin rounded-full border-3 border-border border-t-foreground motion-reduce:animate-none"
-        />
+          className="absolute inset-0 m-auto size-9 animate-appear"
+        >
+          <Spinner className="size-9" />
+        </div>
       )}
       {url && kind === "image" && (
         <img

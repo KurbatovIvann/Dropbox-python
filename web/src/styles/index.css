@@ -17,6 +17,7 @@
   --secondary: #f5f2f7;
   --secondary-foreground: #241a2d;
   --muted: #eae5ee;
+  --skeleton: #cfc5d6;
   --muted-foreground: #665b6f;
   --accent: #efeaf2;
   --accent-foreground: #241a2d;
@@ -39,6 +40,7 @@
   --secondary: #241c2b;
   --secondary-foreground: #f4eff7;
   --muted: #2f2638;
+  --skeleton: #4a3d56;
   --muted-foreground: #b0a5b9;
   --accent: #2a2132;
   --accent-foreground: #f4eff7;
@@ -66,6 +68,7 @@
   --color-secondary: var(--secondary);
   --color-secondary-foreground: var(--secondary-foreground);
   --color-muted: var(--muted);
+  --color-skeleton: var(--skeleton);
   --color-muted-foreground: var(--muted-foreground);
   --color-accent: var(--accent);
   --color-accent-foreground: var(--accent-foreground);
@@ -75,6 +78,29 @@
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);
+  /* For whatever says "wait": a fast answer comes first, and nothing flashes. */
+  --animate-appear: appear 0.2s 0.2s both;
+  /* Weaker than the default, which fades a skeleton almost to the page. */
+  --animate-pulse: pulse 1.8s ease-in-out infinite;
+  --animate-travel: travel 1.2s ease-in-out infinite;
+  @keyframes appear {
+    from {
+      opacity: 0;
+    }
+  }
+  @keyframes pulse {
+    50% {
+      opacity: 0.6;
+    }
+  }
+  @keyframes travel {
+    from {
+      transform: translateX(-100%);
+    }
+    to {
+      transform: translateX(400%);
+    }
+  }
   /* The same in both themes. */
   --color-kind-image: #e5487a;
   --color-kind-document: #4f62d9;

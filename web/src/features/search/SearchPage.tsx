@@ -3,7 +3,7 @@ import { useState } from "react";
 
 import { FileTable, type OpenFile, type RenderMenu } from "@/components/FileList";
 import { Page } from "@/components/Page";
-import { Centered, LoadFailed, RowsSkeleton } from "@/components/page-states";
+import { Centered, Loading, LoadFailed, RowsSkeleton } from "@/components/page-states";
 import { Button } from "@/components/ui/button";
 import { FILE_KINDS, fileKind, KIND_LABELS, type FileKind } from "@/lib/file-kind";
 import { cn } from "@/lib/utils";
@@ -52,9 +52,9 @@ export function SearchPage({ text, menu, onOpen, onClear }: SearchPageProps) {
       }
     >
       {loading && (
-        <div role="status" aria-label="Searching" data-testid="search-skeleton">
+        <Loading label="Searching" name="search">
           <RowsSkeleton />
-        </div>
+        </Loading>
       )}
       {search.isError && (
         <LoadFailed

@@ -1,16 +1,43 @@
 import { Link } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 
-import { Centered, RowsSkeleton } from "@/components/page-states";
+import { Centered, Loading, PULSE, RowsSkeleton } from "@/components/page-states";
+import { GRID } from "@/components/FileList";
 import { Button } from "@/components/ui/button";
 
-export function FilesSkeleton({ strip = false }: { strip?: boolean }) {
+interface FilesSkeletonProps {
+  strip?: boolean;
+  grid?: boolean;
+}
+
+export function FilesSkeleton({ strip = false, grid = false }: FilesSkeletonProps) {
   return (
-    <div role="status" aria-label="Loading files" data-testid="files-skeleton">
-      {strip && (
-        <div className="mb-8 h-7 animate-pulse rounded-lg bg-muted motion-reduce:animate-none md:h-11" />
-      )}
-      <RowsSkeleton />
+    <Loading label="Loading files" name="files">
+      {strip && <StripSkeleton />}
+      {grid ? <TilesSkeleton /> : <RowsSkeleton />}
+    </Loading>
+  );
+}
+
+/** As high as the strip with its legend, so the list below does not jump. */
+export function StripSkeleton() {
+  return (
+    <div className={`mb-6 ${PULSE}`} data-testid="strip-skeleton">
+      <div className="h-7 rounded-lg bg-skeleton md:h-11" />
+      <div className="mt-5 h-3 w-3/5 rounded-full bg-skeleton" />
+    </div>
+  );
+}
+
+function TilesSkeleton() {
+  return (
+    <div className={`${GRID} ${PULSE}`}>
+      {[0, 1, 2, 3].map((tile) => (
+        <div key={tile}>
+          <div className="h-32 rounded-xl bg-skeleton md:h-40" />
+          <div className="mt-4 h-3 w-3/4 rounded-full bg-skeleton" />
+        </div>
+      ))}
     </div>
   );
 }

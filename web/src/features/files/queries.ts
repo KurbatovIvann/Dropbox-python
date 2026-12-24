@@ -1,4 +1,4 @@
-import { queryOptions, type QueryClient } from "@tanstack/react-query";
+import { queryOptions, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 
 import { apiJson, type FileItem, type FolderItem } from "@/lib/api";
 
@@ -25,6 +25,25 @@ export const folderQuery = (id: string | null) =>
     queryKey: [...foldersQueryKey, id ?? "root"],
     queryFn: () => apiJson<FolderContents>(`/folders/${encodeURIComponent(id ?? "root")}`),
   });
+
+/**
+ * The way to a folder. While it loads, the folder it was opened from has the answer already.
+ * Undefined if nobody knows yet, as after a reload.
+ */
+export function useBreadcrumbs(id: string | null): FolderContents["breadcrumbs"] | undefined {
+  const queryClient = useQueryClient();
+  // Only reads what the page itself loads.
+  const { data } = useQuery({ ...folderQuery(id), enabled: false });
+  if (data) return data.breadcrumbs;
+  if (id === null) return [];
+  for (const [, parent] of queryClient.getQueriesData<FolderContents>({
+    queryKey: foldersQueryKey,
+  })) {
+    const folder = parent?.folders.find((child) => child.id === id);
+    if (parent && folder) return [...parent.breadcrumbs, { id, name: folder.name }];
+  }
+  return undefined;
+}
 
 /** Show a just-uploaded file at once, then refetch so the lists match the server. */
 export async function addUploadedFile(queryClient: QueryClient, file: FileItem): Promise<void> {

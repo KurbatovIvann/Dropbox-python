@@ -169,6 +169,9 @@ export function FileTable({
   );
 }
 
+export const GRID =
+  "grid grid-cols-2 gap-x-4 gap-y-6 md:grid-cols-[repeat(auto-fill,minmax(10rem,1fr))] md:gap-x-5 lg:grid-cols-[repeat(auto-fill,minmax(13rem,1fr))]";
+
 const TILE_NAME = "mt-2.5 truncate pr-11 font-medium";
 const TILE_MENU = "absolute -right-1.5 bottom-0 z-1";
 
@@ -181,10 +184,7 @@ interface FileGridProps {
 
 export function FileGrid({ folders, items, menu, onOpen }: FileGridProps) {
   return (
-    <ul
-      data-testid="files-grid"
-      className="grid grid-cols-2 gap-x-4 gap-y-6 md:grid-cols-[repeat(auto-fill,minmax(10rem,1fr))] md:gap-x-5 lg:grid-cols-[repeat(auto-fill,minmax(13rem,1fr))]"
-    >
+    <ul data-testid="files-grid" className={GRID}>
       {folders.map((folder) => (
         <li key={folder.id} data-testid="folder-tile" className="relative min-w-0">
           <div className="flex h-32 items-center justify-center rounded-xl bg-secondary md:h-40">

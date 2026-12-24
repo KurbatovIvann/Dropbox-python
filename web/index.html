@@ -5,6 +5,43 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <title>Komora</title>
+    <style>
+      /* Shows until the app puts its first page into #root: the code and the session may be slow. */
+      #starting {
+        display: grid;
+        place-content: center;
+        position: fixed;
+        inset: 0;
+        background: #fff;
+        animation: starting 0.2s 0.3s both;
+      }
+      .dark #starting {
+        background: #19131e;
+      }
+      #starting img {
+        width: 72px;
+        animation: starting-pulse 1.4s ease-in-out infinite alternate;
+      }
+      #root:not(:empty) ~ #starting {
+        display: none;
+      }
+      @keyframes starting {
+        from {
+          opacity: 0;
+        }
+      }
+      @keyframes starting-pulse {
+        to {
+          opacity: 0.45;
+          transform: scale(0.94);
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        #starting img {
+          animation: none;
+        }
+      }
+    </style>
     <script>
       // Before the first paint, so a dark page never flashes white. Same rule as src/lib/theme.ts.
       (function () {
@@ -22,6 +59,9 @@
   </head>
   <body>
     <div id="root"></div>
+    <div id="starting" role="status" aria-label="Opening Komora">
+      <img src="/favicon.svg" alt="" />
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

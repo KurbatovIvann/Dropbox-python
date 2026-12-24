@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { FileIcon } from "@/components/FileIcon";
 import { useNotify } from "@/components/Notice";
 import { Page } from "@/components/Page";
-import { Centered, LoadFailed, RowsSkeleton } from "@/components/page-states";
+import { Centered, LoadFailed, Loading, RowsSkeleton } from "@/components/page-states";
 import { Button } from "@/components/ui/button";
 import { reasonOf } from "@/lib/api-error";
 import { fileKind } from "@/lib/file-kind";
@@ -29,9 +29,9 @@ export function SharedLinksPage() {
       }
     >
       {links.isPending && (
-        <div role="status" aria-label="Loading links" data-testid="links-skeleton">
+        <Loading label="Loading links" name="links">
           <RowsSkeleton />
-        </div>
+        </Loading>
       )}
       {links.isError && (
         <LoadFailed

@@ -9,16 +9,19 @@ import {
   type ReactNode,
 } from "react";
 
-import type { Uploads } from "./use-uploads";
+import type { Destination, Uploads } from "./use-uploads";
 
 interface UploadContent {
   /** Opens the file picker. */
   pick: () => void;
-  /** Where the files go now; null while the name of the folder is not known. */
-  folderName: string | null;
+  /** Where the files go now. */
+  to: Destination;
 }
 
-const UploadContext = createContext<UploadContent>({ pick: () => undefined, folderName: null });
+const UploadContext = createContext<UploadContent>({
+  pick: () => undefined,
+  to: { id: null, name: null },
+});
 
 export function useUpload(): UploadContent {
   return useContext(UploadContext);
@@ -26,16 +29,16 @@ export function useUpload(): UploadContent {
 
 interface UploadProviderProps {
   uploads: Uploads;
-  folderName: string | null;
+  to: Destination;
   children: ReactNode;
 }
 
 /** One file picker for every upload button on the page. */
-export function UploadProvider({ uploads, folderName, children }: UploadProviderProps) {
+export function UploadProvider({ uploads, to, children }: UploadProviderProps) {
   const input = useRef<HTMLInputElement>(null);
   const inputId = useId();
   const pick = useCallback(() => input.current?.click(), []);
-  const content = useMemo(() => ({ pick, folderName }), [pick, folderName]);
+  const content = useMemo(() => ({ pick, to }), [pick, to]);
 
   function onPick(event: ChangeEvent<HTMLInputElement>) {
     const files = Array.from(event.target.files ?? []);
