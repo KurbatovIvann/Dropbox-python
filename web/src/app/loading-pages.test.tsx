@@ -1,19 +1,16 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { http, HttpResponse } from "msw/http";
-import { setupServer } from "msw/node";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { http } from "msw/http";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { setAuthAdapter } from "@/lib/auth";
-import { createMockAuthAdapter } from "@/lib/auth-mock";
-
-import { App } from "./App";
+import { ME, apiAnswer, fakeFile, fakeFolder, fakeServer } from "@/test/api";
+import { openApp, startSignedIn } from "@/test/app";
 
 // DRO-131: what a person sees while the server takes its time.
 
 const at = "2026-12-20T10:12:00Z";
-const WORK = { id: "work", name: "Work", parent_id: null, created_at: at, file_count: 1, size: 1 };
-const PLAN = { id: "plan", name: "plan.pdf", size: 1, content_type: null, created_at: at };
+const WORK = fakeFolder("work", "Work", { created_at: at, file_count: 1, size: 1 });
+const PLAN = fakeFile("plan.pdf", { size: 1, created_at: at });
 
 /** Requests to these paths wait until the test lets them go. */
 let held: Map<string, { wait: Promise<void>; go: () => void }>;
@@ -26,48 +23,38 @@ function hold(path: string) {
   return go;
 }
 
-const answers: Record<string, object> = {
-  "/me": { id: "u1", email: "ann@example.com" },
-  "/files": { items: [PLAN] },
-  "/folders/root": { breadcrumbs: [], folders: [WORK], files: [PLAN] },
-  "/folders/work": { breadcrumbs: [{ id: "work", name: "Work" }], folders: [], files: [PLAN] },
+const answers: Record<string, () => Response> = {
+  "/me": () => apiAnswer("Me", ME),
+  "/files": () => apiAnswer("FileList", { items: [PLAN] }),
+  "/folders/root": () =>
+    apiAnswer("FolderContentsOut", { breadcrumbs: [], folders: [WORK], files: [PLAN] }),
+  "/folders/work": () =>
+    apiAnswer("FolderContentsOut", {
+      breadcrumbs: [{ id: "work", name: "Work" }],
+      folders: [],
+      files: [PLAN],
+    }),
 };
-const server = setupServer(
+fakeServer(
   http.get("*/api/v1/*", async ({ request }) => {
     const path = new URL(request.url).pathname.replace("/api/v1", "");
     await held.get(path)?.wait;
-    return HttpResponse.json(answers[path]);
+    return answers[path]?.();
   }),
 );
-beforeAll(() => {
-  server.listen({ onUnhandledFrame: "error" });
-});
+startSignedIn();
 afterEach(() => {
   vi.useRealTimers();
 });
-afterAll(() => {
-  server.close();
-});
 
-beforeEach(async () => {
-  window.scrollTo = vi.fn();
+beforeEach(() => {
   held = new Map();
-  sessionStorage.clear();
-  localStorage.clear();
-  const auth = createMockAuthAdapter(sessionStorage);
-  setAuthAdapter(auth);
-  await auth.signIn("ann@example.com", "password-1");
 });
-
-function open(path: string) {
-  window.history.pushState({}, "", path);
-  render(<App />);
-}
 
 describe("while the server takes its time", () => {
   it("a folder opens at once, under the name its parent gave it", async () => {
     const go = hold("/folders/work");
-    open("/");
+    openApp("/");
     await userEvent.click(await screen.findByRole("link", { name: "Work" }));
 
     expect(await screen.findByRole("heading", { level: 1, name: "Work" })).toBeInTheDocument();
@@ -81,7 +68,7 @@ describe("while the server takes its time", () => {
 
   it("a folder opened from its address does not make up a name", async () => {
     const go = hold("/folders/work");
-    open("/folders/work");
+    openApp("/folders/work");
     await screen.findByTestId("files-skeleton");
     expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Folder");
 
@@ -91,7 +78,7 @@ describe("while the server takes its time", () => {
 
   it("the files do not wait for the storage strip", async () => {
     const go = hold("/files");
-    open("/");
+    openApp("/");
     expect(await screen.findByTestId("file-row")).toHaveTextContent("plan.pdf");
     expect(screen.getByTestId("strip-skeleton")).toBeInTheDocument();
 
@@ -103,7 +90,7 @@ describe("while the server takes its time", () => {
   });
 
   it("what is on the screen stays while it is asked for again, under a progress line", async () => {
-    open("/");
+    openApp("/");
     await screen.findByTestId("file-row");
     await waitFor(() => {
       expect(screen.queryByTestId("progress-line")).not.toBeInTheDocument();
@@ -124,7 +111,7 @@ describe("while the server takes its time", () => {
   it("a long wait says that it is one", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     hold("/folders/root");
-    open("/");
+    openApp("/");
     const loading = await screen.findByTestId("files-skeleton");
     expect(within(loading).queryByText(/longer than usual/)).not.toBeInTheDocument();
     await vi.advanceTimersByTimeAsync(5_000);

@@ -1,17 +1,13 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw/http";
-import { setupServer } from "msw/node";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 
-import { setAuthAdapter } from "@/lib/auth";
-import { createMockAuthAdapter } from "@/lib/auth-mock";
-
-import { App } from "./App";
+import { apiAnswer, fakeFile, fakeServer, getFiles, getMe, problem } from "@/test/api";
+import { openApp, startSignedIn } from "@/test/app";
 
 // QA acceptance tests for DRO-99 (ADR-010): dropping, following and cancelling uploads.
 
-const EMAIL = "ann@example.com";
 const STORAGE = "https://storage.example.test";
 const CORS = {
   "Access-Control-Allow-Origin": "*",
@@ -20,41 +16,27 @@ const CORS = {
 };
 
 let completed: string[] = [];
-const server = setupServer();
-beforeAll(() => {
-  server.listen({ onUnhandledFrame: "error" });
-});
-afterEach(() => {
-  server.resetHandlers();
-});
-afterAll(() => {
-  server.close();
-});
+const server = fakeServer();
+startSignedIn();
 
 /** Storage never answers for "stuck.*"; the API refuses "refused.*". */
 function serve() {
   completed = [];
   server.use(
-    http.get("*/api/v1/me", () => HttpResponse.json({ id: "u1", email: EMAIL })),
-    http.get("*/api/v1/files", () => HttpResponse.json({ items: [] })),
-    http.get("*/api/v1/folders/root", () =>
-      HttpResponse.json({ breadcrumbs: [], folders: [], files: [] }),
-    ),
+    getMe(),
+    ...getFiles(() => []),
     http.post("*/api/v1/uploads", async ({ request }) => {
       const { name } = (await request.json()) as { name: string };
-      if (name.startsWith("refused"))
-        return HttpResponse.json(
-          { type: "about:blank", title: "Conflict", status: 409, detail: "Not enough space left." },
-          { status: 409, headers: { "Content-Type": "application/problem+json" } },
-        );
-      return HttpResponse.json(
+      if (name.startsWith("refused")) return problem(409, "Not enough space left.");
+      return apiAnswer(
+        "UploadTicketOut",
         {
           file_id: name,
           upload_url: `${STORAGE}/${name}`,
           headers: {},
           expires_at: "2030-01-01T00:00:00Z",
         },
-        { status: 201 },
+        201,
       );
     }),
     http.options(`${STORAGE}/*`, () => new HttpResponse(null, { status: 204, headers: CORS })),
@@ -65,13 +47,7 @@ function serve() {
     http.post("*/api/v1/uploads/:id/complete", ({ params }) => {
       const name = String(params.id);
       completed.push(name);
-      return HttpResponse.json({
-        id: name,
-        name,
-        size: 1,
-        content_type: null,
-        created_at: "2026-12-20T10:12:00Z",
-      });
+      return apiAnswer("FileOut", fakeFile(name, { size: 1, created_at: "2026-12-20T10:12:00Z" }));
     }),
   );
 }
@@ -101,15 +77,8 @@ function line(name: string) {
 
 describe("uploading", () => {
   beforeEach(async () => {
-    window.scrollTo = vi.fn();
-    localStorage.clear();
-    sessionStorage.clear();
-    const auth = createMockAuthAdapter(sessionStorage);
-    await auth.signIn(EMAIL, "any-password");
-    setAuthAdapter(auth);
-    window.history.pushState({}, "", "/");
     serve();
-    render(<App />);
+    openApp();
     await screen.findByRole("heading", { name: "No files yet" });
   });
 

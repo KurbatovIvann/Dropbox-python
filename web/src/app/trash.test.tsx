@@ -1,38 +1,33 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import { screen, waitFor, within } from "@testing-library/react";
 import { http, HttpResponse } from "msw/http";
-import { setupServer } from "msw/node";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 
-import type { FileItem } from "@/lib/api";
-import { setAuthAdapter } from "@/lib/auth";
-import { createMockAuthAdapter } from "@/lib/auth-mock";
-
-import { App } from "./App";
+import type { FileItem, Schemas } from "@/lib/api";
+import { apiAnswer, fakeFile, fakeServer, getFiles, getMe, problem } from "@/test/api";
+import { openApp, startSignedIn } from "@/test/app";
 
 // DRO-108: moving to trash with undo, and the trash page, through the whole app.
 
+type TrashedItem = Schemas["TrashedOut"];
 const DAY = 24 * 60 * 60 * 1000;
-const NOTES: FileItem = {
+const NOTES: FileItem = fakeFile("notes.txt", {
   id: "notes",
-  name: "notes.txt",
-  size: 1024,
   content_type: "text/plain",
   created_at: "2026-12-11T08:30:00Z",
-  parent_id: null,
-};
-const trashed = (change: object) => ({
+});
+const trashed = (more: Partial<TrashedItem> = {}): TrashedItem => ({
   id: "notes",
   kind: "file",
   name: "notes.txt",
   content_type: "text/plain",
   file_count: 1,
   size: 1024,
-  folder_name: null as string | null,
+  parent_id: null,
+  folder_name: null,
   trashed_at: new Date().toISOString(),
   delete_at: new Date(Date.now() + 30 * DAY - 1000).toISOString(),
   deleting: false,
-  ...change,
+  ...more,
 });
 const SHOTS = trashed({
   id: "shots",
@@ -45,26 +40,17 @@ const SHOTS = trashed({
 });
 
 let files: FileItem[] = [];
-let trash: ReturnType<typeof trashed>[] = [];
+let trash: TrashedItem[] = [];
 let calls: string[] = [];
 
-const refuse = (status: number, detail: string) =>
-  HttpResponse.json(
-    { title: "Refused", status, detail },
-    { status, headers: { "Content-Type": "application/problem+json" } },
-  );
-
-const server = setupServer(
-  http.get("*/api/v1/me", () => HttpResponse.json({ id: "u1", email: "ann@example.com" })),
-  http.get("*/api/v1/files", () => HttpResponse.json({ items: files })),
-  http.get("*/api/v1/folders/root", () =>
-    HttpResponse.json({ breadcrumbs: [], folders: [], files }),
-  ),
-  http.get("*/api/v1/trash", () => HttpResponse.json({ items: trash })),
+const server = fakeServer(
+  getMe(),
+  ...getFiles(() => files),
+  http.get("*/api/v1/trash", () => apiAnswer("TrashList", { items: trash })),
   http.post("*/api/v1/nodes/:id/trash", ({ params }) => {
     calls.push(`trash ${String(params.id)}`);
     files = files.filter((file) => file.id !== params.id);
-    trash = [trashed({}), ...trash];
+    trash = [trashed(), ...trash];
     return new HttpResponse(null, { status: 204 });
   }),
   http.post("*/api/v1/nodes/:id/restore", ({ params }) => {
@@ -72,51 +58,35 @@ const server = setupServer(
     const item = trash.find(({ id }) => id === params.id);
     trash = trash.filter(({ id }) => id !== params.id);
     if (params.id === NOTES.id) files = [NOTES, ...files];
-    return HttpResponse.json({ id: params.id, kind: "file", name: item?.name, parent_id: null });
+    return apiAnswer("NodeOut", {
+      id: String(params.id),
+      kind: "file",
+      name: item?.name ?? "",
+      parent_id: null,
+    });
   }),
   http.delete("*/api/v1/trash/:id", ({ params }) => {
     calls.push(`delete ${String(params.id)}`);
     trash = trash.filter(({ id }) => id !== params.id);
-    return HttpResponse.json({ more: false });
+    return apiAnswer("PurgeResult", { more: false });
   }),
   http.delete("*/api/v1/trash", () => {
     calls.push("empty");
     // In portions of one, to see the page ask for the rest.
     trash = trash.slice(1);
-    return HttpResponse.json({ more: trash.length > 0 });
+    return apiAnswer("PurgeResult", { more: trash.length > 0 });
   }),
 );
-beforeAll(() => {
-  server.listen({ onUnhandledFrame: "error" });
-});
-afterAll(() => {
-  server.close();
-});
+startSignedIn();
 
-beforeEach(async () => {
-  window.scrollTo = vi.fn();
+beforeEach(() => {
   files = [NOTES];
   trash = [];
   calls = [];
-  sessionStorage.clear();
-  localStorage.clear();
-  const auth = createMockAuthAdapter(sessionStorage);
-  setAuthAdapter(auth);
-  await auth.signIn("ann@example.com", "password-1");
 });
-afterEach(() => {
-  server.resetHandlers();
-  window.history.pushState({}, "", "/");
-});
-
-function open(path: string) {
-  window.history.pushState({}, "", path);
-  render(<App />);
-  return userEvent.setup();
-}
 
 async function moveToTrash() {
-  const user = open("/");
+  const user = openApp("/");
   await user.click(await screen.findByRole("button", { name: "Actions for notes.txt" }));
   await user.click(screen.getByRole("button", { name: "Move to trash" }));
   return user;
@@ -147,7 +117,7 @@ describe("move to trash", () => {
   });
 
   it("says why it failed and keeps the file", async () => {
-    server.use(http.post("*/api/v1/nodes/:id/trash", () => refuse(404, "No such item.")));
+    server.use(http.post("*/api/v1/nodes/:id/trash", () => problem(404, "No such item.")));
     await moveToTrash();
     expect(await screen.findByTestId("notice")).toHaveTextContent(
       "Could not move “notes.txt” to trash. No such item.",
@@ -157,7 +127,7 @@ describe("move to trash", () => {
 
   it("says why Undo failed", async () => {
     server.use(
-      http.post("*/api/v1/nodes/:id/restore", () => refuse(409, "It is being deleted forever.")),
+      http.post("*/api/v1/nodes/:id/restore", () => problem(409, "It is being deleted forever.")),
     );
     const user = await moveToTrash();
     await user.click(await screen.findByRole("button", { name: "Undo" }));
@@ -169,8 +139,8 @@ describe("move to trash", () => {
 
 describe("trash page", () => {
   it("says where items came from, their size and the days left", async () => {
-    trash = [trashed({}), SHOTS];
-    open("/trash");
+    trash = [trashed(), SHOTS];
+    openApp("/trash");
     const file = await row("notes.txt");
     expect(file.getByText("From Files")).toBeInTheDocument();
     expect(file.getByText("1.0 KB")).toBeInTheDocument();
@@ -183,15 +153,15 @@ describe("trash page", () => {
 
   it("restores an item and says where it is now", async () => {
     trash = [SHOTS];
-    const user = open("/trash");
+    const user = openApp("/trash");
     await user.click(await screen.findByRole("button", { name: "Restore Blurry shots" }));
     expect(await screen.findByText("“Blurry shots” is back in Files.")).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Trash is empty" })).toBeInTheDocument();
   });
 
   it("asks before it deletes an item forever", async () => {
-    trash = [trashed({}), SHOTS];
-    const user = open("/trash");
+    trash = [trashed(), SHOTS];
+    const user = openApp("/trash");
     const remove = await screen.findByRole("button", { name: "Delete notes.txt forever" });
     await user.click(remove);
     await user.click(screen.getByRole("button", { name: "Cancel" }));
@@ -208,8 +178,8 @@ describe("trash page", () => {
   });
 
   it("empties the trash after a question, until nothing is left", async () => {
-    trash = [trashed({}), SHOTS];
-    const user = open("/trash");
+    trash = [trashed(), SHOTS];
+    const user = openApp("/trash");
     await user.click(await screen.findByRole("button", { name: "Empty trash" }));
     const dialog = within(screen.getByRole("dialog", { name: "Empty trash?" }));
     expect(dialog.getByText(/All 2 items in trash will be gone/)).toBeInTheDocument();
@@ -225,10 +195,10 @@ describe("trash page", () => {
       http.delete("*/api/v1/trash", async () => {
         await new Promise<void>((resolve) => (finish = resolve));
         trash = [];
-        return HttpResponse.json({ more: false });
+        return apiAnswer("PurgeResult", { more: false });
       }),
     );
-    const user = open("/trash");
+    const user = openApp("/trash");
     await user.click(await screen.findByRole("button", { name: "Empty trash" }));
     const dialog = within(screen.getByRole("dialog"));
     expect(dialog.getByText(/The item in trash.*bring it back/)).toBeInTheDocument();
@@ -244,10 +214,10 @@ describe("trash page", () => {
     server.use(
       http.delete("*/api/v1/trash/:id", () => {
         trash = [{ ...SHOTS, deleting: true }];
-        return refuse(503, "Some files could not be deleted. Try again.");
+        return problem(503, "Some files could not be deleted. Try again.");
       }),
     );
-    const user = open("/trash");
+    const user = openApp("/trash");
     await user.click(await screen.findByRole("button", { name: "Delete Blurry shots forever" }));
     await user.click(screen.getByRole("button", { name: "Delete forever" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Some files could not be deleted.");
@@ -258,8 +228,8 @@ describe("trash page", () => {
   });
 
   it("offers a retry when it cannot load", async () => {
-    server.use(http.get("*/api/v1/trash", () => refuse(404, "Out of order."), { once: true }));
-    const user = open("/trash");
+    server.use(http.get("*/api/v1/trash", () => problem(404, "Out of order."), { once: true }));
+    const user = openApp("/trash");
     await user.click(await screen.findByTestId("trash-retry"));
     expect(await screen.findByRole("heading", { name: "Trash is empty" })).toBeInTheDocument();
   });

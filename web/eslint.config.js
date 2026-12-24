@@ -8,6 +8,56 @@ import { defineConfig } from "eslint/config";
 import globals from "globals";
 import tseslint from "typescript-eslint";
 
+// Architecture boundaries (ADR-004: code organised by feature).
+// Dependencies flow app -> routes -> features -> components -> lib, never back.
+const layers = [
+  {
+    from: { element: { type: "entry" } },
+    allow: { to: { element: { types: ["app"] } } },
+  },
+  {
+    from: { element: { type: "app" } },
+    allow: { to: { element: { types: ["app", "routes", "components", "lib"] } } },
+  },
+  {
+    from: { element: { type: "routes" } },
+    allow: { to: { element: { types: ["routes", "feature", "components", "lib"] } } },
+  },
+  {
+    // A feature may use its own files, shared components and lib, never another feature.
+    from: { element: { type: "feature" } },
+    allow: {
+      to: {
+        element: {
+          types: ["components", "lib"],
+        },
+      },
+    },
+  },
+  {
+    from: { element: { type: "feature" } },
+    allow: {
+      to: {
+        element: {
+          type: "feature",
+          captured: { feature: "{{ from.element.captured.feature }}" },
+        },
+      },
+    },
+  },
+  {
+    from: { element: { type: "components" } },
+    allow: { to: { element: { types: ["components", "lib"] } } },
+  },
+  { from: { element: { type: "lib" } }, allow: { to: { element: { types: ["lib"] } } } },
+];
+// Tests may also use the shared test setup, which opens the whole app.
+const testLayers = [
+  ...layers,
+  { allow: { to: { element: { types: ["test"] } } } },
+  { from: { element: { type: "test" } }, allow: { to: { element: { types: ["app", "lib"] } } } },
+];
+
 export default defineConfig(
   { ignores: ["dist", "coverage", "playwright-report", "test-results", "src/**/*.gen.ts"] },
   js.configs.recommended,
@@ -27,8 +77,6 @@ export default defineConfig(
   jsxA11y.flatConfigs.strict,
   ...pluginQuery.configs["flat/recommended"],
   {
-    // Architecture boundaries (ADR-004: code organised by feature).
-    // Dependencies flow app -> routes -> features -> components -> lib, never back.
     files: ["src/**/*.{ts,tsx}"],
     plugins: { boundaries },
     settings: {
@@ -50,49 +98,15 @@ export default defineConfig(
         "error",
         {
           default: "disallow",
-          policies: [
-            {
-              from: { element: { type: "entry" } },
-              allow: { to: { element: { types: ["app"] } } },
-            },
-            {
-              from: { element: { type: "app" } },
-              allow: { to: { element: { types: ["app", "routes", "components", "lib"] } } },
-            },
-            {
-              from: { element: { type: "routes" } },
-              allow: { to: { element: { types: ["routes", "feature", "components", "lib"] } } },
-            },
-            {
-              // A feature may use its own files, shared components and lib, never another feature.
-              from: { element: { type: "feature" } },
-              allow: {
-                to: {
-                  element: {
-                    types: ["components", "lib"],
-                  },
-                },
-              },
-            },
-            {
-              from: { element: { type: "feature" } },
-              allow: {
-                to: {
-                  element: {
-                    type: "feature",
-                    captured: { feature: "{{ from.element.captured.feature }}" },
-                  },
-                },
-              },
-            },
-            {
-              from: { element: { type: "components" } },
-              allow: { to: { element: { types: ["components", "lib"] } } },
-            },
-            { from: { element: { type: "lib" } }, allow: { to: { element: { types: ["lib"] } } } },
-          ],
+          policies: layers,
         },
       ],
+    },
+  },
+  {
+    files: ["src/**/*.test.{ts,tsx}", "src/test/**"],
+    rules: {
+      "boundaries/dependencies": ["error", { default: "disallow", policies: testLayers }],
     },
   },
   {

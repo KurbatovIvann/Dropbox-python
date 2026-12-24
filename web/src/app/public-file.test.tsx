@@ -1,36 +1,33 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import { screen, waitFor, within } from "@testing-library/react";
 import { http, HttpResponse } from "msw/http";
-import { setupServer } from "msw/node";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import type { Schemas } from "@/lib/api";
 import { setAuthAdapter } from "@/lib/auth";
 import { createMockAuthAdapter } from "@/lib/auth-mock";
-
-import { App } from "./App";
+import { apiAnswer, fakeServer, problem } from "@/test/api";
+import { openApp } from "@/test/app";
 
 // DRO-113: a shared file for someone without an account, through the whole app.
 
-const FILE = {
+const FILE: Schemas["SharedFileOut"] = {
   kind: "file",
   name: "ridge.jpg",
   size: 3 * 1024 * 1024,
   content_type: "image/jpeg",
   expires_at: "2026-12-30T12:00:00Z",
 };
-const problem = (status: number, detail: string) =>
-  HttpResponse.json(
-    { title: "Problem", status, detail },
-    { status, headers: { "Content-Type": "application/problem+json" } },
-  );
 
 let file = FILE;
 let requests: Request[] = [];
 let reported: unknown[] = [];
-const server = setupServer(
-  http.get("*/api/v1/public/links/tok-1", () => HttpResponse.json(file)),
+const server = fakeServer(
+  http.get("*/api/v1/public/links/tok-1", () => apiAnswer("SharedFileOut", file)),
   http.get("*/api/v1/public/links/tok-1/preview", () =>
-    HttpResponse.json({ url: "https://storage.example/ridge", expires_at: FILE.expires_at }),
+    apiAnswer("FileLinkOut", {
+      url: "https://storage.example/ridge",
+      expires_at: FILE.expires_at,
+    }),
   ),
   http.post("*/api/v1/public/links/tok-1/report", async ({ request }) => {
     reported.push(await request.json());
@@ -40,34 +37,19 @@ const server = setupServer(
 server.events.on("request:start", ({ request }) => {
   requests.push(request);
 });
-beforeAll(() => {
-  server.listen({ onUnhandledFrame: "error" });
-});
-afterAll(() => {
-  server.close();
-});
 
 const auth = createMockAuthAdapter(sessionStorage);
 const getSession = vi.spyOn(auth, "getSession");
 beforeEach(() => {
-  window.scrollTo = vi.fn();
   file = FILE;
   requests = [];
   reported = [];
-  sessionStorage.clear();
-  localStorage.clear();
   getSession.mockClear();
   setAuthAdapter(auth);
 });
-afterEach(() => {
-  server.resetHandlers();
-  window.history.pushState({}, "", "/");
-});
 
 function open() {
-  window.history.pushState({}, "", "/s/tok-1");
-  render(<App />);
-  return userEvent.setup();
+  return openApp("/s/tok-1");
 }
 
 describe("a shared file", () => {

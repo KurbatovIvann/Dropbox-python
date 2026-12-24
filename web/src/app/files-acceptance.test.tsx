@@ -1,64 +1,30 @@
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { http, HttpResponse } from "msw/http";
-import { setupServer } from "msw/node";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { http } from "msw/http";
+import { describe, expect, it } from "vitest";
 
-import { setAuthAdapter } from "@/lib/auth";
-import { createMockAuthAdapter } from "@/lib/auth-mock";
-
-import { App } from "./App";
+import { apiAnswer, fakeFile, fakeServer, getFiles, getMe, problem } from "@/test/api";
+import { openApp, startSignedIn } from "@/test/app";
 
 // QA acceptance tests for DRO-98 (ADR-010): the file list through the whole app.
 
-const EMAIL = "ann@example.com";
 const MB = 1024 * 1024;
 const FILES = [
-  ["ridge.jpg", 6 * MB],
-  ["dawn.png", 2 * MB],
-  ["Договір.pdf", 4 * MB],
-  ["walk.mp4", 20 * MB],
-].map(([name, size], index) => ({
-  id: `f${String(index)}`,
-  name,
-  size,
-  content_type: null,
-  created_at: "2026-12-20T10:12:00Z",
-}));
+  { name: "ridge.jpg", size: 6 * MB },
+  { name: "dawn.png", size: 2 * MB },
+  { name: "Договір.pdf", size: 4 * MB },
+  { name: "walk.mp4", size: 20 * MB },
+].map(({ name, size }) => fakeFile(name, { size, created_at: "2026-12-20T10:12:00Z" }));
 
-const server = setupServer();
-beforeAll(() => {
-  server.listen({ onUnhandledFrame: "error" });
-});
-afterEach(() => {
-  server.resetHandlers();
-  localStorage.clear();
-});
-afterAll(() => {
-  server.close();
-});
+const server = fakeServer();
+startSignedIn();
 
-function open(items: unknown[] = FILES) {
-  server.use(
-    http.get("*/api/v1/me", () => HttpResponse.json({ id: "u1", email: EMAIL })),
-    http.get("*/api/v1/files", () => HttpResponse.json({ items })),
-    http.get("*/api/v1/folders/root", () =>
-      HttpResponse.json({ breadcrumbs: [], folders: [], files: items }),
-    ),
-  );
-  setAuthAdapter(createMockAuthAdapter(sessionStorage));
-  render(<App />);
+function open(items = FILES) {
+  server.use(getMe({ used_bytes: 32 * MB }), ...getFiles(() => items));
+  openApp();
 }
 
 describe("file list", () => {
-  beforeEach(async () => {
-    window.scrollTo = vi.fn();
-    localStorage.clear();
-    sessionStorage.clear();
-    await createMockAuthAdapter(sessionStorage).signIn(EMAIL, "any-password");
-    window.history.pushState({}, "", "/");
-  });
-
   it("shows count, total, a strip with one slice per file, and rows with size and date", async () => {
     open();
 
@@ -111,11 +77,8 @@ describe("file list", () => {
     server.use(
       http.get("*/api/v1/folders/root", () =>
         failing
-          ? HttpResponse.json(
-              { type: "about:blank", title: "Bad request", status: 400, detail: "Broken." },
-              { status: 400, headers: { "Content-Type": "application/problem+json" } },
-            )
-          : HttpResponse.json({ breadcrumbs: [], folders: [], files: FILES }),
+          ? problem(400, "Broken.")
+          : apiAnswer("FolderContentsOut", { breadcrumbs: [], folders: [], files: FILES }),
       ),
     );
     const alert = await screen.findByRole("alert", {}, { timeout: 15_000 });
