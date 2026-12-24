@@ -30,7 +30,9 @@ export function Page({ title, isTitlePending = false, note, actions, above, chil
             {isTitlePending ? (
               <>
                 <span className="sr-only">{title}</span>
-                <span className={`my-1.5 block h-8 w-48 max-w-full rounded-lg bg-muted ${PULSE}`} />
+                <span
+                  className={`my-1.5 block h-8 w-48 max-w-full rounded-lg bg-skeleton ${PULSE}`}
+                />
               </>
             ) : (
               title

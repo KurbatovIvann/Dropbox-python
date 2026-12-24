@@ -23,8 +23,8 @@ export function FilesSkeleton({ strip = false, grid = false }: FilesSkeletonProp
 export function StripSkeleton() {
   return (
     <div className={`mb-6 ${PULSE}`} data-testid="strip-skeleton">
-      <div className="h-7 rounded-lg bg-muted md:h-11" />
-      <div className="mt-5 h-3 w-3/5 rounded-full bg-muted" />
+      <div className="h-7 rounded-lg bg-skeleton md:h-11" />
+      <div className="mt-5 h-3 w-3/5 rounded-full bg-skeleton" />
     </div>
   );
 }
@@ -34,8 +34,8 @@ function TilesSkeleton() {
     <div className={`${GRID} ${PULSE}`}>
       {[0, 1, 2, 3].map((tile) => (
         <div key={tile}>
-          <div className="h-32 rounded-xl bg-muted md:h-40" />
-          <div className="mt-4 h-3 w-3/4 rounded-full bg-muted" />
+          <div className="h-32 rounded-xl bg-skeleton md:h-40" />
+          <div className="mt-4 h-3 w-3/4 rounded-full bg-skeleton" />
         </div>
       ))}
     </div>

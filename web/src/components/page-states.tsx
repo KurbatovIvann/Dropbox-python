@@ -47,8 +47,8 @@ export function Loading({ label, name, children }: LoadingProps) {
 export function RowsSkeleton() {
   return ["w-1/2", "w-2/5", "w-3/5", "w-1/3", "w-1/2"].map((width, row) => (
     <div key={row} className={`flex h-14 items-center gap-3.5 border-b ${PULSE}`}>
-      <div className="h-8 w-7 rounded-md bg-muted" />
-      <div className={`h-3 rounded-full bg-muted ${width}`} />
+      <div className="h-8 w-7 rounded-md bg-skeleton" />
+      <div className={`h-3 rounded-full bg-skeleton ${width}`} />
     </div>
   ));
 }
