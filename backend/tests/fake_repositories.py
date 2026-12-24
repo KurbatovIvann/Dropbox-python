@@ -1,7 +1,7 @@
 """In-memory stand-ins for the user and node repositories (unit tests, no Postgres)."""
 
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from datetime import UTC, date, datetime
 
 import pytest
@@ -160,12 +160,29 @@ class FakeNodeRepository:
         ]
         return sorted(ready, key=lambda n: n.created_at, reverse=True)
 
-    async def search_ready_files(
-        self, owner_id: str, text: str, limit: int
-    ) -> list[tuple[Node, Node | None]]:
-        ready = await self.list_ready_files(owner_id)
-        found = [n for n in ready if text.casefold() in n.name.casefold()][:limit]
-        return [(n, self._s.nodes[n.parent_id] if n.parent_id else None) for n in found]
+    async def search(
+        self, owner_id: str, words: Sequence[str], offset: int, limit: int
+    ) -> tuple[list[Node], int]:
+        """Folders first, without the ranking: that is an integration test's job."""
+        found = [
+            n
+            for n in self._visible(owner_id)
+            if (n.kind == NodeKind.FOLDER or n.status == NodeStatus.READY)
+            and all(w.casefold() in n.name.casefold() for w in words)
+        ]
+        found.sort(key=lambda n: n.kind != NodeKind.FOLDER)
+        page = found[offset : offset + limit]
+        return page, len(found) if page else 0
+
+    async def list_ancestors(self, owner_id: str, folder_ids: Collection[uuid.UUID]) -> list[Node]:
+        return [n for id_ in folder_ids for n in await self.list_path(owner_id, id_)]
+
+    async def folder_totals(
+        self, owner_id: str, folder_ids: Collection[uuid.UUID]
+    ) -> dict[uuid.UUID, tuple[int, int]]:
+        """Of direct files only."""
+        inside = {id_: await self.list_files_in_folder(owner_id, id_) for id_ in folder_ids}
+        return {id_: (len(files), sum(n.size for n in files)) for id_, files in inside.items()}
 
     def _live(self, owner_id: str) -> list[Node]:
         return [

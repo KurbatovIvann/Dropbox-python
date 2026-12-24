@@ -211,6 +211,7 @@ async def test_nodes_columns_match_the_spec(engine: AsyncEngine) -> None:
         "trashed_at",  # DRO-107: the trash
         "trash_root_id",
         "purge_started_at",
+        "search_name",  # DRO-123: the name as search compares it
     }
     udt = {name: u for name, (u, _, _) in cols.items()}
     assert udt["id"] == "uuid"

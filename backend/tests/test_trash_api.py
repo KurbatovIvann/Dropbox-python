@@ -111,7 +111,11 @@ async def test_a_trashed_folder_hides_everything_in_it_and_still_counts(
     await put(client, docs)
 
     assert (await client.get("/api/v1/files")).json() == {"items": []}
-    assert (await client.get("/api/v1/search?q=report")).json() == {"items": []}
+    assert (await client.get("/api/v1/search?q=report")).json() == {
+        "folders": [],
+        "items": [],
+        "total": 0,
+    }
     assert (await client.get("/api/v1/folders/root")).json()["folders"] == []
     assert (await client.get(f"/api/v1/folders/{inner.id}")).status_code == 404
     assert (await client.delete(f"/api/v1/files/{file.id}")).status_code == 404

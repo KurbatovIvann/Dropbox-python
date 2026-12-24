@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 
 import { FileIcon, FolderIcon } from "@/components/FileIcon";
 import { Thumbnail } from "@/components/Thumbnail";
-import type { FileItem, FolderItem } from "@/lib/api";
+import type { FileItem, FolderItem, Located } from "@/lib/api";
 import { fileKind } from "@/lib/file-kind";
 import { formatFileCount, formatSize, formatUploadedAt } from "@/lib/format";
 import { cn } from "@/lib/utils";
@@ -18,7 +18,7 @@ const MENU_CELL =
 const COVER =
   "truncate outline-none after:absolute after:inset-0 after:rounded-lg focus-visible:after:ring-[3px] focus-visible:after:ring-ring";
 
-function FolderLink({ folder }: { folder: FolderItem }) {
+function FolderLink({ folder, children }: { folder: FolderItem; children?: ReactNode }) {
   return (
     <Link
       to="/folders/$folderId"
@@ -26,7 +26,7 @@ function FolderLink({ folder }: { folder: FolderItem }) {
       title={folder.name}
       className={COVER}
     >
-      {folder.name}
+      {children ?? folder.name}
     </Link>
   );
 }
@@ -53,13 +53,13 @@ export type OpenFile = (file: FileItem, list: FileItem[]) => void;
 
 interface FileTableProps {
   /** Come first. */
-  folders?: FolderItem[];
-  items: (FileItem & { folder?: { name: string } | null })[];
+  folders?: (FolderItem & Partial<Located>)[];
+  items: (FileItem & Partial<Located>)[];
   menu: RenderMenu;
   onOpen: OpenFile;
   /** For a table under its own heading: the column names stay for screen readers only. */
   hideHead?: boolean;
-  /** For search results: marks this text in the names and says which folder a file is in. */
+  /** For search results: marks the words of this text in the names and says where each item is. */
   foundText?: string;
 }
 
@@ -79,7 +79,7 @@ export function FileTable({
     <table className="w-full table-fixed max-xl:block" data-testid="files-table">
       <colgroup className="max-xl:hidden">
         <col />
-        {foundText && <col className="w-44" />}
+        {foundText && <col className="w-56" />}
         <col className="w-28" />
         <col className="w-60" />
         <col className="w-13" />
@@ -116,12 +116,15 @@ export function FileTable({
             <td className="font-medium max-xl:w-full xl:px-2">
               <div className="flex items-center gap-3.5">
                 <FolderIcon className="max-xl:absolute max-xl:top-3.5 max-xl:left-0" />
-                <FolderLink folder={folder} />
+                <FolderLink folder={folder}>
+                  {foundText && <Marked name={folder.name} text={foundText} />}
+                </FolderLink>
                 <span className="shrink-0 text-sm font-normal text-muted-foreground max-xl:hidden">
                   {formatFileCount(folder.file_count)}
                 </span>
               </div>
             </td>
+            {foundText && <LocationCell path={folder.path} />}
             <td className="text-muted-foreground tabular-nums max-xl:text-sm xl:px-2 xl:text-right">
               {formatSize(folder.size)}
             </td>
@@ -151,12 +154,7 @@ export function FileTable({
                 </FileButton>
               </div>
             </td>
-            {foundText && (
-              <td className="truncate text-muted-foreground max-xl:order-last max-xl:text-sm xl:px-2">
-                <span className="xl:hidden">In </span>
-                {file.folder?.name ?? "Files"}
-              </td>
-            )}
+            {foundText && <LocationCell path={file.path} />}
             <td className="text-muted-foreground tabular-nums max-xl:text-sm xl:px-2 xl:text-right">
               {formatSize(file.size)}
             </td>
@@ -224,13 +222,51 @@ export function FileGrid({ folders, items, menu, onOpen }: FileGridProps) {
   );
 }
 
-/** The name with every occurrence of `text` marked, as the server matches it: case-blind, NFC. */
+/** Where a found item is: a link to that folder, above the one that covers the row. */
+function LocationCell({ path = [] }: { path: Located["path"] | undefined }) {
+  const folder = path.at(-1);
+  const names = path.map(({ name }) => name);
+  // The nearest folders say the most; the rest is in the title.
+  const shown = names.length > 2 ? ["…", ...names.slice(-2)] : names;
+  const link = {
+    title: ["Files", ...names].join(" / "),
+    "data-testid": "found-in",
+    className:
+      "relative z-1 inline-flex min-h-11 max-w-full max-xl:-my-2 items-center rounded-sm underline-offset-4 outline-none hover:text-foreground hover:underline focus-visible:ring-[3px] focus-visible:ring-ring",
+  };
+  const label = (
+    <span className="truncate">
+      <span className="xl:hidden">In </span>
+      {folder ? shown.join(" / ") : "Files"}
+    </span>
+  );
+  return (
+    <td className="text-muted-foreground max-xl:order-last max-xl:w-full max-xl:text-sm xl:px-2">
+      {folder ? (
+        <Link to="/folders/$folderId" params={{ folderId: folder.id }} {...link}>
+          {label}
+        </Link>
+      ) : (
+        <Link to="/" {...link}>
+          {label}
+        </Link>
+      )}
+    </td>
+  );
+}
+
+/** The name with every word of `text` marked, as the server matches it: case-blind, NFC. */
 function Marked({ name, text }: { name: string; text: string }) {
-  const literal = text.normalize("NFC").replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&");
+  const words = text
+    .normalize("NFC")
+    .split(/\s+/)
+    // Of two words that begin alike, the longer one.
+    .sort((a, b) => b.length - a.length)
+    .map((word) => word.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&"));
   // A group in the pattern keeps the matches, at the odd places.
   return name
     .normalize("NFC")
-    .split(new RegExp(`(${literal})`, "giu"))
+    .split(new RegExp(`(${words.join("|")})`, "giu"))
     .map((part, index) =>
       index % 2 === 1 ? (
         <mark key={index} className="rounded-[3px] bg-selected text-inherit">

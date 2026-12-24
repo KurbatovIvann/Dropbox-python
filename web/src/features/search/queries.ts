@@ -1,25 +1,45 @@
-import { keepPreviousData, queryOptions } from "@tanstack/react-query";
+import { infiniteQueryOptions, keepPreviousData } from "@tanstack/react-query";
 
-import { apiJson, type FileItem } from "@/lib/api";
+import { apiJson, type FileItem, type FolderItem, type Located } from "@/lib/api";
 
 /** The server refuses shorter and longer queries. */
 export const MIN_LENGTH = 2;
 export const MAX_LENGTH = 255;
-/** The server sends no more matches than this. */
-export const MAX_RESULTS = 50;
 
-export type FoundFile = FileItem & { folder: { id: string; name: string } | null };
+export type FoundFile = FileItem & Located;
+export type FoundFolder = FolderItem & Located;
+
+/** One page. Folders come before files, better matches first. */
+interface SearchResults {
+  folders: FoundFolder[];
+  items: FoundFile[];
+  /** On all pages. */
+  total: number;
+}
 
 export const searchQueryKey = ["search"] as const;
 
+const countItems = (pages: SearchResults[]) =>
+  pages.reduce((count, page) => count + page.folders.length + page.items.length, 0);
+
 export const searchQuery = (text: string) =>
-  queryOptions({
+  infiniteQueryOptions({
     queryKey: [...searchQueryKey, text],
-    queryFn: async ({ signal }) => {
+    queryFn: ({ pageParam, signal }) => {
       const query = new URLSearchParams({ q: text });
-      return (await apiJson<{ items: FoundFile[] }>(`/search?${query.toString()}`, { signal }))
-        .items;
+      if (pageParam > 0) query.set("offset", String(pageParam));
+      return apiJson<SearchResults>(`/search?${query.toString()}`, { signal });
     },
+    initialPageParam: 0,
+    getNextPageParam: (last, pages) => {
+      const loaded = countItems(pages);
+      return loaded < last.total ? loaded : undefined;
+    },
+    select: ({ pages }) => ({
+      folders: pages.flatMap((page) => page.folders),
+      files: pages.flatMap((page) => page.items),
+      total: pages[0]?.total ?? 0,
+    }),
     enabled: text.length >= MIN_LENGTH,
     // The last results stay while the next ones load, so the page does not flicker as you type.
     placeholderData: keepPreviousData,

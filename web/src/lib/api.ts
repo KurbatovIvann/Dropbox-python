@@ -104,6 +104,11 @@ export interface FolderItem {
   size: number;
 }
 
+/** For what comes from anywhere, as in search: the folders it is in, the topmost first. */
+export interface Located {
+  path: { id: string; name: string }[];
+}
+
 /** A storage PUT that did not succeed: `status` is 0 for a network or CORS failure. */
 export class StorageUploadError extends Error {
   readonly status: number;

@@ -125,22 +125,23 @@ async def test_nested_trash_is_restored_group_by_group(drive: Drive) -> None:
 
 
 async def test_search_never_finds_or_names_anything_in_trash(drive: Drive) -> None:
-    async def found() -> list[tuple[str, str | None]]:
-        files = await SearchService(drive.session).files("alice", "report")
-        return sorted((f.file.name, f.folder_name) for f in files)
+    async def found() -> list[tuple[str, list[str]]]:
+        page = await SearchService(drive.session).search("alice", "report")
+        assert page.folders == []
+        return sorted((f.item.name, [folder.name for folder in f.path]) for f in page.files)
 
     docs = await drive.folder("docs")
     await drive.file("report 1", docs)
     alone = await drive.file("report 2", docs)
     await drive.trash.put("alice", alone)
-    assert await found() == [("report 1", "docs")]
+    assert await found() == [("report 1", ["docs"])]
 
     await drive.trash.put("alice", docs)
     assert await found() == []
 
     # Its folder is still in trash, so it comes back to the root: no folder to name.
     await drive.trash.restore("alice", alone)
-    assert await found() == [("report 2", None)]
+    assert await found() == [("report 2", [])]
 
 
 async def test_a_trashed_folder_frees_its_name_and_gets_a_number_back(drive: Drive) -> None:

@@ -8,6 +8,7 @@ from sqlalchemy import (
     BigInteger,
     Boolean,
     CheckConstraint,
+    Computed,
     Date,
     DateTime,
     Enum,
@@ -92,6 +93,13 @@ class Node(Base):
             "trashed_at",
             postgresql_where=text("trashed_at IS NOT NULL AND deleted_at IS NULL"),
         ),
+        # Search by name (DRO-123): it reads only this index, never the rows it does not return.
+        Index(
+            "ix_nodes_search",
+            "owner_id",
+            postgresql_include=["search_name", "kind", "status", "created_at", "id"],
+            postgresql_where=text("deleted_at IS NULL AND trashed_at IS NULL"),
+        ),
         # The stale-upload sweep's candidates (DRO-38).
         Index(
             "ix_nodes_unreleased_uploads",
@@ -107,6 +115,13 @@ class Node(Base):
         Enum(NodeKind, name="node_kind", values_callable=lambda e: [m.value for m in e])
     )
     name: Mapped[str] = mapped_column(String(255))
+    # The name as search compares it. Postgres keeps it: composed (NFC), because macOS sends "й"
+    # as two characters, and in lower case by ICU rules, whatever the database's own locale is.
+    search_name: Mapped[str] = mapped_column(
+        Text(collation="C"),
+        Computed('lower(normalize(name, NFC) COLLATE "und-x-icu")', persisted=True),
+        deferred=True,
+    )
     size: Mapped[int] = mapped_column(BigInteger, server_default=text("0"))
     content_type: Mapped[str | None] = mapped_column(Text)
     # Null for a folder, and for a released upload or a deleted file once no late object can

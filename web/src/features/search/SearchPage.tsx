@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery } from "@tanstack/react-query";
 import { useState } from "react";
 
 import { FileTable, type OpenFile, type RenderMenu } from "@/components/FileList";
@@ -8,19 +8,19 @@ import { Button } from "@/components/ui/button";
 import { FILE_KINDS, fileKind, KIND_LABELS, type FileKind } from "@/lib/file-kind";
 import { cn } from "@/lib/utils";
 
-import { MAX_RESULTS, MIN_LENGTH, searchQuery, type FoundFile } from "./queries";
+import { MIN_LENGTH, searchQuery, type FoundFile, type FoundFolder } from "./queries";
 
 interface SearchPageProps {
   text: string;
-  /** What can be done with a file comes from outside: features do not know each other. */
+  /** What can be done with an item comes from outside: features do not know each other. */
   menu: RenderMenu;
   onOpen: OpenFile;
   onClear: () => void;
 }
 
-/** `/search?q=`: the files whose names contain `text`. */
+/** `/search?q=`: the files and folders, wherever they are, with every word of `text` in the name. */
 export function SearchPage({ text, menu, onOpen, onClear }: SearchPageProps) {
-  const search = useQuery(searchQuery(text));
+  const search = useInfiniteQuery(searchQuery(text));
 
   if (text.length < MIN_LENGTH) {
     return (
@@ -30,9 +30,9 @@ export function SearchPage({ text, menu, onOpen, onClear }: SearchPageProps) {
     );
   }
 
-  const found = search.data ?? [];
+  const { folders, files, total } = search.data ?? { folders: [], files: [], total: 0 };
   // Old results may stay while new ones load, but an old "nothing" says nothing about the new text.
-  const loading = search.isPending || (search.isPlaceholderData && found.length === 0);
+  const loading = search.isPending || (search.isPlaceholderData && total === 0);
   return (
     <Page
       title="Results"
@@ -42,7 +42,12 @@ export function SearchPage({ text, menu, onOpen, onClear }: SearchPageProps) {
           className="min-w-0 truncate text-muted-foreground"
           data-testid="search-note"
         >
-          {search.isSuccess && !search.isPlaceholderData && countMatches(found.length, text)}
+          {search.isSuccess && !search.isPlaceholderData && (
+            <>
+              {total} {total === 1 ? "match" : "matches"} for {text}
+              <span>, in all folders</span>
+            </>
+          )}
         </p>
       }
     >
@@ -60,40 +65,54 @@ export function SearchPage({ text, menu, onOpen, onClear }: SearchPageProps) {
           onRetry={() => void search.refetch()}
         />
       )}
-      {search.isSuccess && !loading && found.length === 0 && (
+      {search.isSuccess && !loading && total === 0 && (
         <Centered>
           <h2 className="max-w-full font-display text-2xl font-semibold tracking-tight wrap-anywhere">
             Nothing is called “{text}”
           </h2>
           <p className="max-w-sm text-muted-foreground">
-            Search looks at file names only. Try a shorter part of the name.
+            Search looks at the names of files and folders, in all folders. Try a shorter part of
+            the name.
           </p>
           <Button variant="outline" className="mt-2" data-testid="search-clear" onClick={onClear}>
             Clear search
           </Button>
         </Centered>
       )}
-      {found.length > 0 && <Results found={found} text={text} menu={menu} onOpen={onOpen} />}
+      {total > 0 && (
+        <Results folders={folders} files={files} text={text} menu={menu} onOpen={onOpen} />
+      )}
+      {search.hasNextPage && !search.isPlaceholderData && (
+        <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-2 py-4">
+          <p className="text-muted-foreground">
+            Showing {folders.length + files.length} of {total}
+          </p>
+          <Button
+            variant="outline"
+            data-testid="search-more"
+            disabled={search.isFetching}
+            onClick={() => void search.fetchNextPage()}
+          >
+            {search.isFetchingNextPage ? "Loading…" : "Show more"}
+          </Button>
+        </div>
+      )}
     </Page>
   );
 }
 
-function countMatches(count: number, text: string): string {
-  if (count >= MAX_RESULTS) return `The ${String(MAX_RESULTS)} newest matches for ${text}`;
-  return `${String(count)} ${count === 1 ? "match" : "matches"} for ${text}`;
-}
-
 interface ResultsProps {
-  found: FoundFile[];
+  folders: FoundFolder[];
+  files: FoundFile[];
   text: string;
   menu: RenderMenu;
   onOpen: OpenFile;
 }
 
-function Results({ found, text, menu, onOpen }: ResultsProps) {
+function Results({ folders, files, text, menu, onOpen }: ResultsProps) {
   const [chosen, setChosen] = useState<FileKind | null>(null);
   const kindOf = (file: FoundFile) => fileKind(file.name, file.content_type);
-  const kinds = FILE_KINDS.filter((kind) => found.some((file) => kindOf(file) === kind));
+  const kinds = FILE_KINDS.filter((kind) => files.some((file) => kindOf(file) === kind));
   // Another search may have no files of the chosen kind: then show everything again.
   const selected = kinds.length > 1 && chosen && kinds.includes(chosen) ? chosen : null;
 
@@ -121,7 +140,8 @@ function Results({ found, text, menu, onOpen }: ResultsProps) {
         </div>
       )}
       <FileTable
-        items={selected ? found.filter((file) => kindOf(file) === selected) : found}
+        folders={selected ? [] : folders}
+        items={selected ? files.filter((file) => kindOf(file) === selected) : files}
         menu={menu}
         onOpen={onOpen}
         foundText={text}

@@ -30,7 +30,11 @@ const server = setupServer(
     HttpResponse.json({ breadcrumbs: [], folders: [], files: trashed ? [] : [PLAN] }),
   ),
   http.get("*/api/v1/search", () =>
-    HttpResponse.json({ items: trashed ? [] : [{ ...PLAN, folder: null }] }),
+    HttpResponse.json({
+      folders: [],
+      items: trashed ? [] : [{ ...PLAN, path: [] }],
+      total: trashed ? 0 : 1,
+    }),
   ),
   http.get("*/api/v1/trash", () =>
     HttpResponse.json({
