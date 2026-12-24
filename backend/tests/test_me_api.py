@@ -95,5 +95,13 @@ def test_every_api_route_except_the_public_ones_requires_a_signed_in_user(app: F
         if {"HTTPBearer": []} not in operation.get("security", [])
     }
 
+    undocumented = {
+        f"{method.upper()} {path}"
+        for path, operations in paths.items()
+        for method, operation in operations.items()
+        if "security" in operation and "401" not in operation["responses"]
+    }
+
     assert "/api/v1/me" in paths
     assert unguarded == set()
+    assert undocumented == set()

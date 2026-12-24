@@ -11,7 +11,7 @@ from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from dbx.core.config import Settings
-from dbx.core.problems import ProblemError
+from dbx.core.errors import ConflictError
 from dbx.repositories.models import User
 from dbx.repositories.storage import S3Storage
 from dbx.services.rate_limits import ACCOUNTS, ACCOUNTS_PER_IP
@@ -102,10 +102,9 @@ async def test_unverified_accounts_share_2_gb_and_verified_ones_do_not_notice(
     await session.commit()
     uploads = UploadService(session, S3Storage.from_settings(storage_settings))
 
-    with pytest.raises(ProblemError) as refused:
+    with pytest.raises(ConflictError) as refused:
         await uploads.start("new", "a", free + 1, "")
     await session.rollback()
-    assert refused.value.status == 409
     assert "Verify your email" in str(refused.value.detail)
 
     await uploads.start("checked", "a", free + 1, "")

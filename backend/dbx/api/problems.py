@@ -1,4 +1,7 @@
-"""RFC 9457 problem details (application/problem+json) for every error response."""
+"""RFC 9457 problem details (application/problem+json) for every error response.
+
+The only place that knows which status code an application error has.
+"""
 
 from http import HTTPStatus
 from typing import Any
@@ -10,7 +13,32 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from dbx.core.errors import (
+    AppError,
+    ConflictError,
+    FileTooLargeError,
+    ForbiddenError,
+    InvalidInputError,
+    NoPreviewError,
+    NotFoundError,
+    RateLimitedError,
+    StorageFullError,
+    UnavailableError,
+)
+
 PROBLEM_JSON = "application/problem+json"
+
+STATUS_OF: dict[type[AppError], HTTPStatus] = {
+    InvalidInputError: HTTPStatus.UNPROCESSABLE_CONTENT,
+    ForbiddenError: HTTPStatus.FORBIDDEN,
+    NotFoundError: HTTPStatus.NOT_FOUND,
+    ConflictError: HTTPStatus.CONFLICT,
+    FileTooLargeError: HTTPStatus.CONTENT_TOO_LARGE,
+    NoPreviewError: HTTPStatus.UNSUPPORTED_MEDIA_TYPE,
+    RateLimitedError: HTTPStatus.TOO_MANY_REQUESTS,
+    StorageFullError: HTTPStatus.INSUFFICIENT_STORAGE,
+    UnavailableError: HTTPStatus.SERVICE_UNAVAILABLE,
+}
 
 
 class Problem(BaseModel):
@@ -26,7 +54,7 @@ class Problem(BaseModel):
 
 
 class ProblemError(Exception):
-    """Raise from any layer to return a problem+json response."""
+    """An error that exists only in HTTP, such as a missing token. Services raise `AppError`."""
 
     def __init__(
         self,
@@ -45,6 +73,11 @@ class ProblemError(Exception):
         self.type = type_
         self.headers = headers or {}
         self.extensions = extensions
+
+
+def problems(*codes: int) -> dict[int | str, dict[str, Any]]:
+    """`responses=` for a route that can answer with these problems."""
+    return {code: {"model": Problem, "content": {PROBLEM_JSON: {}}} for code in codes}
 
 
 def problem_response(problem: Problem, headers: dict[str, str] | None = None) -> JSONResponse:
@@ -72,6 +105,21 @@ async def _problem_error_handler(request: Request, exc: Exception) -> JSONRespon
         ),
         headers=exc.headers,
     )
+
+
+async def _app_error_handler(request: Request, exc: Exception) -> JSONResponse:
+    assert isinstance(exc, AppError)  # noqa: S101 - narrowed by registration
+    status = STATUS_OF[type(exc)]
+    problem = Problem(
+        title=exc.title or status.phrase,
+        status=status.value,
+        detail=exc.detail,
+        instance=request.url.path,
+    )
+    if exc.code is not None:
+        problem = Problem.model_validate({**problem.model_dump(), "code": exc.code})
+    headers = {"Retry-After": str(exc.retry_after_s)} if isinstance(exc, RateLimitedError) else {}
+    return problem_response(problem, headers)
 
 
 async def _http_exception_handler(request: Request, exc: Exception) -> JSONResponse:
@@ -120,6 +168,7 @@ async def _unhandled_exception_handler(request: Request, exc: Exception) -> JSON
 
 def register_problem_handlers(app: FastAPI) -> None:
     """Make every error path return problem+json."""
+    app.add_exception_handler(AppError, _app_error_handler)
     app.add_exception_handler(ProblemError, _problem_error_handler)
     app.add_exception_handler(StarletteHTTPException, _http_exception_handler)
     app.add_exception_handler(RequestValidationError, _validation_exception_handler)

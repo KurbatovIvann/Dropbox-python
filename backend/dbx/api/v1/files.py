@@ -2,13 +2,13 @@
 
 import uuid
 from datetime import datetime
-from typing import Annotated, Any
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, Response, status
 from pydantic import BaseModel, Field
 
 from dbx.api.deps import CurrentUserDep
-from dbx.core.problems import PROBLEM_JSON, Problem
+from dbx.api.problems import problems
 from dbx.services.files import (
     FileInfo,
     FileService,
@@ -17,10 +17,6 @@ from dbx.services.files import (
 )
 
 router = APIRouter(tags=["files"])
-
-
-def _problems(*codes: int) -> dict[int | str, dict[str, Any]]:
-    return {code: {"model": Problem, "content": {PROBLEM_JSON: {}}} for code in codes}
 
 
 class FileOut(BaseModel):
@@ -63,7 +59,7 @@ async def list_files(
         "unknown or already deleted id, or a pending upload (its reservation stays with the "
         "upload flow)."
     ),
-    responses=_problems(404, 503),
+    responses=problems(404, 503),
 )
 async def delete_file(
     file_id: uuid.UUID,
@@ -88,7 +84,7 @@ class FileLinkOut(BaseModel):
         "of the caller's ready files (another user's, unknown, deleted, trashed or pending). "
         "429 after 600 downloads and previews in an hour."
     ),
-    responses=_problems(404, 429, 503),
+    responses=problems(404, 429, 503),
 )
 async def download_file(
     file_id: uuid.UUID,
@@ -107,7 +103,7 @@ async def download_file(
         "this list, whatever type the file was uploaded with. 404 as for the download, "
         "and 429 from the same count."
     ),
-    responses=_problems(404, 415, 429, 503),
+    responses=problems(404, 415, 429, 503),
 )
 async def preview_file(
     file_id: uuid.UUID,

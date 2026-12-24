@@ -4,8 +4,10 @@ import pytest
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 
+from dbx.api.problems import STATUS_OF
 from dbx.core import auth
 from dbx.core.config import Settings, get_settings
+from dbx.core.errors import AppError
 from tests.auth_helpers import AUDIENCE, ISSUER, JWKS_URL, FakeNeonAuth
 
 
@@ -61,3 +63,7 @@ async def test_unreachable_signing_keys_are_a_503_not_an_expired_session(
 
     assert response.status_code == 503
     assert response.json()["detail"] == "Sign-in is unavailable. Try again shortly."
+
+
+def test_every_application_error_has_a_status() -> None:
+    assert set(STATUS_OF) == set(AppError.__subclasses__())

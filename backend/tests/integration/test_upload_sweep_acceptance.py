@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from dbx.core.config import Settings
 from dbx.core.db import get_engine
-from dbx.core.problems import ProblemError
+from dbx.core.errors import AppError, ConflictError, NotFoundError
 from dbx.repositories.models import Node, NodeStatus, User
 from dbx.repositories.storage import S3Storage
 from dbx.repositories.users import UserRepository
@@ -242,13 +242,13 @@ async def test_sweep_and_complete_at_once_release_an_abandoned_upload_exactly_on
             service = UploadService(s, S3Storage.from_settings(storage_settings))
             try:
                 return await service.complete(USER, ticket.file_id)
-            except ProblemError as exc:
+            except AppError as exc:
                 return exc
 
     report, completed = await within_timeout(asyncio.gather(sweep(), complete()))
 
-    assert isinstance(completed, ProblemError), completed  # nothing to count
-    assert completed.status in (404, 409)
+    # Nothing to count.
+    assert isinstance(completed, NotFoundError | ConflictError), completed
     assert (report.released, report.failed, report.counted) == (1, 0, 0), report
     final = await node(session, ticket.file_id)
     assert final.status == NodeStatus.PENDING

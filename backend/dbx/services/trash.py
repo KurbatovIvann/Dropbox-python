@@ -17,17 +17,18 @@ Every change of state happens under the user row lock.
 import asyncio
 import logging
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from typing import Annotated
 
 from fastapi import Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from dbx.core.clock import Clock, utc_now
 from dbx.core.config import Settings, get_settings
 from dbx.core.db import get_session
-from dbx.core.problems import ProblemError
+from dbx.core.errors import ConflictError, NotFoundError, UnavailableError
 from dbx.repositories.models import Node, NodeKind, NodeStatus
 from dbx.repositories.nodes import NodeRepository
 from dbx.repositories.storage import ObjectStorage, S3Storage, StorageError
@@ -64,16 +65,12 @@ class Purged:
     more: bool  # files are left that this round did not try
 
 
-def _now() -> datetime:
-    return datetime.now(UTC)
-
-
 class TrashService:
     def __init__(
         self,
         session: AsyncSession,
         storage: ObjectStorage | None = None,
-        clock: Callable[[], datetime] = _now,
+        clock: Clock = utc_now,
     ) -> None:
         self._session = session
         self._storage = storage
@@ -82,7 +79,7 @@ class TrashService:
         self._nodes = NodeRepository(session)
 
     async def put(self, owner_id: str, node_id: uuid.UUID) -> None:
-        """Trash the owner's ready file, or folder with everything in it; 404 otherwise.
+        """Trash the owner's ready file, or folder with everything in it.
 
         An unfinished upload goes along with its folder. It can still be completed, and then
         it is a file in trash.
@@ -90,7 +87,7 @@ class TrashService:
         await self._lock_user(owner_id)
         node = await self._nodes.get_owned(node_id, owner_id, for_update=True)
         if node is None or node.status != NodeStatus.READY:
-            raise ProblemError(404, detail="File or folder not found.")
+            raise NotFoundError("File or folder not found.")
         await self._trash.trash_tree(node, self._clock())
         await self._session.commit()
 
@@ -103,8 +100,8 @@ class TrashService:
         await self._lock_user(owner_id)
         root = await self._get_root(owner_id, node_id)
         if root.purge_started_at is not None:
-            raise ProblemError(
-                409, title="Being deleted", detail="This item is already being deleted forever."
+            raise ConflictError(
+                title="Being deleted", detail="This item is already being deleted forever."
             )
         if (
             root.parent_id is not None
@@ -141,16 +138,16 @@ class TrashService:
     async def delete_forever(self, owner_id: str, node_id: uuid.UUID | None) -> bool:
         """Delete one trashed item, or the whole trash (null), and give back its bytes.
 
-        Handles at most `PURGE_BATCH` files. True means there is more: call again. 503 when
-        storage failed for some files; they stay in trash.
+        Handles at most `PURGE_BATCH` files. True means there is more: call again.
+        `UnavailableError` when storage failed for some files; they stay in trash.
         """
         await self._lock_user(owner_id)
         if node_id is not None:
             await self._get_root(owner_id, node_id)
         purged = await self._purge(owner_id, node_id)
         if purged.failed:
-            raise ProblemError(
-                503, detail="Some files could not be deleted and are still in trash. Try again."
+            raise UnavailableError(
+                "Some files could not be deleted and are still in trash. Try again."
             )
         return purged.more
 
@@ -229,7 +226,7 @@ class TrashService:
     async def _get_root(self, owner_id: str, node_id: uuid.UUID) -> Node:
         root = await self._trash.get_root(node_id, owner_id)
         if root is None:
-            raise ProblemError(404, detail="This item is not in trash.")
+            raise NotFoundError("This item is not in trash.")
         return root
 
     async def _free_name(self, owner_id: str, parent_id: uuid.UUID | None, name: str) -> str:
@@ -254,5 +251,5 @@ def get_trash_service_with_storage(
     try:
         storage = S3Storage.from_settings(settings)
     except StorageError as exc:
-        raise ProblemError(503, detail="File storage is unavailable.") from exc
+        raise UnavailableError("File storage is unavailable.") from exc
     return TrashService(session, storage)

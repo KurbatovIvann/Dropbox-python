@@ -5,7 +5,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel
 
-from dbx.core.problems import PROBLEM_JSON, Problem, ProblemError
+from dbx.api.problems import ProblemError, problems
 from dbx.services.health import HealthService, get_health_service
 
 router = APIRouter(tags=["health"])
@@ -36,7 +36,7 @@ async def healthz(service: HealthDep) -> HealthStatus:
 @router.get(
     "/readyz",
     summary="Readiness probe (Postgres and storage)",
-    responses={503: {"model": Problem, "content": {PROBLEM_JSON: {}}}},
+    responses=problems(503),
 )
 async def readyz(service: HealthDep) -> ReadinessStatus:
     results = await service.readiness()

@@ -10,10 +10,10 @@ from fastapi import FastAPI
 from httpx import AsyncClient
 
 from dbx.core.config import Settings, get_settings
+from dbx.core.errors import UnavailableError
 from dbx.repositories.storage import (
     S3Storage,
     StorageError,
-    StorageNotConfiguredError,
     content_disposition,
     object_key,
 )
@@ -194,7 +194,7 @@ async def test_unreachable_endpoint_is_a_storage_error() -> None:
     "missing", ["storage_endpoint_url", "storage_bucket", "storage_access_key_id"]
 )
 def test_storage_needs_endpoint_bucket_and_keys(missing: str) -> None:
-    with pytest.raises(StorageNotConfiguredError):
+    with pytest.raises(UnavailableError):
         S3Storage.from_settings(storage_settings(**{missing: ""}))
 
 

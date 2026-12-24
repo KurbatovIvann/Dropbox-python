@@ -2,14 +2,14 @@
 
 import uuid
 from datetime import datetime
-from typing import Annotated, Any
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, Response, status
 from pydantic import BaseModel, Field
 
 from dbx.api.deps import CurrentUserDep
+from dbx.api.problems import problems
 from dbx.api.v1.nodes import NodeOut
-from dbx.core.problems import PROBLEM_JSON, Problem
 from dbx.services.trash import (
     TrashedItem,
     TrashService,
@@ -21,10 +21,6 @@ router = APIRouter(tags=["trash"])
 
 TrashServiceDep = Annotated[TrashService, Depends(get_trash_service)]
 DeletingServiceDep = Annotated[TrashService, Depends(get_trash_service_with_storage)]
-
-
-def _problems(*codes: int) -> dict[int | str, dict[str, Any]]:
-    return {code: {"model": Problem, "content": {PROBLEM_JSON: {}}} for code in codes}
 
 
 class TrashedOut(NodeOut):
@@ -66,7 +62,7 @@ class PurgeResult(BaseModel):
     "/nodes/{node_id}/trash",
     status_code=status.HTTP_204_NO_CONTENT,
     summary="Move a file, or a folder with everything in it, to trash",
-    responses=_problems(404),
+    responses=problems(404),
 )
 async def trash_node(
     node_id: uuid.UUID, user: CurrentUserDep, service: TrashServiceDep
@@ -82,7 +78,7 @@ async def trash_node(
         "The item returns to its folder, or to the root when that folder is gone or in trash. "
         "A folder whose name is taken there gets a number. 409 when it is being deleted forever."
     ),
-    responses=_problems(404, 409),
+    responses=problems(404, 409),
 )
 async def restore_node(
     node_id: uuid.UUID, user: CurrentUserDep, service: TrashServiceDep
@@ -99,7 +95,7 @@ async def list_trash(user: CurrentUserDep, service: TrashServiceDep) -> TrashLis
 @router.delete(
     "/trash/{node_id}",
     summary="Delete one trashed item forever",
-    responses=_problems(404, 503),
+    responses=problems(404, 503),
 )
 async def delete_from_trash(
     node_id: uuid.UUID, user: CurrentUserDep, service: DeletingServiceDep
@@ -107,6 +103,6 @@ async def delete_from_trash(
     return PurgeResult(more=await service.delete_forever(user.id, node_id))
 
 
-@router.delete("/trash", summary="Delete everything in trash forever", responses=_problems(503))
+@router.delete("/trash", summary="Delete everything in trash forever", responses=problems(503))
 async def empty_trash(user: CurrentUserDep, service: DeletingServiceDep) -> PurgeResult:
     return PurgeResult(more=await service.delete_forever(user.id, None))

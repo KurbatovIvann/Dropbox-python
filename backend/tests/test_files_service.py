@@ -6,7 +6,13 @@ from typing import Any
 
 import pytest
 
-from dbx.core.problems import ProblemError
+from dbx.core.errors import (
+    AppError,
+    NoPreviewError,
+    NotFoundError,
+    RateLimitedError,
+    UnavailableError,
+)
 from dbx.repositories.models import Node, NodeKind, NodeStatus
 from dbx.repositories.storage import object_key
 from dbx.services.files import FILE_URL_TTL, FileService, preview_type
@@ -61,8 +67,8 @@ def add_file(
     return file_id
 
 
-async def problem(call: Any) -> ProblemError:
-    with pytest.raises(ProblemError) as exc:
+async def problem(call: Any) -> AppError:
+    with pytest.raises(AppError) as exc:
         await call
     return exc.value
 
@@ -116,7 +122,7 @@ async def test_a_repeated_delete_is_404_and_changes_nothing(
 
     exc = await problem(service.delete("alice", file_id))
 
-    assert exc.status == 404
+    assert isinstance(exc, NotFoundError)
     assert db.users["alice"].used_bytes == 200
     assert storage.deleted == [object_key("alice", file_id)]
 
@@ -128,7 +134,7 @@ async def test_another_users_file_is_404_and_changes_nothing(
 
     exc = await problem(service.delete("alice", file_id))
 
-    assert exc.status == 404
+    assert isinstance(exc, NotFoundError)
     assert exc.detail == "File not found."
     assert db.nodes[file_id].deleted_at is None
     assert (db.users["alice"].used_bytes, db.users["bob"].used_bytes) == (300, 10)
@@ -138,7 +144,7 @@ async def test_another_users_file_is_404_and_changes_nothing(
 async def test_an_unknown_id_is_404_with_the_same_detail(service: FileService) -> None:
     exc = await problem(service.delete("alice", uuid.uuid4()))
 
-    assert (exc.status, exc.detail) == (404, "File not found.")
+    assert (type(exc), exc.detail) == (NotFoundError, "File not found.")
 
 
 async def test_a_pending_upload_is_404_and_keeps_its_reservation(
@@ -148,7 +154,7 @@ async def test_a_pending_upload_is_404_and_keeps_its_reservation(
 
     exc = await problem(service.delete("alice", file_id))
 
-    assert exc.status == 404
+    assert isinstance(exc, NotFoundError)
     assert db.nodes[file_id].deleted_at is None
     assert (db.users["alice"].used_bytes, db.users["alice"].reserved_bytes) == (300, 50)
     assert storage.deleted == []
@@ -168,7 +174,7 @@ async def test_a_folder_is_404(service: FileService, db: FakeSession) -> None:
 
     exc = await problem(service.delete("alice", folder.id))
 
-    assert exc.status == 404
+    assert isinstance(exc, NotFoundError)
     assert folder.deleted_at is None
 
 
@@ -203,7 +209,7 @@ async def test_delete_without_storage_is_503_and_changes_nothing(
 
     exc = await problem(FileService(db).delete("alice", file_id))  # type: ignore[arg-type]
 
-    assert exc.status == 503
+    assert isinstance(exc, UnavailableError)
     assert db.nodes[file_id].deleted_at is None
 
 
@@ -234,8 +240,8 @@ async def test_600_downloads_an_hour_for_each_account(
 
     exc = await problem(service.download("alice", mine))
 
-    assert exc.status == 429
-    assert exc.headers is not None and int(exc.headers["Retry-After"]) > 0
+    assert isinstance(exc, RateLimitedError)
+    assert exc.retry_after_s > 0
     assert len(storage.presigned_gets) == 600
     await service.download("bob", theirs)
 
@@ -246,8 +252,8 @@ async def test_download_of_another_users_file_is_404_like_an_unknown_id(
     theirs = await problem(service.download("alice", add_file(db, storage, owner="bob")))
     unknown = await problem(service.download("alice", uuid.uuid4()))
 
-    assert (theirs.status, theirs.detail) == (unknown.status, unknown.detail)
-    assert (theirs.status, theirs.detail) == (404, "File not found.")
+    assert (type(theirs), theirs.detail) == (type(unknown), unknown.detail)
+    assert (type(theirs), theirs.detail) == (NotFoundError, "File not found.")
     assert storage.presigned_gets == []
 
 
@@ -258,7 +264,7 @@ async def test_download_of_a_pending_upload_is_404(
 
     exc = await problem(service.download("alice", file_id))
 
-    assert (exc.status, exc.detail) == (404, "File not found.")
+    assert (type(exc), exc.detail) == (NotFoundError, "File not found.")
     assert storage.presigned_gets == []
 
 
@@ -270,7 +276,7 @@ async def test_download_of_a_deleted_file_is_404(
 
     exc = await problem(service.download("alice", file_id))
 
-    assert (exc.status, exc.detail) == (404, "File not found.")
+    assert (type(exc), exc.detail) == (NotFoundError, "File not found.")
 
 
 async def test_download_of_a_trashed_file_is_404(
@@ -281,7 +287,7 @@ async def test_download_of_a_trashed_file_is_404(
 
     exc = await problem(service.download("alice", file_id))
 
-    assert exc.status == 404
+    assert isinstance(exc, NotFoundError)
 
 
 async def test_download_of_a_folder_is_404(service: FileService, db: FakeSession) -> None:
@@ -298,7 +304,7 @@ async def test_download_of_a_folder_is_404(service: FileService, db: FakeSession
 
     exc = await problem(service.download("alice", folder.id))
 
-    assert exc.status == 404
+    assert isinstance(exc, NotFoundError)
 
 
 async def test_download_without_storage_is_503(db: FakeSession, storage: FakeStorage) -> None:
@@ -306,7 +312,7 @@ async def test_download_without_storage_is_503(db: FakeSession, storage: FakeSto
 
     exc = await problem(FileService(db).download("alice", file_id))  # type: ignore[arg-type]
 
-    assert exc.status == 503
+    assert isinstance(exc, UnavailableError)
 
 
 # ---------------------------------------------------------------- preview (DRO-106)
@@ -356,16 +362,19 @@ async def test_previews_and_downloads_share_the_600_an_hour(
     for _ in range(300):
         await service.download("alice", picture)
         await service.preview("alice", picture)
-        assert (await problem(service.preview("alice", sheet))).status == 415  # not counted
+        # A refused preview does not count.
+        assert isinstance(await problem(service.preview("alice", sheet)), NoPreviewError)
 
-    assert (await problem(service.preview("alice", picture))).status == 429
-    assert (await problem(service.download("alice", picture))).status == 429
+    assert isinstance(await problem(service.preview("alice", picture)), RateLimitedError)
+    assert isinstance(await problem(service.download("alice", picture)), RateLimitedError)
 
 
 async def test_preview_of_another_kind_is_415(
     service: FileService, db: FakeSession, storage: FakeStorage
 ) -> None:
-    assert (await problem(service.preview("alice", add_file(db, storage)))).status == 415
+    text_file = add_file(db, storage)
+
+    assert isinstance(await problem(service.preview("alice", text_file)), NoPreviewError)
 
 
 @pytest.mark.parametrize(
@@ -380,4 +389,4 @@ async def test_preview_of_a_foreign_or_unfinished_file_is_404(
 ) -> None:
     file_id = add_file(db, storage, owner=owner, status=status)
     error = await problem(service.preview("alice", file_id))
-    assert (error.status, error.detail) == (404, "File not found.")
+    assert (type(error), error.detail) == (NotFoundError, "File not found.")

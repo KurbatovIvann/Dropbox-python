@@ -7,7 +7,7 @@ import pytest
 from pydantic import SecretStr
 
 from dbx.core.config import Settings
-from dbx.core.problems import ProblemError
+from dbx.core.errors import AppError, ConflictError
 from dbx.repositories.models import NodeStatus
 from dbx.repositories.storage import StorageError
 from dbx.services.files import FileService
@@ -76,7 +76,7 @@ def counters(db: FakeSession) -> tuple[int, int]:
 async def expire_via_complete(db: FakeSession, storage: FakeStorage, file_id: uuid.UUID) -> None:
     """`complete` after the URL window: "Upload expired", soft-deleted, reservation kept."""
     late = UploadService(db, storage, clock=lambda: NOW + timedelta(hours=1))  # type: ignore[arg-type]
-    with pytest.raises(ProblemError) as exc:
+    with pytest.raises(AppError) as exc:
         await late.complete("alice", file_id)
     assert exc.value.title == "Upload expired"
 
@@ -188,7 +188,7 @@ async def test_a_size_mismatch_released_by_complete_is_not_released_again(
     upload's reservation."""
     mismatched = await upload(db, storage)
     storage.objects[key(mismatched)] = 99
-    with pytest.raises(ProblemError):
+    with pytest.raises(AppError):
         await uploads(db, storage).complete("alice", mismatched)
     other = await upload(db, storage)
     db.nodes[other].created_at = LATER  # still uploading, holds its 100 bytes
@@ -431,10 +431,9 @@ async def test_complete_during_the_sweep_cannot_count_an_object_being_deleted(
             return 100  # what complete saw just before the sweep's DELETE
 
     storage = SweepBetweenHeadAndLock()
-    with pytest.raises(ProblemError) as exc:
+    with pytest.raises(ConflictError):
         await UploadService(db, storage, clock=lambda: LATER).complete("alice", file_id)  # type: ignore[arg-type]
 
-    assert exc.value.status == 409
     assert reports == [SweepReport(scanned=1, released=1)]
     assert db.nodes[file_id].status == NodeStatus.PENDING
     assert counters(db) == (0, 0)
