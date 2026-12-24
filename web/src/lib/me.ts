@@ -1,17 +1,9 @@
 import { queryOptions, type QueryClient } from "@tanstack/react-query";
 
-import { apiJson } from "./api";
+import { apiJson, type Schemas } from "./api";
 
-export interface Me {
-  id: string;
-  email: string;
-  email_verified: boolean;
-  quota_bytes: number;
-  /** Ready files, those in trash too. */
-  used_bytes: number;
-  /** Unfinished uploads. */
-  reserved_bytes: number;
-}
+/** `used_bytes` counts ready files, those in trash too; `reserved_bytes` unfinished uploads. */
+export type Me = Schemas["Me"];
 
 /** The account and how much of its space is taken. */
 export const meQuery = queryOptions({

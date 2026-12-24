@@ -30,6 +30,7 @@ const FILES: FileItem[] = [
     size: 2_457_600,
     content_type: "application/pdf",
     created_at: "2026-12-13T10:15:00Z",
+    parent_id: null,
   },
   {
     id: "f1",
@@ -37,6 +38,7 @@ const FILES: FileItem[] = [
     size: 1024,
     content_type: "text/plain",
     created_at: "2026-12-10T08:30:00Z",
+    parent_id: null,
   },
 ];
 

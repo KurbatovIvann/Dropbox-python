@@ -1,21 +1,17 @@
 import { queryOptions, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 
-import { apiJson, type FileItem, type FolderItem } from "@/lib/api";
+import { apiJson, type FileItem, type Schemas } from "@/lib/api";
 
 /** Every file, whichever folder it is in, newest first. */
 export const filesQueryKey = ["files"] as const;
 
 export const filesQuery = queryOptions({
   queryKey: filesQueryKey,
-  queryFn: async () => (await apiJson<{ items: FileItem[] }>("/files")).items,
+  queryFn: async () => (await apiJson<Schemas["FileList"]>("/files")).items,
 });
 
-export interface FolderContents {
-  /** From the top folder down to the opened one; empty at the top level. */
-  breadcrumbs: { id: string; name: string }[];
-  folders: FolderItem[];
-  files: FileItem[];
-}
+/** The breadcrumbs go from the top folder down to the opened one; empty at the top level. */
+export type FolderContents = Schemas["FolderContentsOut"];
 
 export const foldersQueryKey = ["folders"] as const;
 

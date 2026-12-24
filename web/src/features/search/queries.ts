@@ -1,21 +1,15 @@
 import { infiniteQueryOptions, keepPreviousData } from "@tanstack/react-query";
 
-import { apiJson, type FileItem, type FolderItem, type Located } from "@/lib/api";
+import { apiJson, type Schemas } from "@/lib/api";
 
 /** The server refuses shorter and longer queries. */
 export const MIN_LENGTH = 2;
 export const MAX_LENGTH = 255;
 
-export type FoundFile = FileItem & Located;
-export type FoundFolder = FolderItem & Located;
-
-/** One page. Folders come before files, better matches first. */
-interface SearchResults {
-  folders: FoundFolder[];
-  items: FoundFile[];
-  /** On all pages. */
-  total: number;
-}
+export type FoundFile = Schemas["FoundFileOut"];
+export type FoundFolder = Schemas["FoundFolderOut"];
+/** One page, with the `total` on all pages. Folders come before files, better matches first. */
+type SearchResults = Schemas["SearchResults"];
 
 export const searchQueryKey = ["search"] as const;
 

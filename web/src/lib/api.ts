@@ -1,3 +1,4 @@
+import type { components } from "./api-schema.gen";
 import { getAccessToken, signOut } from "./auth";
 
 // The one way the SPA calls /api/v1. Every request carries `Authorization: Bearer <JWT>` (ADR-006).
@@ -72,6 +73,13 @@ export async function apiJson<T>(path: string, init: RequestInit = {}): Promise<
   return (await (await apiSend(path, init)).json()) as T;
 }
 
+/** A request with a JSON body. Check the body where it is written: `satisfies Schemas["…"]`. */
+export const jsonBody = (method: string, body: object): RequestInit => ({
+  method,
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify(body),
+});
+
 /** For what anyone may ask: nothing in the request says who is asking, or from which page. */
 export async function publicSend(path: string, init: RequestInit = {}): Promise<Response> {
   const url = new URL(`${API_PREFIX}/public${path}`, window.location.origin);
@@ -84,31 +92,15 @@ export async function publicSend(path: string, init: RequestInit = {}): Promise<
   return response;
 }
 
-/** A ready file as the API returns it (`GET /files`, `POST /uploads/{id}/complete`). */
-export interface FileItem {
-  id: string;
-  name: string;
-  size: number;
-  content_type: string | null;
-  created_at: string;
-  /** The folder it is in; null at the top level. */
-  parent_id?: string | null;
-}
+/** What the API sends and takes, generated from its schema (`pnpm api:update`). */
+export type Schemas = components["schemas"];
 
-/** A folder as the API returns it. The count and the size cover everything below it. */
-export interface FolderItem {
-  id: string;
-  name: string;
-  parent_id: string | null;
-  created_at: string;
-  file_count: number;
-  size: number;
-}
-
+/** A ready file. */
+export type FileItem = Schemas["FileOut"];
+/** A folder. The count and the size cover everything below it. */
+export type FolderItem = Schemas["FolderOut"];
 /** For what comes from anywhere, as in search: the folders it is in, the topmost first. */
-export interface Located {
-  path: { id: string; name: string }[];
-}
+export type Located = Pick<Schemas["FoundFileOut"], "path">;
 
 /** A storage PUT that did not succeed: `status` is 0 for a network or CORS failure. */
 export class StorageUploadError extends Error {

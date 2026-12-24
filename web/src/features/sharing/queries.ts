@@ -1,38 +1,24 @@
 import { queryOptions } from "@tanstack/react-query";
 
-import { apiJson, apiSend, publicSend } from "@/lib/api";
+import { apiJson, apiSend, jsonBody, publicSend, type Schemas } from "@/lib/api";
 
-export interface SharedLink {
-  id: string;
-  token: string;
-  /** The file it opens. */
-  node_id: string;
-  name: string;
-  size: number;
-  content_type: string | null;
-  created_at: string;
-  expires_at: string;
-  download_count: number;
-  max_downloads: number;
-  /** People reported the file, so the link does not work for now. */
-  paused: boolean;
-}
+/** `paused`: people reported the file, so the link does not work for now. */
+export type SharedLink = Schemas["LinkOut"];
 
-export const LINK_DAYS = [1, 7, 30] as const;
-export type LinkDays = (typeof LINK_DAYS)[number];
+export type LinkDays = Schemas["LinkRequest"]["days"];
+export const LINK_DAYS = [1, 7, 30] as const satisfies LinkDays[];
 
 /** The links of this account that have not expired and are not turned off. */
 export const linksQuery = queryOptions({
   queryKey: ["links"],
-  queryFn: async () => (await apiJson<{ items: SharedLink[] }>("/links")).items,
+  queryFn: async () => (await apiJson<Schemas["LinkList"]>("/links")).items,
 });
 
 export const createLink = (fileId: string, days: LinkDays) =>
-  apiJson<SharedLink>(`/nodes/${encodeURIComponent(fileId)}/link`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ days }),
-  });
+  apiJson<SharedLink>(
+    `/nodes/${encodeURIComponent(fileId)}/link`,
+    jsonBody("POST", { days } satisfies Schemas["LinkRequest"]),
+  );
 
 export async function turnOffLink(id: string): Promise<void> {
   await apiSend(`/links/${encodeURIComponent(id)}`, { method: "DELETE" });
@@ -59,12 +45,7 @@ export function whyStopped(link: SharedLink): { short: string; long: string } | 
 export const linkAddress = ({ token }: SharedLink) => `${window.location.origin}/s/${token}`;
 
 /** What a visitor learns about a shared file. Never whose it is. */
-export interface PublicFile {
-  name: string;
-  size: number;
-  content_type: string | null;
-  expires_at: string;
-}
+export type PublicFile = Schemas["SharedFileOut"];
 
 const publicPath = (token: string) => `/links/${encodeURIComponent(token)}`;
 
@@ -80,7 +61,7 @@ export const publicPreviewQuery = (token: string) =>
     queryKey: ["public-link", token, "preview"],
     queryFn: async () => {
       const response = await publicSend(`${publicPath(token)}/preview`);
-      return ((await response.json()) as { url: string }).url;
+      return ((await response.json()) as Schemas["FileLinkOut"]).url;
     },
     // The address works for 5 minutes, but what is on screen has loaded already.
     staleTime: Infinity,
@@ -90,21 +71,20 @@ export const publicPreviewQuery = (token: string) =>
 /** Saves the file. The answer is an attachment, so the page stays where it is. */
 export async function downloadPublicFile(token: string): Promise<void> {
   const response = await publicSend(`${publicPath(token)}/download`, { method: "POST" });
-  window.location.assign(((await response.json()) as { url: string }).url);
+  window.location.assign(((await response.json()) as Schemas["FileLinkOut"]).url);
 }
 
-export const REPORT_REASONS = {
+export type ReportReason = Schemas["ReportIn"]["reason"];
+export const REPORT_REASONS: Record<ReportReason, string> = {
   malware: "It has a virus or other malware",
   phishing: "It tries to trick people, for example out of a password",
   illegal: "It is against the law",
   other: "Something else",
-} as const;
-export type ReportReason = keyof typeof REPORT_REASONS;
+};
 
 export async function reportFile(token: string, reason: ReportReason): Promise<void> {
-  await publicSend(`${publicPath(token)}/report`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ reason }),
-  });
+  await publicSend(
+    `${publicPath(token)}/report`,
+    jsonBody("POST", { reason } satisfies Schemas["ReportIn"]),
+  );
 }
