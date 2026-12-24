@@ -1,20 +1,12 @@
 import { http, HttpResponse } from "msw/http";
-import { setupServer } from "msw/node";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
+
+import { fakeServer } from "@/test/api";
 
 import { AuthClientError } from "./auth";
 import { createNeonAuthAdapter, jwtExpiresAt, toAuthError } from "./neon-auth";
 
-const server = setupServer();
-beforeAll(() => {
-  server.listen({ onUnhandledFrame: "error" });
-});
-afterEach(() => {
-  server.resetHandlers();
-});
-afterAll(() => {
-  server.close();
-});
+const server = fakeServer();
 const AUTH = "https://auth.example.test/neondb/auth";
 const user = { id: "u1", email: "ann@example.com", emailVerified: true, name: "ann" };
 

@@ -1,25 +1,15 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
-import { http, HttpResponse } from "msw/http";
-import { setupServer } from "msw/node";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { screen, waitFor, within } from "@testing-library/react";
+import { http } from "msw/http";
+import { beforeEach, describe, expect, it } from "vitest";
 
 import type { FileItem } from "@/lib/api";
-import { setAuthAdapter } from "@/lib/auth";
-import { createMockAuthAdapter } from "@/lib/auth-mock";
-
-import { App } from "./App";
+import { apiAnswer, fakeFile, fakeServer, getFiles, getMe, problem } from "@/test/api";
+import { openApp, startSignedIn } from "@/test/app";
 
 // DRO-105: search and Recent through the whole app, because the address holds the search.
 
-const file = (name: string, created_at = "2026-12-10T08:30:00Z"): FileItem => ({
-  id: name,
-  name,
-  size: 1024,
-  content_type: null,
-  created_at,
-  parent_id: null,
-});
+const file = (name: string, created_at = "2026-12-10T08:30:00Z"): FileItem =>
+  fakeFile(name, { created_at });
 const FOUND = [
   { ...file("laptop-receipt.pdf"), path: [{ id: "d1", name: "Contracts" }] },
   { ...file("Old Laptop.zip"), path: [] },
@@ -28,49 +18,30 @@ const FOUND = [
 let files: FileItem[] = [];
 let asked: string[] = [];
 const results = (items: (typeof FOUND)[number][]) =>
-  HttpResponse.json({ folders: [], items, total: items.length });
+  apiAnswer("SearchResults", { folders: [], items, total: items.length });
 let answer: (q: string) => Response = () => results([]);
 
-const server = setupServer(
-  http.get("*/api/v1/me", () => HttpResponse.json({ id: "u1", email: "ann@example.com" })),
-  http.get("*/api/v1/files", () => HttpResponse.json({ items: files })),
-  http.get("*/api/v1/folders/root", () =>
-    HttpResponse.json({ breadcrumbs: [], folders: [], files: files }),
-  ),
+const server = fakeServer(
+  getMe(),
+  ...getFiles(() => files),
   http.get("*/api/v1/search", ({ request }) => {
     const q = new URL(request.url).searchParams.get("q") ?? "";
     asked.push(q);
     return answer(q);
   }),
 );
-beforeAll(() => {
-  server.listen({ onUnhandledFrame: "error" });
-});
-afterAll(() => {
-  server.close();
-});
+startSignedIn();
 
-beforeEach(async () => {
-  window.scrollTo = vi.fn();
-  localStorage.clear();
-  sessionStorage.clear();
+beforeEach(() => {
   files = [];
   asked = [];
   answer = () => results(FOUND);
-  const adapter = createMockAuthAdapter(sessionStorage);
-  await adapter.signIn("ann@example.com", "any-password");
-  setAuthAdapter(adapter);
-});
-afterEach(() => {
-  server.resetHandlers();
-  window.history.pushState({}, "", "/");
 });
 
 async function open(path: string, heading: string) {
-  window.history.pushState({}, "", path);
-  render(<App />);
+  const user = openApp(path);
   await screen.findByRole("heading", { level: 1, name: heading });
-  return { user: userEvent.setup(), box: screen.getByRole("searchbox", { name: "Search files" }) };
+  return { user, box: screen.getByRole("searchbox", { name: "Search files" }) };
 }
 
 const address = () => window.location.pathname + window.location.search;
@@ -173,10 +144,7 @@ describe("search", () => {
 
   it("shows an error with Retry", async () => {
     let fail = true;
-    answer = () =>
-      fail
-        ? HttpResponse.json({ title: "Bad", detail: "Try later." }, { status: 503 })
-        : results(FOUND);
+    answer = () => (fail ? problem(503, "Try later.") : results(FOUND));
     const { user } = await open("/search?q=laptop", "Results");
     // The query client retries once by itself, a second later.
     const alert = await screen.findByTestId("search-error", {}, { timeout: 4000 });
@@ -200,7 +168,7 @@ describe("search in all folders", () => {
   };
 
   it("shows folders first, and where each result is", async () => {
-    answer = () => HttpResponse.json({ folders: [folder], items: FOUND, total: 3 });
+    answer = () => apiAnswer("SearchResults", { folders: [folder], items: FOUND, total: 3 });
     await open("/search?q=receipt%20laptop", "Results");
 
     const row = await screen.findByTestId("folder-row");
@@ -231,7 +199,7 @@ describe("search in all folders", () => {
       http.get("*/api/v1/search", ({ request }) => {
         offset = new URL(request.url).searchParams.get("offset");
         const items = offset ? [{ ...file("third.txt"), path: [] }] : FOUND;
-        return HttpResponse.json({ folders: [], items, total: 3 });
+        return apiAnswer("SearchResults", { folders: [], items, total: 3 });
       }),
     );
     const { user } = await open("/search?q=laptop", "Results");

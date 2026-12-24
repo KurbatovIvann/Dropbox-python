@@ -37,7 +37,7 @@ export function DetailsPanel({ item, onClose }: DetailsPanelProps) {
 }
 
 function Content({ item }: { item: Item }) {
-  const parentId = item.parent_id ?? null;
+  const parentId = item.parent_id;
   // The list may hold files from anywhere, so the folder's name can be missing here.
   const folder = useQuery({ ...folderQuery(parentId), enabled: parentId !== null });
   const place = parentId === null ? "Files" : folder.data?.breadcrumbs.at(-1)?.name;

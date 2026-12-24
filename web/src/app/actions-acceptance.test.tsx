@@ -1,34 +1,16 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw/http";
-import { setupServer } from "msw/node";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 
-import { setAuthAdapter } from "@/lib/auth";
-import { createMockAuthAdapter } from "@/lib/auth-mock";
-
-import { App } from "./App";
+import { ME, apiAnswer, fakeFile, fakeFolder, fakeServer, problem } from "@/test/api";
+import { openApp, startSignedIn } from "@/test/app";
 
 // QA acceptance tests for DRO-132 (ADR-010): pressing things while a slow server is still busy.
 
 const at = "2026-12-20T10:12:00Z";
-const file = (name: string) => ({
-  id: name,
-  name,
-  size: 1,
-  content_type: null,
-  created_at: at,
-  parent_id: null,
-  path: [],
-});
-const TRIPS = {
-  id: "trips",
-  name: "Trips",
-  parent_id: null,
-  created_at: at,
-  file_count: 0,
-  size: 0,
-};
+const file = (name: string) => ({ ...fakeFile(name, { size: 1, created_at: at }), path: [] });
+const TRIPS = fakeFolder("trips", "Trips", { created_at: at });
 
 let files: ReturnType<typeof file>[];
 let sent: string[];
@@ -36,16 +18,16 @@ let sent: string[];
 let waiting: Map<string, (response: Response) => void>;
 let listsAnswer: boolean;
 
-const server = setupServer(
+fakeServer(
   http.get("*/api/v1/*", ({ request }) => {
     if (!listsAnswer) return new Promise<Response>(() => undefined);
     const path = new URL(request.url).pathname.replace("/api/v1", "");
-    if (path === "/me") return HttpResponse.json({ id: "u1", email: "ann@example.com" });
-    if (path === "/files") return HttpResponse.json({ items: files });
+    if (path === "/me") return apiAnswer("Me", ME);
+    if (path === "/files") return apiAnswer("FileList", { items: files });
     if (path === "/search")
-      return HttpResponse.json({ folders: [], items: files, total: files.length });
+      return apiAnswer("SearchResults", { folders: [], items: files, total: files.length });
     const isRoot = path === "/folders/root";
-    return HttpResponse.json({
+    return apiAnswer("FolderContentsOut", {
       breadcrumbs: isRoot ? [] : [{ id: "trips", name: "Trips" }],
       folders: isRoot ? [TRIPS] : [],
       files: isRoot ? files : [],
@@ -59,33 +41,14 @@ const server = setupServer(
     });
   }),
 );
-beforeAll(() => {
-  server.listen({ onUnhandledFrame: "error" });
-});
-afterAll(() => {
-  server.close();
-});
-beforeEach(async () => {
-  window.scrollTo = vi.fn();
-  localStorage.clear();
-  sessionStorage.clear();
+startSignedIn();
+beforeEach(() => {
   files = [file("a.txt"), file("b.txt"), file("c.txt")];
   sent = [];
   waiting = new Map();
   listsAnswer = true;
-  const adapter = createMockAuthAdapter(sessionStorage);
-  await adapter.signIn("ann@example.com", "any-password");
-  setAuthAdapter(adapter);
-});
-afterEach(() => {
-  window.history.pushState({}, "", "/");
 });
 
-function open(path: string) {
-  window.history.pushState({}, "", path);
-  render(<App />);
-  return userEvent.setup();
-}
 async function choose(user: ReturnType<typeof userEvent.setup>, name: string, action: string) {
   await user.click(await screen.findByRole("button", { name: `Actions for ${name}` }));
   await user.click(screen.getByTestId(action));
@@ -96,18 +59,18 @@ async function answer(path: string, response: Response) {
   });
   waiting.get(path)?.(response);
 }
-const refused = () => HttpResponse.json({ detail: "Try later.", status: 503 }, { status: 503 });
+const refused = () => problem(503, "Try later.");
 const names = () => screen.queryAllByTestId("file-open").map((button) => button.textContent);
 
 describe("on a slow server", () => {
   it("a file put in trash from the search is gone from Files too, before its list loads", async () => {
-    const user = open("/");
+    const user = openApp("/");
     await screen.findAllByTestId("file-open");
     await user.type(screen.getByRole("searchbox"), "txt{Enter}");
     await screen.findByRole("heading", { level: 1, name: "Results" });
     await choose(user, "a.txt", "action-trash");
     files = files.slice(1);
-    await answer("a.txt/trash", HttpResponse.json({}));
+    await answer("a.txt/trash", new HttpResponse(null, { status: 204 }));
     await screen.findByText("“a.txt” is in trash.");
     await waitFor(() => {
       expect(names()).toEqual(["b.txt", "c.txt"]);
@@ -120,7 +83,7 @@ describe("on a slow server", () => {
   });
 
   it("of two files on their way to trash only the refused one comes back", async () => {
-    const user = open("/");
+    const user = openApp("/");
     await choose(user, "a.txt", "action-trash");
     await choose(user, "b.txt", "action-trash");
     await waitFor(() => {
@@ -128,7 +91,7 @@ describe("on a slow server", () => {
     });
 
     files = [file("a.txt"), file("c.txt")];
-    await answer("b.txt/trash", HttpResponse.json({}));
+    await answer("b.txt/trash", new HttpResponse(null, { status: 204 }));
     await answer("a.txt/trash", refused());
 
     await waitFor(() => {
@@ -138,7 +101,7 @@ describe("on a slow server", () => {
   });
 
   it("a move cannot be changed or sent again while it runs, and a refusal gives it back", async () => {
-    const user = open("/");
+    const user = openApp("/");
     await choose(user, "a.txt", "action-move");
     const dialog = within(await screen.findByRole("dialog"));
     const trips = await dialog.findByRole("radio", { name: "Trips" });

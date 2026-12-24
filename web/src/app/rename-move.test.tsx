@@ -1,49 +1,32 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
-import { http, HttpResponse } from "msw/http";
-import { setupServer } from "msw/node";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { screen, waitFor, within } from "@testing-library/react";
+import { http } from "msw/http";
+import { beforeEach, describe, expect, it } from "vitest";
 
 import type { FileItem, FolderItem } from "@/lib/api";
-import { setAuthAdapter } from "@/lib/auth";
-import { createMockAuthAdapter } from "@/lib/auth-mock";
-
-import { App } from "./App";
+import { apiAnswer, fakeFile, fakeFolder, fakeServer, getMe, problem } from "@/test/api";
+import { openApp, startSignedIn } from "@/test/app";
 
 // DRO-104: the menu of a file or a folder, renaming and moving, through the whole app.
 
-const folder = (id: string, name: string, parent_id: string | null = null): FolderItem => ({
-  id,
-  name,
-  parent_id,
-  created_at: "2026-12-10T08:30:00Z",
-  file_count: 0,
-  size: 0,
-});
-const PLAN: FileItem = {
+const folder = (id: string, name: string, parent_id: string | null = null): FolderItem =>
+  fakeFolder(id, name, { parent_id });
+const PLAN: FileItem = fakeFile("plan.v2.pdf", {
   id: "plan",
-  name: "plan.v2.pdf",
-  size: 1024,
   content_type: "application/pdf",
   created_at: "2026-12-11T08:30:00Z",
-  parent_id: null,
-};
+});
 
 let folders: FolderItem[] = [];
 let files: FileItem[] = [];
 let changes: unknown[] = [];
 
-const refuse = (detail: string) =>
-  HttpResponse.json(
-    { title: "Conflict", status: 409, detail },
-    { status: 409, headers: { "Content-Type": "application/problem+json" } },
-  );
+const refuse = (detail: string) => problem(409, detail);
 
-const server = setupServer(
-  http.get("*/api/v1/me", () => HttpResponse.json({ id: "u1", email: "ann@example.com" })),
-  http.get("*/api/v1/files", () => HttpResponse.json({ items: files })),
+const server = fakeServer(
+  getMe(),
+  http.get("*/api/v1/files", () => apiAnswer("FileList", { items: files })),
   http.get("*/api/v1/search", () =>
-    HttpResponse.json({
+    apiAnswer("SearchResults", {
       folders: [],
       items: files.map((file) => ({ ...file, path: [] })),
       total: files.length,
@@ -58,7 +41,7 @@ const server = setupServer(
       breadcrumbs.unshift({ id: stepId, name });
       step = folders.find((item) => item.id === parent_id);
     }
-    return HttpResponse.json({
+    return apiAnswer("FolderContentsOut", {
       breadcrumbs,
       folders: folders.filter((item) => item.parent_id === id),
       files: files.filter((item) => item.parent_id === id),
@@ -68,46 +51,29 @@ const server = setupServer(
     const { name, parent_id } = (await request.json()) as FolderItem;
     const created = folder(`new-${name}`, name, parent_id);
     folders = [...folders, created];
-    return HttpResponse.json(created, { status: 201 });
+    return apiAnswer("FolderOut", created, 201);
   }),
   http.patch("*/api/v1/nodes/:id", async ({ params, request }) => {
     const change = (await request.json()) as Partial<FileItem>;
-    changes.push({ id: params.id, ...change });
+    changes.push({ id: String(params.id), ...change });
     if (change.name === "Taken") return refuse("A folder with this name already exists here.");
     files = files.map((item) => (item.id === params.id ? { ...item, ...change } : item));
     folders = folders.map((item) =>
       item.id === params.id ? { ...item, ...(change as Partial<FolderItem>) } : item,
     );
-    return HttpResponse.json({ id: params.id, kind: "file", name: "", parent_id: null });
+    return apiAnswer("NodeOut", { id: String(params.id), kind: "file", name: "", parent_id: null });
   }),
 );
-beforeAll(() => {
-  server.listen({ onUnhandledFrame: "error" });
-});
-afterAll(() => {
-  server.close();
-});
+startSignedIn();
 
-beforeEach(async () => {
-  window.scrollTo = vi.fn();
+beforeEach(() => {
   folders = [folder("work", "Work"), folder("photos", "Photos"), folder("y26", "2026", "work")];
   files = [PLAN];
   changes = [];
-  sessionStorage.clear();
-  localStorage.clear();
-  const auth = createMockAuthAdapter(sessionStorage);
-  setAuthAdapter(auth);
-  await auth.signIn("ann@example.com", "password-1");
-});
-afterEach(() => {
-  server.resetHandlers();
-  window.history.pushState({}, "", "/");
 });
 
 async function openMenu(name: string, path = "/") {
-  window.history.pushState({}, "", path);
-  render(<App />);
-  const user = userEvent.setup();
+  const user = openApp(path);
   await user.click(await screen.findByRole("button", { name: `Actions for ${name}` }));
   return user;
 }

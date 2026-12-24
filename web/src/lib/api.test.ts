@@ -1,20 +1,12 @@
 import { http, HttpResponse } from "msw/http";
-import { setupServer } from "msw/node";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import { fakeServer } from "@/test/api";
 
 import { ApiError, apiFetch, apiJson, putToStorage, StorageUploadError } from "./api";
 import { getAuthState, refreshSession, setAuthAdapter, type AuthAdapter } from "./auth";
 
-const server = setupServer();
-beforeAll(() => {
-  server.listen({ onUnhandledFrame: "error" });
-});
-afterEach(() => {
-  server.resetHandlers();
-});
-afterAll(() => {
-  server.close();
-});
+const server = fakeServer();
 const user = { id: "u1", email: "ann@example.com" };
 
 /** An adapter whose JWT changes on every forced refresh: jwt-1, jwt-2, ... */

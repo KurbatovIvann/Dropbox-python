@@ -1,48 +1,26 @@
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { cleanup, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { http, HttpResponse } from "msw/http";
-import { setupServer } from "msw/node";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { setAuthAdapter } from "@/lib/auth";
-import { createMockAuthAdapter } from "@/lib/auth-mock";
-
-import { App } from "./App";
+import { ANN, fakeServer, getFiles, getMe } from "@/test/api";
+import { openApp, startSignedIn } from "@/test/app";
 
 // QA acceptance tests for DRO-97 (ADR-010): the signed-in shell, through the whole app.
 
-const EMAIL = "ann@example.com";
-const server = setupServer(
-  http.get("*/api/v1/me", () => HttpResponse.json({ id: "u1", email: EMAIL })),
-  http.get("*/api/v1/files", () => HttpResponse.json({ items: [] })),
-  http.get("*/api/v1/folders/root", () =>
-    HttpResponse.json({ breadcrumbs: [], folders: [], files: [] }),
-  ),
-);
-beforeAll(() => {
-  server.listen({ onUnhandledFrame: "error" });
-});
-afterAll(() => {
-  server.close();
-});
+const EMAIL = ANN;
+fakeServer(getMe(), ...getFiles(() => []));
+startSignedIn();
 
 async function openSignedIn() {
-  setAuthAdapter(createMockAuthAdapter(sessionStorage));
-  render(<App />);
+  openApp();
   await screen.findByRole("heading", { level: 1, name: "Files" });
 }
 
 describe("signed-in shell", () => {
-  beforeEach(async () => {
-    window.scrollTo = vi.fn();
-    localStorage.clear();
-    sessionStorage.clear();
+  beforeEach(() => {
     document.documentElement.classList.remove("dark");
-    await createMockAuthAdapter(sessionStorage).signIn(EMAIL, "any-password");
-    window.history.pushState({}, "", "/");
   });
   afterEach(() => {
-    localStorage.clear();
     document.documentElement.classList.remove("dark");
   });
 

@@ -1,38 +1,29 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
-import { http, HttpResponse } from "msw/http";
-import { setupServer } from "msw/node";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { screen, waitFor, within } from "@testing-library/react";
+import { http } from "msw/http";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { setAuthAdapter } from "@/lib/auth";
-import { createMockAuthAdapter } from "@/lib/auth-mock";
-
-import { App } from "./App";
+import { apiAnswer, fakeFolder, fakeServer, getFiles, getMe, problem } from "@/test/api";
+import { openApp, startSignedIn } from "@/test/app";
 
 // Acceptance tests for DRO-103, written by the independent reviewer from the issue's criteria.
 
-const WORK = {
-  id: "work",
-  name: "Work",
-  parent_id: null,
-  created_at: "2026-12-10T08:30:00Z",
-  file_count: 0,
-  size: 0,
-};
-const REFUSED = { title: "Conflict", status: 409, detail: "Not enough space left." };
-const PROBLEM = { status: 409, headers: { "Content-Type": "application/problem+json" } };
+const WORK = fakeFolder("work", "Work");
 
 let uploads: { name: string; parent_id?: string | null }[] = [];
 let release: () => void = () => undefined;
 
-const server = setupServer(
-  http.get("*/api/v1/me", () => HttpResponse.json({ id: "u1", email: "ann@example.com" })),
-  http.get("*/api/v1/files", () => HttpResponse.json({ items: [] })),
-  http.get("*/api/v1/folders/root", () =>
-    HttpResponse.json({ breadcrumbs: [], folders: [WORK], files: [] }),
+fakeServer(
+  getMe(),
+  ...getFiles(
+    () => [],
+    () => [WORK],
   ),
   http.get("*/api/v1/folders/work", () =>
-    HttpResponse.json({ breadcrumbs: [{ id: "work", name: "Work" }], folders: [], files: [] }),
+    apiAnswer("FolderContentsOut", {
+      breadcrumbs: [{ id: "work", name: "Work" }],
+      folders: [],
+      files: [],
+    }),
   ),
   http.post("*/api/v1/uploads", async ({ request }) => {
     uploads.push((await request.json()) as (typeof uploads)[number]);
@@ -41,39 +32,21 @@ const server = setupServer(
       await new Promise<void>((resolve) => {
         release = resolve;
       });
-    return HttpResponse.json(REFUSED, PROBLEM);
+    return problem(409, "Not enough space left.");
   }),
 );
-beforeAll(() => {
-  server.listen({ onUnhandledFrame: "error" });
-});
-afterAll(() => {
-  server.close();
-});
+startSignedIn();
 
-beforeEach(async () => {
-  window.scrollTo = vi.fn();
+beforeEach(() => {
   uploads = [];
-  sessionStorage.clear();
-  localStorage.clear();
-  const auth = createMockAuthAdapter(sessionStorage);
-  setAuthAdapter(auth);
-  await auth.signIn("ann@example.com", "password-1");
 });
 afterEach(() => {
   release();
-  server.resetHandlers();
 });
-
-function open(path: string) {
-  window.history.pushState({}, "", path);
-  render(<App />);
-  return userEvent.setup();
-}
 
 describe("folders", () => {
   it("get every file picked inside them, also after the person has left", async () => {
-    const user = open("/folders/work");
+    const user = openApp("/folders/work");
     await screen.findByRole("heading", { level: 1, name: "Work" });
     await user.upload(screen.getByTestId("upload-input"), [
       new File(["a"], "a.txt"),
@@ -97,7 +70,7 @@ describe("folders", () => {
   });
 
   it("take no file that is picked at the top level after leaving one", async () => {
-    const user = open("/folders/work");
+    const user = openApp("/folders/work");
     await user.click(await screen.findByRole("link", { name: "Files", current: false }));
     await screen.findByRole("heading", { level: 1, name: "Files" });
     await user.upload(screen.getByTestId("upload-input"), new File(["c"], "c.txt"));

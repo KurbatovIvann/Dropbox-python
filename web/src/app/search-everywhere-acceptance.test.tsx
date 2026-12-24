@@ -1,34 +1,22 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
-import { http, HttpResponse } from "msw/http";
-import { setupServer } from "msw/node";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { screen, waitFor, within } from "@testing-library/react";
+import { http } from "msw/http";
+import { beforeEach, describe, expect, it } from "vitest";
 
-import { setAuthAdapter } from "@/lib/auth";
-import { createMockAuthAdapter } from "@/lib/auth-mock";
-
-import { App } from "./App";
+import { apiAnswer, fakeFile, fakeFolder, fakeServer, getMe, problem } from "@/test/api";
+import { openApp, startSignedIn } from "@/test/app";
 
 // QA acceptance tests for DRO-123 (ADR-010): searching all folders from inside one of them.
 
-const created_at = "2026-12-10T08:30:00Z";
 const work = { id: "work", name: "Work" };
-const file = (name: string) => ({
-  id: name,
-  name,
-  size: 1024,
-  content_type: null,
-  created_at,
-  path: [work],
-});
-const folder = { ...work, parent_id: null, created_at, file_count: 0, size: 0, path: [] };
+const file = (name: string) => ({ ...fakeFile(name, { parent_id: "work" }), path: [work] });
+const folder = { ...fakeFolder("work", "Work"), path: [] };
 let next: () => Response;
 
-const server = setupServer(
-  http.get("*/api/v1/me", () => HttpResponse.json({ id: "u1", email: "ann@example.com" })),
-  http.get("*/api/v1/files", () => HttpResponse.json({ items: [] })),
+fakeServer(
+  getMe(),
+  http.get("*/api/v1/files", () => apiAnswer("FileList", { items: [] })),
   http.get("*/api/v1/folders/:id", ({ params }) =>
-    HttpResponse.json({
+    apiAnswer("FolderContentsOut", {
       breadcrumbs: params.id === "root" ? [] : [work],
       folders: [],
       files: [],
@@ -37,33 +25,17 @@ const server = setupServer(
   http.get("*/api/v1/search", ({ request }) =>
     new URL(request.url).searchParams.has("offset")
       ? next()
-      : HttpResponse.json({ folders: [folder], items: [file("work 1.txt")], total: 3 }),
+      : apiAnswer("SearchResults", { folders: [folder], items: [file("work 1.txt")], total: 3 }),
   ),
 );
-beforeAll(() => {
-  server.listen({ onUnhandledFrame: "error" });
-});
-afterAll(() => {
-  server.close();
-});
-beforeEach(async () => {
-  window.scrollTo = vi.fn();
-  localStorage.clear();
-  sessionStorage.clear();
-  next = () => HttpResponse.json({ folders: [], items: [file("work 2.txt")], total: 3 });
-  const adapter = createMockAuthAdapter(sessionStorage);
-  await adapter.signIn("ann@example.com", "any-password");
-  setAuthAdapter(adapter);
-});
-afterEach(() => {
-  window.history.pushState({}, "", "/");
+startSignedIn();
+beforeEach(() => {
+  next = () => apiAnswer("SearchResults", { folders: [], items: [file("work 2.txt")], total: 3 });
 });
 
 async function searchFromWork() {
-  window.history.pushState({}, "", "/folders/work");
-  render(<App />);
+  const user = openApp("/folders/work");
   await screen.findByRole("heading", { level: 1, name: "Work" });
-  const user = userEvent.setup();
   await user.keyboard("{Control>}[KeyK]{/Control}");
   await user.keyboard("work{Enter}");
   await screen.findByTestId("folder-row");
@@ -92,7 +64,7 @@ describe("searching all folders from inside one", () => {
 
   it("keeps the results when the next page fails, and can try again", async () => {
     const good = next;
-    next = () => HttpResponse.json({ title: "Unavailable", status: 503 }, { status: 503 });
+    next = () => problem(503, "Unavailable.");
     const user = await searchFromWork();
     await user.click(screen.getByRole("button", { name: "Show more" }));
 

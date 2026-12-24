@@ -145,4 +145,13 @@ with the API, and `make fe-typecheck` compares the types with the schema. Only t
 generated. The HTTP client stays by hand (`web/src/lib/api.ts`), because the part that matters is
 its own: the token refresh after a 401.
 
+### Tests
+
+Tests of a page open the whole app against a fake API. The shared parts are in `web/src/test/`:
+
+- `api.ts`: `fakeServer(...)`, sample data such as `fakeFile(...)`, and `apiAnswer("FileList", …)`,
+  which TypeScript checks against the schema. Do not write an answer of the API without it.
+- `app.tsx`: `startSignedIn()` and `openApp("/folders/work")`.
+- `setup.ts`: what jsdom lacks. After each test it also empties the browser storage and goes to `/`.
+
 Every interactive element gets an accessible role or a `data-testid`.

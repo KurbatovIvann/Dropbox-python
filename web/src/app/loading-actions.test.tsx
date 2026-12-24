@@ -1,39 +1,31 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { http, HttpResponse } from "msw/http";
-import { setupServer } from "msw/node";
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { http } from "msw/http";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setAuthAdapter } from "@/lib/auth";
 import { createMockAuthAdapter } from "@/lib/auth-mock";
-
-import { App } from "./App";
+import { apiAnswer, fakeFile, fakeFolder, fakeServer, getFiles, getMe, problem } from "@/test/api";
+import { openApp, startSignedIn } from "@/test/app";
 
 // DRO-132: a press shows at once that it works, and a second one sends nothing.
 
 const at = "2026-12-20T10:12:00Z";
-const file = (name: string) => ({ id: name, name, size: 1, content_type: null, created_at: at });
-const PROBLEM = {
-  status: 503,
-  headers: { "Content-Type": "application/problem+json" },
-};
+const file = (name: string) => fakeFile(name, { size: 1, created_at: at });
 let files: ReturnType<typeof file>[] = [];
 let trashed: ReturnType<typeof file>[] = [];
 /** Every request that changes something. It waits for `answer`. */
 let sent: string[] = [];
 let answer: (isOk: boolean) => void = () => undefined;
 
-const server = setupServer(
-  http.get("*/api/v1/me", () => HttpResponse.json({ id: "u1", email: "ann@example.com" })),
-  http.get("*/api/v1/files", () => HttpResponse.json({ items: files })),
-  http.get("*/api/v1/folders/root", () =>
-    HttpResponse.json({ breadcrumbs: [], folders: [], files }),
-  ),
+const server = fakeServer(
+  getMe(),
+  ...getFiles(() => files),
   http.get("*/api/v1/trash", () =>
-    HttpResponse.json({
+    apiAnswer("TrashList", {
       items: trashed.map((item) => ({
         ...item,
-        kind: "file",
+        kind: "file" as const,
         file_count: 1,
         folder_name: null,
         trashed_at: at,
@@ -48,39 +40,21 @@ const server = setupServer(
     const isOk = await new Promise<boolean>((resolve) => {
       answer = resolve;
     });
-    if (!isOk) return HttpResponse.json({ title: "Down", detail: "Try later." }, PROBLEM);
+    if (!isOk) return problem(503, "Try later.");
     const id = path.split("/")[2] ?? "";
     if (path.endsWith("/trash")) files = files.filter((item) => item.id !== id);
     if (path.endsWith("/restore")) trashed = trashed.filter((item) => item.id !== id);
-    if (path === "/folders")
-      return HttpResponse.json({ ...file("Trips"), parent_id: null, file_count: 0 });
-    return HttpResponse.json({ id, name: id, parent_id: null });
+    if (path === "/folders") return apiAnswer("FolderOut", fakeFolder("trips", "Trips"));
+    return apiAnswer("NodeOut", { id, kind: "file", name: id, parent_id: null });
   }),
 );
-beforeAll(() => {
-  server.listen({ onUnhandledFrame: "error" });
-});
-afterAll(() => {
-  server.close();
-});
+startSignedIn();
 
-beforeEach(async () => {
-  window.scrollTo = vi.fn();
+beforeEach(() => {
   files = [file("a.txt"), file("b.txt")];
   trashed = [file("old.txt")];
   sent = [];
-  sessionStorage.clear();
-  localStorage.clear();
-  const auth = createMockAuthAdapter(sessionStorage);
-  setAuthAdapter(auth);
-  await auth.signIn("ann@example.com", "password-1");
 });
-
-function open(path: string) {
-  window.history.pushState({}, "", path);
-  render(<App />);
-  return userEvent.setup();
-}
 
 async function choose(user: ReturnType<typeof userEvent.setup>, name: string, action: string) {
   await user.click(await screen.findByRole("button", { name: `Actions for ${name}` }));
@@ -91,7 +65,7 @@ const names = () => screen.getAllByTestId("file-open").map((button) => button.te
 
 describe("while an action runs", () => {
   it("its button is busy, keeps its name and does not send again", async () => {
-    const user = open("/");
+    const user = openApp("/");
     await user.click(await screen.findByTestId("new-folder"));
     const input = screen.getByTestId("item-name");
     await user.type(input, "Trips{Enter}");
@@ -114,7 +88,7 @@ describe("while an action runs", () => {
   });
 
   it("a new folder is on the page as soon as it is made", async () => {
-    const user = open("/");
+    const user = openApp("/");
     await user.click(await screen.findByTestId("new-folder"));
     await user.type(screen.getByTestId("item-name"), "Trips{Enter}");
     // From now on the lists do not answer.
@@ -126,11 +100,10 @@ describe("while an action runs", () => {
 
     expect(await screen.findByTestId("folder-row")).toHaveTextContent("Trips");
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    server.resetHandlers();
   });
 
   it("a file leaves for trash at once, and is back if the server refuses", async () => {
-    const user = open("/");
+    const user = openApp("/");
     await choose(user, "a.txt", "action-trash");
 
     await waitFor(() => {
@@ -146,7 +119,7 @@ describe("while an action runs", () => {
   });
 
   it("a file does not come back while the lists are loaded again", async () => {
-    const user = open("/");
+    const user = openApp("/");
     await choose(user, "a.txt", "action-trash");
     await waitFor(() => {
       expect(sent).toEqual(["POST /nodes/a.txt/trash"]);
@@ -159,7 +132,7 @@ describe("while an action runs", () => {
   });
 
   it("a restored item leaves the trash at once, and is back if the server refuses", async () => {
-    const user = open("/trash");
+    const user = openApp("/trash");
     await user.click(await screen.findByTestId("trash-restore"));
 
     expect(await screen.findByRole("heading", { name: "Trash is empty" })).toBeInTheDocument();
@@ -169,7 +142,7 @@ describe("while an action runs", () => {
   });
 
   it("a download says that it is being prepared, and is asked for once", async () => {
-    const user = open("/");
+    const user = openApp("/");
     await choose(user, "a.txt", "action-download");
     expect(await screen.findByText("Preparing “a.txt”…")).toBeInTheDocument();
     await choose(user, "a.txt", "action-download");
@@ -190,7 +163,7 @@ describe("while an action runs", () => {
       await auth.signOut();
     });
     setAuthAdapter({ ...auth, signOut });
-    const user = open("/");
+    const user = openApp("/");
     const button = await screen.findByRole("button", { name: "Sign out" });
     await user.click(button);
     expect(button).toHaveAttribute("aria-busy", "true");

@@ -18,7 +18,7 @@ const TOP = { id: null, name: "Files" };
 
 /** The tree of folders to pick the new place in. Each level loads when it is opened. */
 export function MoveForm({ item }: { item: Item }) {
-  const current = item.parent_id ?? null;
+  const current = item.parent_id;
   const [target, setTarget] = useState(current);
   // Until the person says otherwise, the tree is open down to where the item is now.
   const way = useQuery({ ...folderQuery(current), enabled: current !== null });
