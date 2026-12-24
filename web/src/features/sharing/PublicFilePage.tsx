@@ -11,6 +11,7 @@ import { ApiError } from "@/lib/api";
 import { reasonOf } from "@/lib/api-error";
 import { fileKind, KIND_NAMES, previewKind } from "@/lib/file-kind";
 import { formatDate, formatSize } from "@/lib/format";
+import { useTheme } from "@/lib/theme";
 import { cn } from "@/lib/utils";
 
 import {
@@ -23,6 +24,8 @@ import { ReportDialog } from "./ReportDialog";
 
 /** `/s/<token>`: one shared file, for anyone who has the link. */
 export function PublicFilePage({ token }: { token: string }) {
+  // There is no theme switch here, but the page still follows the device.
+  useTheme();
   const file = useQuery(publicFileQuery(token));
   const isGone = file.error instanceof ApiError && file.error.status === 404;
   return (
