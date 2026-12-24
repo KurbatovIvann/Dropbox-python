@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import { http, HttpResponse } from "msw/http";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -135,5 +135,46 @@ describe("a shared file", () => {
     await waitFor(() => {
       expect(dialog.getByTestId("report-close")).toHaveFocus();
     });
+  });
+});
+
+describe("the theme of a shared file", () => {
+  const root = document.documentElement;
+  const device = Object.assign(new EventTarget(), { matches: false });
+  function switchDevice(dark: boolean) {
+    device.matches = dark;
+    act(() => {
+      device.dispatchEvent(new Event("change"));
+    });
+  }
+
+  beforeEach(() => {
+    device.matches = false;
+    const matchMedia = vi
+      .spyOn(window, "matchMedia")
+      .mockReturnValue(device as unknown as MediaQueryList);
+    return () => {
+      matchMedia.mockRestore();
+      root.classList.remove("dark");
+    };
+  });
+
+  it("follows the device while the page is open", async () => {
+    open();
+    await screen.findByRole("heading", { name: "ridge.jpg" });
+    expect(root).not.toHaveClass("dark");
+
+    switchDevice(true);
+    expect(root).toHaveClass("dark");
+    switchDevice(false);
+    expect(root).not.toHaveClass("dark");
+  });
+
+  it("stays as the visitor chose, whatever the device does", async () => {
+    localStorage.setItem("komora-theme", "light");
+    open();
+    await screen.findByRole("heading", { name: "ridge.jpg" });
+    switchDevice(true);
+    expect(root).not.toHaveClass("dark");
   });
 });
