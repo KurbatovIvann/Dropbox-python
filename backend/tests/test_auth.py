@@ -1,8 +1,10 @@
 """JWT verification against a JWKS (DRO-23, ADR-006)."""
 
+import asyncio
 import time
 from typing import Any
 
+import httpx
 import jwt
 import pytest
 
@@ -12,6 +14,7 @@ from dbx.core.auth import (
     AuthUnavailableError,
     Claims,
     InvalidTokenError,
+    JwksCache,
     get_verifier,
 )
 from tests.auth_helpers import AUDIENCE, ISSUER, JWKS_URL, FakeNeonAuth
@@ -151,6 +154,28 @@ async def test_jwks_outage_at_the_start_is_not_the_users_fault(neon: FakeNeonAut
             await verifier.verify(neon.token())
 
     assert neon.fetches == 1  # a burst of requests does not become a burst of fetches
+
+
+async def test_requests_that_waited_for_a_hanging_fetch_do_not_repeat_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fetches = 0
+
+    async def hang(request: httpx.Request) -> httpx.Response:
+        nonlocal fetches
+        fetches += 1
+        await asyncio.sleep(0.15)  # the timeout, as long as the wait before the next try
+        raise httpx.ReadTimeout("no answer", request=request)
+
+    monkeypatch.setattr(auth, "JWKS_RETRY_S", 0.1)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(hang)) as client:
+        cache = JwksCache(JWKS_URL, client=client)
+        results = await asyncio.gather(
+            *(cache.get("key-1") for _ in range(5)), return_exceptions=True
+        )
+
+    assert [type(result) for result in results] == [AuthUnavailableError] * 5
+    assert fetches == 1
 
 
 async def test_after_a_failed_fetch_the_next_try_comes_soon(

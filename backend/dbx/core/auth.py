@@ -59,6 +59,9 @@ class JwksCache:
             wait = JWKS_RETRY_S if self._failed else JWKS_MIN_REFRESH_S
             if kid not in self._keys and time.monotonic() - self._fetched_at >= wait:
                 await self._refresh()
+                # From the end of the fetch: one that hangs outlasts the wait, and everybody
+                # queued on the lock would start another.
+                self._fetched_at = time.monotonic()
         if not self._keys:
             raise AuthUnavailableError("no signing keys")
         if kid not in self._keys:
@@ -67,7 +70,6 @@ class JwksCache:
 
     async def _refresh(self) -> None:
         """Replace the keys. When that fails the old ones stay, so known users stay signed in."""
-        self._fetched_at = time.monotonic()
         self._failed = True
         try:
             if self._client is not None:
