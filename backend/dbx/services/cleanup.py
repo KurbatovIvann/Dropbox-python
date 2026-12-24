@@ -10,17 +10,16 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 from datetime import timedelta
-from typing import Annotated
 
-from fastapi import Depends
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from dbx.core.clock import Clock, utc_now
-from dbx.core.config import Settings, get_settings
-from dbx.core.db import get_engine
+from dbx.core.config import Settings
+from dbx.core.db import new_session
 from dbx.services.rate_limits import RateLimiter
-from dbx.services.trash_purge import build_trash_purger
-from dbx.services.upload_sweep import build_upload_sweeper
+from dbx.services.storage import open_storage
+from dbx.services.trash_purge import TrashPurger
+from dbx.services.upload_sweep import UploadSweeper
 
 WINDOW = timedelta(minutes=10)
 BATCH = 25  # uploads, released uploads, deleted files and trashed items per run
@@ -31,7 +30,7 @@ log = logging.getLogger(__name__)
 
 class RequestCleanup:
     def __init__(self, settings: Settings, clock: Clock = utc_now) -> None:
-        self._settings = settings.model_copy(update={"sweep_batch_size": BATCH})
+        self._settings = settings
         self._clock = clock
 
     async def run(self) -> None:
@@ -52,8 +51,7 @@ class RequestCleanup:
         database errors carry user ids and object keys."""
         try:
             async with asyncio.timeout(STEP_TIMEOUT_S):
-                factory = async_sessionmaker(get_engine(self._settings), expire_on_commit=False)
-                async with factory() as session:
+                async with new_session(self._settings) as session:
                     return await step(session)
         except Exception as exc:
             log.warning("cleanup: %s stopped by %s", name, type(exc).__name__)
@@ -65,13 +63,19 @@ class RequestCleanup:
         return claimed
 
     async def _sweep_uploads(self, session: AsyncSession) -> bool:
-        report = await build_upload_sweeper(self._settings, session).run()
+        sweeper = UploadSweeper(
+            session,
+            open_storage(self._settings),
+            min_age=self._settings.sweep_min_age,
+            batch_size=BATCH,
+        )
+        report = await sweeper.run()
         if report.failed:
             log.warning("cleanup: %d uploads failed", report.failed)
         return True
 
     async def _purge_trash(self, session: AsyncSession) -> bool:
-        report = await build_trash_purger(self._settings, session, max_files=BATCH).run()
+        report = await TrashPurger(session, open_storage(self._settings)).run(max_files=BATCH)
         if report.unpurged:
             log.warning("cleanup: %d trashed files failed", report.unpurged)
         return True
@@ -83,9 +87,3 @@ class RequestCleanup:
         await limiter.first_in("cleanup-done", WINDOW)
         await session.commit()
         return True
-
-
-def get_request_cleanup(
-    settings: Annotated[Settings, Depends(get_settings)],
-) -> RequestCleanup:
-    return RequestCleanup(settings)

@@ -10,14 +10,10 @@ import uuid
 from collections.abc import Awaitable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Annotated
 
-from fastapi import Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from dbx.core.clock import Clock, utc_now
-from dbx.core.config import Settings, get_settings
-from dbx.core.db import get_session
 from dbx.core.errors import (
     ConflictError,
     FileTooLargeError,
@@ -28,7 +24,7 @@ from dbx.core.errors import (
 )
 from dbx.repositories.models import Node, NodeKind, NodeStatus, User
 from dbx.repositories.nodes import NodeRepository
-from dbx.repositories.storage import ObjectStorage, S3Storage, StorageError, object_key
+from dbx.repositories.storage import ObjectStorage, StorageError, object_key
 from dbx.repositories.users import UserRepository
 from dbx.services.files import FileInfo
 from dbx.services.nodes import check_place, validate_name
@@ -91,10 +87,7 @@ def check_unverified_pool(size: int, unverified_total: int) -> None:
 
 class UploadService:
     def __init__(
-        self,
-        session: AsyncSession,
-        storage: ObjectStorage,
-        clock: Clock = utc_now,
+        self, session: AsyncSession, storage: ObjectStorage, clock: Clock = utc_now
     ) -> None:
         self._session = session
         self._storage = storage
@@ -233,14 +226,3 @@ class UploadService:
             return await call
         except StorageError as exc:
             raise UnavailableError("File storage is unavailable.") from exc
-
-
-def get_upload_service(
-    settings: Annotated[Settings, Depends(get_settings)],
-    session: Annotated[AsyncSession, Depends(get_session)],
-) -> UploadService:
-    try:
-        storage = S3Storage.from_settings(settings)
-    except StorageError as exc:
-        raise UnavailableError("File storage is unavailable.") from exc
-    return UploadService(session, storage)

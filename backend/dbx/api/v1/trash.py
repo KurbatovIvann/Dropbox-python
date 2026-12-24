@@ -2,25 +2,16 @@
 
 import uuid
 from datetime import datetime
-from typing import Annotated
 
-from fastapi import APIRouter, Depends, Response, status
+from fastapi import APIRouter, Response, status
 from pydantic import BaseModel, Field
 
-from dbx.api.deps import CurrentUserDep
+from dbx.api.deps import CurrentUserDep, TrashPurgerDep, TrashServiceDep
 from dbx.api.problems import problems
 from dbx.api.v1.nodes import NodeOut
-from dbx.services.trash import (
-    TrashedItem,
-    TrashService,
-    get_trash_service,
-    get_trash_service_with_storage,
-)
+from dbx.services.trash import TrashedItem
 
 router = APIRouter(tags=["trash"])
-
-TrashServiceDep = Annotated[TrashService, Depends(get_trash_service)]
-DeletingServiceDep = Annotated[TrashService, Depends(get_trash_service_with_storage)]
 
 
 class TrashedOut(NodeOut):
@@ -98,11 +89,11 @@ async def list_trash(user: CurrentUserDep, service: TrashServiceDep) -> TrashLis
     responses=problems(404, 503),
 )
 async def delete_from_trash(
-    node_id: uuid.UUID, user: CurrentUserDep, service: DeletingServiceDep
+    node_id: uuid.UUID, user: CurrentUserDep, purger: TrashPurgerDep
 ) -> PurgeResult:
-    return PurgeResult(more=await service.delete_forever(user.id, node_id))
+    return PurgeResult(more=await purger.delete_forever(user.id, node_id))
 
 
 @router.delete("/trash", summary="Delete everything in trash forever", responses=problems(503))
-async def empty_trash(user: CurrentUserDep, service: DeletingServiceDep) -> PurgeResult:
-    return PurgeResult(more=await service.delete_forever(user.id, None))
+async def empty_trash(user: CurrentUserDep, purger: TrashPurgerDep) -> PurgeResult:
+    return PurgeResult(more=await purger.delete_forever(user.id, None))

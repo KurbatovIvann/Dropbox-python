@@ -2,19 +2,13 @@
 
 import uuid
 from datetime import datetime
-from typing import Annotated
 
-from fastapi import APIRouter, Depends, Response, status
+from fastapi import APIRouter, Response, status
 from pydantic import BaseModel, Field
 
-from dbx.api.deps import CurrentUserDep
+from dbx.api.deps import CurrentUserDep, FileServiceDep, FolderServiceDep
 from dbx.api.problems import problems
-from dbx.services.files import (
-    FileInfo,
-    FileService,
-    get_file_service,
-    get_file_service_with_storage,
-)
+from dbx.services.files import FileInfo
 
 router = APIRouter(tags=["files"])
 
@@ -44,10 +38,8 @@ class FileList(BaseModel):
 
 
 @router.get("/files", summary="The caller's ready files, newest first")
-async def list_files(
-    user: CurrentUserDep, service: Annotated[FileService, Depends(get_file_service)]
-) -> FileList:
-    return FileList(items=[FileOut.of(f) for f in await service.list_files(user.id)])
+async def list_files(user: CurrentUserDep, service: FolderServiceDep) -> FileList:
+    return FileList(items=[FileOut.of(f) for f in await service.list_all_files(user.id)])
 
 
 @router.delete(
@@ -64,7 +56,7 @@ async def list_files(
 async def delete_file(
     file_id: uuid.UUID,
     user: CurrentUserDep,
-    service: Annotated[FileService, Depends(get_file_service_with_storage)],
+    service: FileServiceDep,
 ) -> Response:
     await service.delete(user.id, file_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
@@ -89,7 +81,7 @@ class FileLinkOut(BaseModel):
 async def download_file(
     file_id: uuid.UUID,
     user: CurrentUserDep,
-    service: Annotated[FileService, Depends(get_file_service_with_storage)],
+    service: FileServiceDep,
 ) -> FileLinkOut:
     link = await service.download(user.id, file_id)
     return FileLinkOut(url=link.url, expires_at=link.expires_at)
@@ -108,7 +100,7 @@ async def download_file(
 async def preview_file(
     file_id: uuid.UUID,
     user: CurrentUserDep,
-    service: Annotated[FileService, Depends(get_file_service_with_storage)],
+    service: FileServiceDep,
 ) -> FileLinkOut:
     link = await service.preview(user.id, file_id)
     return FileLinkOut(url=link.url, expires_at=link.expires_at)

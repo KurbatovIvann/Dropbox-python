@@ -10,45 +10,12 @@ from pydantic import SecretStr
 
 from dbx.api import deps
 from dbx.core.config import Settings, get_settings
-from dbx.services.files import FileService, get_file_service, get_file_service_with_storage
-from dbx.services.uploads import MAX_FILE_BYTES, UploadService, get_upload_service
+from dbx.services.uploads import MAX_FILE_BYTES
 from dbx.services.users import CurrentUser
-from tests.fake_repositories import NOW, FakeSession, use_fake_repositories
+from tests.fake_repositories import NOW, FakeSession
 from tests.fake_storage import FakeStorage
 
 UNREACHABLE_DB = "postgresql+asyncpg://dbx:dbx@127.0.0.1:1/dbx"
-
-
-@pytest.fixture
-def db() -> FakeSession:
-    session = FakeSession()
-    session.add_user("alice")
-    session.add_user("bob")
-    return session
-
-
-@pytest.fixture
-def storage() -> FakeStorage:
-    return FakeStorage()
-
-
-@pytest.fixture
-def signed_in(
-    app: FastAPI, db: FakeSession, storage: FakeStorage, monkeypatch: pytest.MonkeyPatch
-) -> dict[str, str]:
-    """Requests act as the user named in the X-Test-User header (default alice)."""
-    use_fake_repositories(monkeypatch)
-    who = {"id": "alice"}
-    app.dependency_overrides[deps.current_user] = lambda: CurrentUser(
-        who["id"], f"{who['id']}@example.com"
-    )
-    app.dependency_overrides[get_upload_service] = lambda: UploadService(
-        db,  # type: ignore[arg-type]
-        storage,
-        clock=lambda: NOW,
-    )
-    app.dependency_overrides[get_file_service] = lambda: FileService(db)  # type: ignore[arg-type]
-    return who
 
 
 @pytest.mark.usefixtures("signed_in")
@@ -153,11 +120,7 @@ async def test_complete_with_missing_object_after_the_url_expired_is_409_and_kee
 ) -> None:
     started = await client.post("/api/v1/uploads", json={"name": "a.txt", "size": 3})
     file_id = started.json()["file_id"]
-    app.dependency_overrides[get_upload_service] = lambda: UploadService(
-        db,  # type: ignore[arg-type]
-        storage,
-        clock=lambda: NOW + timedelta(hours=1),
-    )
+    app.dependency_overrides[deps.get_clock] = lambda: lambda: NOW + timedelta(hours=1)
 
     response = await client.post(f"/api/v1/uploads/{file_id}/complete")
     again = await client.post(f"/api/v1/uploads/{file_id}/complete")
@@ -203,17 +166,30 @@ async def test_new_routes_without_a_token_are_401(
     assert response.headers["content-type"] == "application/problem+json"
 
 
-async def test_uploads_without_storage_configuration_are_503(
-    app: FastAPI, client: AsyncClient
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [
+        ("POST", "/api/v1/uploads"),
+        ("DELETE", f"/api/v1/files/{uuid.uuid4()}"),
+        ("GET", f"/api/v1/files/{uuid.uuid4()}/download"),
+        ("GET", f"/api/v1/files/{uuid.uuid4()}/preview"),
+        ("DELETE", "/api/v1/trash"),
+        ("POST", "/api/v1/public/links/token/download"),
+        ("GET", "/api/v1/public/links/token/preview"),
+    ],
+)
+async def test_routes_that_need_storage_are_503_when_it_is_not_configured(
+    app: FastAPI, client: AsyncClient, method: str, path: str
 ) -> None:
     app.dependency_overrides[get_settings] = lambda: Settings(
         _env_file=None, database_url=UNREACHABLE_DB, storage_bucket=""
     )
     app.dependency_overrides[deps.current_user] = lambda: CurrentUser("alice", "a@example.com")
 
-    response = await client.post("/api/v1/uploads", json={"name": "a", "size": 1})
+    response = await client.request(method, path, json={"name": "a", "size": 1})
 
     assert response.status_code == 503
+    assert response.headers["content-type"] == "application/problem+json"
     assert response.json()["detail"] == "File storage is not configured."
 
 
@@ -245,18 +221,6 @@ def test_new_routes_are_in_the_openapi_schema(app: FastAPI) -> None:
 # ---------------------------------------------------------------- delete (DRO-61)
 
 
-@pytest.fixture
-def deleting(
-    app: FastAPI, db: FakeSession, storage: FakeStorage, signed_in: dict[str, str]
-) -> dict[str, str]:
-    app.dependency_overrides[get_file_service_with_storage] = lambda: FileService(
-        db,  # type: ignore[arg-type]
-        storage,
-        clock=lambda: NOW,
-    )
-    return signed_in
-
-
 async def ready_file(client: AsyncClient, storage: FakeStorage, size: int = 3) -> str:
     started = await client.post("/api/v1/uploads", json={"name": "a.txt", "size": size})
     file_id: str = started.json()["file_id"]
@@ -265,7 +229,7 @@ async def ready_file(client: AsyncClient, storage: FakeStorage, size: int = 3) -
     return file_id
 
 
-@pytest.mark.usefixtures("deleting")
+@pytest.mark.usefixtures("signed_in")
 async def test_delete_returns_204_and_the_file_leaves_the_list(
     client: AsyncClient, db: FakeSession, storage: FakeStorage
 ) -> None:
@@ -285,11 +249,11 @@ async def test_delete_returns_204_and_the_file_leaves_the_list(
 
 
 async def test_delete_of_another_users_file_is_404_like_an_unknown_id(
-    client: AsyncClient, db: FakeSession, storage: FakeStorage, deleting: dict[str, str]
+    client: AsyncClient, db: FakeSession, storage: FakeStorage, signed_in: dict[str, str]
 ) -> None:
     file_id = await ready_file(client, storage)
 
-    deleting["id"] = "bob"
+    signed_in["id"] = "bob"
     theirs = await client.delete(f"/api/v1/files/{file_id}")
     unknown = await client.delete(f"/api/v1/files/{uuid.uuid4()}")
 
@@ -301,7 +265,7 @@ async def test_delete_of_another_users_file_is_404_like_an_unknown_id(
     assert storage.deleted == []
 
 
-@pytest.mark.usefixtures("deleting")
+@pytest.mark.usefixtures("signed_in")
 async def test_delete_of_a_pending_upload_is_404(
     client: AsyncClient, db: FakeSession, storage: FakeStorage
 ) -> None:
@@ -314,30 +278,17 @@ async def test_delete_of_a_pending_upload_is_404(
     assert storage.deleted == []
 
 
-@pytest.mark.usefixtures("deleting")
+@pytest.mark.usefixtures("signed_in")
 async def test_delete_with_a_malformed_id_is_422(client: AsyncClient) -> None:
     response = await client.delete("/api/v1/files/not-a-uuid")
 
     assert response.status_code == 422
 
 
-async def test_delete_without_storage_configured_is_503(
-    app: FastAPI, client: AsyncClient, signed_in: dict[str, str]
-) -> None:
-    app.dependency_overrides[get_settings] = lambda: Settings(
-        _env_file=None, database_url=UNREACHABLE_DB
-    )
-
-    response = await client.delete(f"/api/v1/files/{uuid.uuid4()}")
-
-    assert response.status_code == 503
-    assert response.headers["content-type"] == "application/problem+json"
-
-
 # ---------------------------------------------------------------- download (DRO-80)
 
 
-@pytest.mark.usefixtures("deleting")
+@pytest.mark.usefixtures("signed_in")
 async def test_download_returns_a_link_valid_for_5_minutes(
     client: AsyncClient, storage: FakeStorage
 ) -> None:
@@ -354,13 +305,13 @@ async def test_download_returns_a_link_valid_for_5_minutes(
 
 
 async def test_download_of_another_users_or_a_pending_file_is_404_like_an_unknown_id(
-    client: AsyncClient, storage: FakeStorage, deleting: dict[str, str]
+    client: AsyncClient, storage: FakeStorage, signed_in: dict[str, str]
 ) -> None:
     file_id = await ready_file(client, storage)
     pending = (await client.post("/api/v1/uploads", json={"name": "b", "size": 1})).json()
 
     mine_pending = await client.get(f"/api/v1/files/{pending['file_id']}/download")
-    deleting["id"] = "bob"
+    signed_in["id"] = "bob"
     theirs = await client.get(f"/api/v1/files/{file_id}/download")
     unknown = await client.get(f"/api/v1/files/{uuid.uuid4()}/download")
 
@@ -370,19 +321,6 @@ async def test_download_of_another_users_or_a_pending_file_is_404_like_an_unknow
     assert bodies[0] == bodies[1] == bodies[2]
     assert theirs.headers["content-type"] == "application/problem+json"
     assert storage.presigned_gets == []
-
-
-async def test_download_without_storage_configured_is_503(
-    app: FastAPI, client: AsyncClient, signed_in: dict[str, str]
-) -> None:
-    app.dependency_overrides[get_settings] = lambda: Settings(
-        _env_file=None, database_url=UNREACHABLE_DB
-    )
-
-    response = await client.get(f"/api/v1/files/{uuid.uuid4()}/download")
-
-    assert response.status_code == 503
-    assert response.headers["content-type"] == "application/problem+json"
 
 
 def test_download_is_in_the_openapi_schema(app: FastAPI) -> None:

@@ -11,11 +11,11 @@ from dbx.core.errors import (
     NoPreviewError,
     NotFoundError,
     RateLimitedError,
-    UnavailableError,
 )
 from dbx.repositories.models import Node, NodeKind, NodeStatus
 from dbx.repositories.storage import object_key
 from dbx.services.files import FILE_URL_TTL, FileService, preview_type
+from dbx.services.folders import FolderService
 from tests.fake_repositories import NOW, FakeSession, use_fake_repositories
 from tests.fake_storage import FakeStorage
 
@@ -83,7 +83,7 @@ async def test_delete_hides_the_file_uncounts_it_and_deletes_the_object(
     assert db.nodes[file_id].deleted_at == NOW
     assert (db.users["alice"].used_bytes, db.users["alice"].reserved_bytes) == (200, 50)
     assert storage.deleted == [object_key("alice", file_id)]
-    assert await service.list_files("alice") == []
+    assert await FolderService(db).list_all_files("alice") == []  # type: ignore[arg-type]
 
 
 async def test_delete_commits_the_counters_before_the_storage_call(
@@ -199,18 +199,7 @@ async def test_a_storage_failure_after_the_commit_still_deletes_the_file(
 
     assert db.nodes[file_id].deleted_at == NOW
     assert db.users["alice"].used_bytes == 200
-    assert await service.list_files("alice") == []
-
-
-async def test_delete_without_storage_is_503_and_changes_nothing(
-    db: FakeSession, storage: FakeStorage
-) -> None:
-    file_id = add_file(db, storage)
-
-    exc = await problem(FileService(db).delete("alice", file_id))  # type: ignore[arg-type]
-
-    assert isinstance(exc, UnavailableError)
-    assert db.nodes[file_id].deleted_at is None
+    assert await FolderService(db).list_all_files("alice") == []  # type: ignore[arg-type]
 
 
 # ---------------------------------------------------------------- download (DRO-80)
@@ -305,14 +294,6 @@ async def test_download_of_a_folder_is_404(service: FileService, db: FakeSession
     exc = await problem(service.download("alice", folder.id))
 
     assert isinstance(exc, NotFoundError)
-
-
-async def test_download_without_storage_is_503(db: FakeSession, storage: FakeStorage) -> None:
-    file_id = add_file(db, storage)
-
-    exc = await problem(FileService(db).download("alice", file_id))  # type: ignore[arg-type]
-
-    assert isinstance(exc, UnavailableError)
 
 
 # ---------------------------------------------------------------- preview (DRO-106)

@@ -3,12 +3,9 @@
 import uuid
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Annotated
 
-from fastapi import Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from dbx.core.db import get_session
 from dbx.core.errors import NotFoundError
 from dbx.repositories.models import Node, NodeKind, NodeStatus
 from dbx.repositories.nodes import NodeRepository
@@ -69,6 +66,11 @@ class FolderService:
         await self._session.commit()
         return FolderInfo.of(folder)
 
+    async def list_all_files(self, owner_id: str) -> list[FileInfo]:
+        """The owner's ready files in all folders, newest first."""
+        nodes = await NodeRepository(self._session).list_ready_files(owner_id)
+        return [FileInfo.of(node) for node in nodes]
+
     async def open(self, owner_id: str, folder_id: uuid.UUID | None) -> FolderContents:
         """What a folder (null = root) holds, if it is one of the owner's folders."""
         nodes = NodeRepository(self._session)
@@ -86,9 +88,3 @@ class FolderService:
                 FileInfo.of(node) for node in await nodes.list_files_in_folder(owner_id, folder_id)
             ],
         )
-
-
-def get_folder_service(
-    session: Annotated[AsyncSession, Depends(get_session)],
-) -> FolderService:
-    return FolderService(session)

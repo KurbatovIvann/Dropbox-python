@@ -14,7 +14,7 @@ from dbx.repositories.models import Node, RateCounter, User
 from dbx.repositories.storage import S3Storage, StorageError
 from dbx.services import cleanup
 from dbx.services.cleanup import WINDOW, RequestCleanup
-from dbx.services.upload_sweep import build_upload_sweeper
+from tests.integration.sweeps import sweep_uploads
 from tests.integration.test_trash_acceptance import SIZE, Person, alice
 from tests.integration.test_uploads import Bucket, bucket, neon, storage_http
 
@@ -174,7 +174,7 @@ async def test_the_job_at_the_same_time_releases_once(
 
     await asyncio.gather(
         RequestCleanup(storage_settings).run(),
-        build_upload_sweeper(storage_settings, session).run(),
+        sweep_uploads(storage_settings, session),
     )
 
     assert await counters(session) == (0, SIZE)

@@ -3,51 +3,14 @@
 import uuid
 
 import pytest
-from fastapi import FastAPI
 from httpx import AsyncClient
 
-from dbx.api import deps
 from dbx.repositories.models import Node, NodeKind, NodeStatus
-from dbx.services.files import FileService, get_file_service
-from dbx.services.folders import FolderService, get_folder_service
 from dbx.services.nodes import MAX_NODES
-from dbx.services.uploads import UploadService, get_upload_service
-from dbx.services.users import CurrentUser
-from tests.fake_repositories import NOW, FakeSession, use_fake_repositories
+from tests.fake_repositories import NOW, FakeSession
 from tests.fake_storage import FakeStorage
 
-
-@pytest.fixture
-def db() -> FakeSession:
-    session = FakeSession()
-    session.add_user("alice")
-    session.add_user("bob")
-    return session
-
-
-@pytest.fixture
-def storage() -> FakeStorage:
-    return FakeStorage()
-
-
-@pytest.fixture(autouse=True)
-def who(
-    app: FastAPI, db: FakeSession, storage: FakeStorage, monkeypatch: pytest.MonkeyPatch
-) -> dict[str, str]:
-    """Requests act as the user under "id" (alice unless a test changes it)."""
-    use_fake_repositories(monkeypatch)
-    user = {"id": "alice"}
-    app.dependency_overrides[deps.current_user] = lambda: CurrentUser(
-        user["id"], f"{user['id']}@example.com"
-    )
-    app.dependency_overrides[get_folder_service] = lambda: FolderService(db)  # type: ignore[arg-type]
-    app.dependency_overrides[get_file_service] = lambda: FileService(db)  # type: ignore[arg-type]
-    app.dependency_overrides[get_upload_service] = lambda: UploadService(
-        db,  # type: ignore[arg-type]
-        storage,
-        clock=lambda: NOW,
-    )
-    return user
+pytestmark = pytest.mark.usefixtures("signed_in")
 
 
 async def create(client: AsyncClient, name: str, parent_id: str | None = None) -> str:
@@ -163,12 +126,12 @@ async def test_a_folder_name_follows_the_rules_of_file_names(
 
 
 async def test_a_foreign_folder_a_file_and_an_unknown_id_are_404(
-    client: AsyncClient, db: FakeSession, storage: FakeStorage, who: dict[str, str]
+    client: AsyncClient, db: FakeSession, storage: FakeStorage, signed_in: dict[str, str]
 ) -> None:
     a_file = str((await upload(client, storage, "a.txt"))["id"])
-    who["id"] = "bob"
+    signed_in["id"] = "bob"
     foreign = await create(client, "Bob's")
-    who["id"] = "alice"
+    signed_in["id"] = "alice"
     before = (len(db.nodes), db.users["alice"].reserved_bytes, len(storage.presigned))
 
     for bad in (foreign, a_file, str(uuid.uuid4())):
@@ -187,7 +150,7 @@ async def test_a_folder_id_that_is_neither_root_nor_a_uuid_is_422(client: AsyncC
 
 
 async def test_a_full_account_takes_neither_a_folder_nor_an_upload(
-    client: AsyncClient, db: FakeSession, storage: FakeStorage, who: dict[str, str]
+    client: AsyncClient, db: FakeSession, storage: FakeStorage, signed_in: dict[str, str]
 ) -> None:
     add_nodes(db, MAX_NODES - 1)
     await create(client, "The last one")
@@ -200,11 +163,11 @@ async def test_a_full_account_takes_neither_a_folder_nor_an_upload(
         assert "2,000 files and folders" in response.json()["detail"]
     assert db.users["alice"].reserved_bytes == 0
     assert storage.presigned == []
-    who["id"] = "bob"  # the limit is per account
+    signed_in["id"] = "bob"  # the limit is per account
     await create(client, "Mine")
 
 
-async def test_a_folder_needs_the_users_row(client: AsyncClient, who: dict[str, str]) -> None:
-    who["id"] = "nobody"
+async def test_a_folder_needs_the_users_row(client: AsyncClient, signed_in: dict[str, str]) -> None:
+    signed_in["id"] = "nobody"
 
     assert (await client.post("/api/v1/folders", json={"name": "x"})).status_code == 404

@@ -13,9 +13,9 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from dbx.core.config import Settings
 from dbx.repositories.models import Node, NodeStatus, User
-from dbx.services.upload_sweep import build_upload_sweeper
 from dbx.services.uploads import UPLOAD_URL_TTL
 from tests.auth_helpers import FakeNeonAuth
+from tests.integration.sweeps import sweep_uploads
 from tests.integration.test_uploads import (
     BODY,
     Bucket,
@@ -67,11 +67,11 @@ async def test_a_put_after_the_cancel_is_removed_and_the_quota_comes_back(
     put = await storage_http.put(ticket["upload_url"], content=BODY, headers=ticket["headers"])
     assert put.status_code == 200
     await age(session, ticket["file_id"], UPLOAD_URL_TTL)
-    await build_upload_sweeper(storage_settings, session).run()
+    await sweep_uploads(storage_settings, session)
     assert await counters(session) == (0, len(BODY))
 
     await age(session, ticket["file_id"], UPLOAD_URL_TTL + timedelta(minutes=2))
-    await build_upload_sweeper(storage_settings, session).run()
+    await sweep_uploads(storage_settings, session)
     assert await counters(session) == (0, 0)
     assert not Bucket(storage_settings).has(f"users/sub-alice/{ticket['file_id']}")
     assert (await client.get("/api/v1/files", headers=alice)).json()["items"] == []
@@ -120,8 +120,8 @@ async def test_two_sweeps_at_once_release_a_cancelled_upload_only_once(
     factory = async_sessionmaker(session.bind, expire_on_commit=False)
     async with factory() as one, factory() as two:
         reports = await asyncio.gather(
-            build_upload_sweeper(storage_settings, one).run(),
-            build_upload_sweeper(storage_settings, two).run(),
+            sweep_uploads(storage_settings, one),
+            sweep_uploads(storage_settings, two),
         )
 
     assert sum(report.released for report in reports) == 5

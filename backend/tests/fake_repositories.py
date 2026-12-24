@@ -85,6 +85,9 @@ class FakeRateRepository:
     async def salt(self, day: date) -> bytes:
         return day.isoformat().encode()
 
+    async def delete_before(self, at: datetime) -> None:
+        self._s.uses = {key: n for key, n in self._s.uses.items() if key[1] >= at}
+
 
 class FakeNodeRepository:
     def __init__(self, session: FakeSession) -> None:
@@ -334,6 +337,7 @@ def use_fake_repositories(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(trash, "NodeRepository", FakeNodeRepository)
     monkeypatch.setattr(rate_limits, "RateRepository", FakeRateRepository)
     monkeypatch.setattr(trash, "TrashRepository", FakeTrashRepository)
+    monkeypatch.setattr(trash_purge, "UserRepository", FakeUserRepository)
     monkeypatch.setattr(trash_purge, "TrashRepository", FakeTrashRepository)
     monkeypatch.setattr(upload_sweep, "UserRepository", FakeUserRepository)
     monkeypatch.setattr(upload_sweep, "NodeRepository", FakeNodeRepository)

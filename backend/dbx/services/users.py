@@ -1,13 +1,11 @@
 """The users row behind a sign-in, and the limits on new ones (ADR-006, ADR-011)."""
 
 from dataclasses import dataclass
-from typing import Annotated
 
-from fastapi import Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from dbx.core.auth import Claims
-from dbx.core.db import get_session
+from dbx.core.clock import Clock, utc_now
 from dbx.core.errors import NotFoundError, RateLimitedError
 from dbx.repositories.users import UserRepository
 from dbx.services.rate_limits import ACCOUNTS, ACCOUNTS_PER_IP, RateLimiter
@@ -30,8 +28,9 @@ class Account:
 
 
 class UserService:
-    def __init__(self, session: AsyncSession) -> None:
+    def __init__(self, session: AsyncSession, clock: Clock = utc_now) -> None:
         self._session = session
+        self._clock = clock
 
     async def current_user(self, claims: Claims, address: str = "") -> CurrentUser:
         """Create the users row once. Anybody may sign up, with or without a verified email.
@@ -46,7 +45,7 @@ class UserService:
         if user is None:
             if await users.create(claims.sub, email, email_verified=claims.email_verified):
                 # Counted with the row it is for: over the limit, neither is kept.
-                limiter = RateLimiter(self._session)
+                limiter = RateLimiter(self._session, self._clock)
                 try:
                     await limiter.use_by_ip(ACCOUNTS_PER_IP, address)
                     await limiter.use(ACCOUNTS)
@@ -75,9 +74,3 @@ class AccountService:
             used_bytes=user.used_bytes,
             reserved_bytes=user.reserved_bytes,
         )
-
-
-def get_account_service(
-    session: Annotated[AsyncSession, Depends(get_session)],
-) -> AccountService:
-    return AccountService(session)

@@ -1,13 +1,9 @@
 """The signed-in user's profile and storage."""
 
-from typing import Annotated
-
-from fastapi import APIRouter, BackgroundTasks, Depends
+from fastapi import APIRouter, BackgroundTasks
 from pydantic import BaseModel, Field
 
-from dbx.api.deps import CurrentUserDep
-from dbx.services.cleanup import RequestCleanup, get_request_cleanup
-from dbx.services.users import AccountService, get_account_service
+from dbx.api.deps import AccountServiceDep, CurrentUserDep, RequestCleanupDep
 
 router = APIRouter(tags=["me"])
 
@@ -24,8 +20,8 @@ class Me(BaseModel):
 @router.get("/me", summary="The signed-in user (created on first call)")
 async def me(
     user: CurrentUserDep,
-    accounts: Annotated[AccountService, Depends(get_account_service)],
-    cleanup: Annotated[RequestCleanup, Depends(get_request_cleanup)],
+    accounts: AccountServiceDep,
+    cleanup: RequestCleanupDep,
     background: BackgroundTasks,
 ) -> Me:
     # Every visit to the app starts here, so this is where the cleanup gets its turn.
