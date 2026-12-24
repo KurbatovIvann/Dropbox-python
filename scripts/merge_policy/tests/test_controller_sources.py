@@ -322,6 +322,26 @@ def test_a_stop_stops_everything(
     assert ran == []
 
 
+def test_a_hanging_command_does_not_stop_the_others(
+    github: dict[str, Any],
+    ran: list[list[str]],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    def hang(command: list[str], **_: Any) -> None:
+        ran.append(command)
+        raise subprocess.TimeoutExpired(command, 60)
+
+    green(github)
+    github["pulls?state=open&base=main"] = [pr(), pr()]
+    monkeypatch.setattr(subprocess, "run", hang)
+    monkeypatch.setattr(sources, "_request", lambda *a: linear([]))
+    monkeypatch.setenv("GITHUB_REPOSITORY", "o/r")
+    monkeypatch.setenv("GITHUB_TOKEN", "t")
+    assert cli.main() == 1
+    assert capsys.readouterr().out.count("mark ready failed: TimeoutExpired") == 2
+
+
 def test_agents_are_not_started_yet() -> None:
     for action in (Action.START_AUTHOR, Action.START_REVIEW, Action.START_REPAIR):
         assert actions.commands(Step(action, ""), "o/r", 7, SHA) == []
