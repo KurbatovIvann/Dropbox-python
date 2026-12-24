@@ -1,5 +1,5 @@
 import { Link, useLocation } from "@tanstack/react-router";
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 
 import {
   FilesIcon,
@@ -15,7 +15,8 @@ import { Button } from "@/components/ui/button";
 
 interface AppShellProps {
   email: string;
-  onSignOut: () => void;
+  /** Settles when the person is signed out. */
+  onSignOut: () => Promise<void>;
   /** Above every page. */
   search: ReactNode;
   children: ReactNode;
@@ -31,6 +32,7 @@ const DESTINATIONS = [
 
 /** Everything around a signed-in page: a sidebar on a wide screen, a top bar on a phone. */
 export function AppShell({ email, onSignOut, search, children }: AppShellProps) {
+  const [isLeaving, setIsLeaving] = useState(false);
   const isInFolder = useLocation().pathname.startsWith("/folders/");
   return (
     <div className="min-h-dvh md:grid md:grid-cols-[17rem_minmax(0,1fr)]">
@@ -92,7 +94,11 @@ export function AppShell({ email, onSignOut, search, children }: AppShellProps) 
               size="icon"
               aria-label="Sign out"
               title="Sign out"
-              onClick={onSignOut}
+              pending={isLeaving}
+              onClick={() => {
+                setIsLeaving(true);
+                void onSignOut();
+              }}
               data-testid="sign-out-button"
             >
               <SignOutIcon />

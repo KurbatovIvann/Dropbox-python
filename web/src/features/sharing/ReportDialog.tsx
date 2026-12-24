@@ -47,7 +47,7 @@ function Reasons({ error, sending, onSend }: ReasonsProps) {
         if (reason && !sending) onSend(reason);
       }}
     >
-      <fieldset>
+      <fieldset disabled={sending}>
         <legend className="mb-2 text-muted-foreground">What is wrong with it?</legend>
         {(Object.keys(REPORT_REASONS) as ReportReason[]).map((option) => (
           <label key={option} className="flex min-h-11 cursor-pointer items-center gap-3 py-2">
@@ -75,7 +75,7 @@ function Reasons({ error, sending, onSend }: ReasonsProps) {
         <Button type="button" variant="outline" onClick={useCloseDialog()}>
           Cancel
         </Button>
-        <Button type="submit" data-testid="report-send" disabled={sending}>
+        <Button type="submit" data-testid="report-send" pending={sending}>
           Send report
         </Button>
       </div>

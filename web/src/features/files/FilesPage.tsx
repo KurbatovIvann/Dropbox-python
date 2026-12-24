@@ -8,6 +8,7 @@ import { LoadFailed } from "@/components/page-states";
 import { ApiError } from "@/lib/api";
 import { fileKind, type FileKind } from "@/lib/file-kind";
 import { formatFileCount, formatSize } from "@/lib/format";
+import { useStaying } from "@/lib/leaving";
 import { meQuery, type Me } from "@/lib/me";
 import { readChoice, saveChoice } from "@/lib/stored-choice";
 
@@ -22,6 +23,8 @@ import { StorageStrip } from "./StorageStrip";
 const VIEWS = ["list", "grid"] as const;
 type View = (typeof VIEWS)[number];
 const VIEW_KEY = "komora-files-view";
+
+const NOTHING: Pick<FolderContents, "folders" | "files"> = { folders: [], files: [] };
 
 interface FilesPageProps {
   folderId?: string | null;
@@ -45,12 +48,15 @@ export function FilesPage({
   const folder = useQuery(folderQuery(folderId));
   // Every file, for the storage strip at the top level.
   const all = useQuery({ ...filesQuery, enabled: isTop });
+  const everyFile = useStaying(isTop ? (all.data ?? NOTHING.files) : NOTHING.files);
   // Without an answer about the space the page shows only what the files take.
   const me = useQuery({ ...meQuery, enabled: isTop }).data;
   const space = isTop && me?.quota_bytes ? me : null;
   const [view, setView] = useState(() => readChoice<View>(VIEW_KEY, VIEWS, "list"));
 
-  const contents = folder.data;
+  const folders = useStaying(folder.data?.folders ?? NOTHING.folders);
+  const files = useStaying(folder.data?.files ?? NOTHING.files);
+  const contents = folder.data && { ...folder.data, folders, files };
   const breadcrumbs = useBreadcrumbs(folderId);
   const hasItems = contents !== undefined && contents.folders.length + contents.files.length > 0;
   // 422: the address holds something that is not even an id.
@@ -99,7 +105,7 @@ export function FilesPage({
       {hasItems && (
         <Contents
           contents={contents}
-          all={isTop ? (all.data ?? []) : []}
+          all={everyFile}
           isStripPending={isTop && all.isPending}
           space={space}
           view={view}

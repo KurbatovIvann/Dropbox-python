@@ -89,7 +89,7 @@ function SignedInLayout({ email }: { email: string }) {
 
   return (
     <NoticeProvider>
-      <AppShell email={email} onSignOut={() => void signOut()} search={<Search />}>
+      <AppShell email={email} onSignOut={signOut} search={<Search />}>
         <UploadProvider uploads={uploads} to={to}>
           <Outlet />
         </UploadProvider>

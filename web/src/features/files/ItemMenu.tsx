@@ -88,11 +88,7 @@ export function ItemMenu({ item, onShare }: ItemMenuProps) {
               Details
             </Action>
             {!isFolder(item) && (
-              <Action
-                icon={<DownloadIcon />}
-                testId="action-download"
-                onChoose={() => void download()}
-              >
+              <Action icon={<DownloadIcon />} testId="action-download" onChoose={download}>
                 Download
               </Action>
             )}
@@ -129,7 +125,7 @@ export function ItemMenu({ item, onShare }: ItemMenuProps) {
               icon={<TrashIcon />}
               testId="action-trash"
               className="text-destructive"
-              onChoose={() => void moveToTrash()}
+              onChoose={moveToTrash}
             >
               Move to trash
             </Action>

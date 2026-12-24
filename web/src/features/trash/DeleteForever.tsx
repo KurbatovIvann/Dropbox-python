@@ -7,7 +7,7 @@ import { Dialog, useCloseDialog } from "@/components/ui/dialog";
 import { reasonOf } from "@/lib/api-error";
 import { focusPageTitle } from "@/lib/focus";
 
-import { deleteForever, type TrashedItem } from "./queries";
+import { deleteForever, trashQuery, type TrashedItem } from "./queries";
 
 /** The button of one item, with the question behind it. */
 export function DeleteItem({ item }: { item: TrashedItem }) {
@@ -82,9 +82,12 @@ function Question({ id, children }: { id: string | null; children: ReactNode }) 
   const close = useCloseDialog();
   const deleting = useMutation({
     mutationFn: () => deleteForever(id),
-    onSuccess: async () => {
+    onSuccess: () => {
+      queryClient.setQueryData(trashQuery.queryKey, (items) =>
+        id === null ? [] : items?.filter((item) => item.id !== id),
+      );
       close();
-      await queryClient.invalidateQueries();
+      void queryClient.invalidateQueries();
       focusPageTitle();
     },
     // A part may be gone already.
@@ -106,7 +109,7 @@ function Question({ id, children }: { id: string | null; children: ReactNode }) 
         <Button
           variant="destructive"
           data-testid="delete-confirm"
-          disabled={deleting.isPending}
+          pending={deleting.isPending}
           onClick={() => {
             deleting.mutate();
           }}

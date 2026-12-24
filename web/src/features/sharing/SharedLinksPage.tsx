@@ -140,8 +140,11 @@ function TurnOff({ link }: { link: SharedLink }) {
   const notify = useNotify();
   const off = useMutation({
     mutationFn: () => turnOffLink(link.id),
-    onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: linksQuery.queryKey });
+    onSuccess: () => {
+      queryClient.setQueryData(linksQuery.queryKey, (all) =>
+        all?.filter((other) => other.id !== link.id),
+      );
+      void queryClient.invalidateQueries({ queryKey: linksQuery.queryKey });
       notify({ text: `The link to “${link.name}” no longer works.` });
       focusPageTitle();
     },
@@ -158,7 +161,7 @@ function TurnOff({ link }: { link: SharedLink }) {
       className="text-destructive"
       aria-label={`Turn off the link to ${link.name}`}
       data-testid="link-off"
-      disabled={off.isPending}
+      pending={off.isPending}
       onClick={() => {
         off.mutate();
       }}

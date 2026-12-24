@@ -6,6 +6,7 @@ import { Page } from "@/components/Page";
 import { Centered, Loading, LoadFailed, RowsSkeleton } from "@/components/page-states";
 import { Button } from "@/components/ui/button";
 import { FILE_KINDS, fileKind, KIND_LABELS, type FileKind } from "@/lib/file-kind";
+import { useStaying } from "@/lib/leaving";
 import { cn } from "@/lib/utils";
 
 import { MIN_LENGTH, searchQuery, type FoundFile, type FoundFolder } from "./queries";
@@ -91,9 +92,10 @@ export function SearchPage({ text, menu, onOpen, onClear }: SearchPageProps) {
             variant="outline"
             data-testid="search-more"
             disabled={search.isFetching}
+            pending={search.isFetchingNextPage}
             onClick={() => void search.fetchNextPage()}
           >
-            {search.isFetchingNextPage ? "Loading…" : "Show more"}
+            Show more
           </Button>
         </div>
       )}
@@ -109,7 +111,9 @@ interface ResultsProps {
   onOpen: OpenFile;
 }
 
-function Results({ folders, files, text, menu, onOpen }: ResultsProps) {
+function Results({ text, menu, onOpen, ...found }: ResultsProps) {
+  const folders = useStaying(found.folders);
+  const files = useStaying(found.files);
   const [chosen, setChosen] = useState<FileKind | null>(null);
   const kindOf = (file: FoundFile) => fileKind(file.name, file.content_type);
   const kinds = FILE_KINDS.filter((kind) => files.some((file) => kindOf(file) === kind));

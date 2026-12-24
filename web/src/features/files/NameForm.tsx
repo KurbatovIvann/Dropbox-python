@@ -48,6 +48,7 @@ export function NameForm({ initial = "", selectTo, action, save, onDone }: NameF
         pattern=".*\S.*"
         title="At least one character"
         maxLength={255}
+        readOnly={saving.isPending}
         value={name}
         aria-invalid={saving.isError}
         aria-describedby={saving.isError ? `${id}-error` : undefined}
@@ -68,7 +69,7 @@ export function NameForm({ initial = "", selectTo, action, save, onDone }: NameF
         <Button type="button" variant="outline" data-testid="name-cancel" onClick={onDone}>
           Cancel
         </Button>
-        <Button type="submit" data-testid="name-save" disabled={saving.isPending}>
+        <Button type="submit" data-testid="name-save" pending={saving.isPending}>
           {action}
         </Button>
       </div>

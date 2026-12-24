@@ -83,12 +83,7 @@ export function LoadFailed({ title, name, error, retrying, onRetry }: LoadFailed
         </span>
         <h2 className="font-display text-2xl font-semibold tracking-tight">{title}</h2>{" "}
         <p className="max-w-sm text-muted-foreground">{reason}</p>
-        <Button
-          className="mt-2"
-          data-testid={`${name}-retry`}
-          disabled={retrying}
-          onClick={onRetry}
-        >
+        <Button className="mt-2" data-testid={`${name}-retry`} pending={retrying} onClick={onRetry}>
           Retry
         </Button>
       </div>

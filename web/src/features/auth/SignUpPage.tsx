@@ -69,17 +69,24 @@ export function SignUpPage() {
         onSubmit={credentials.onSubmit}
         aria-label="Sign up"
       >
-        <FormField id="sign-up-email" label="Email" type="email" autoComplete="username" />
+        <FormField
+          id="sign-up-email"
+          label="Email"
+          type="email"
+          autoComplete="username"
+          readOnly={credentials.pending}
+        />
         <FormField
           id="sign-up-password"
           label="Password"
           type="password"
           autoComplete="new-password"
           minLength={8}
+          readOnly={credentials.pending}
           hint="At least 8 characters"
         />
         {credentials.error && <Alert data-testid="sign-up-error">{credentials.error}</Alert>}
-        <Button type="submit" size="lg" disabled={credentials.pending} data-testid="sign-up-submit">
+        <Button type="submit" size="lg" pending={credentials.pending} data-testid="sign-up-submit">
           {credentials.pending ? "Creating account…" : "Sign up"}
         </Button>
       </form>

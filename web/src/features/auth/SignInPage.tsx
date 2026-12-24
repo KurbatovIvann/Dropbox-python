@@ -83,15 +83,22 @@ export function SignInPage() {
   return (
     <AuthScreen title="Sign in" description="Welcome back to your files." footer={footer}>
       <form className="grid gap-5" onSubmit={onSubmit} aria-label="Sign in">
-        <FormField id="sign-in-email" label="Email" type="email" autoComplete="username" />
+        <FormField
+          id="sign-in-email"
+          label="Email"
+          type="email"
+          autoComplete="username"
+          readOnly={pending}
+        />
         <FormField
           id="sign-in-password"
           label="Password"
           type="password"
           autoComplete="current-password"
+          readOnly={pending}
         />
         {error && <Alert data-testid="sign-in-error">{error}</Alert>}
-        <Button type="submit" size="lg" disabled={pending} data-testid="sign-in-submit">
+        <Button type="submit" size="lg" pending={pending} data-testid="sign-in-submit">
           {pending ? "Signing in…" : "Sign in"}
         </Button>
       </form>

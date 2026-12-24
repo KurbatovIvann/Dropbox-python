@@ -111,7 +111,7 @@ function Download({ file }: { file: FileItem }) {
       <Button
         data-testid="viewer-download"
         className="max-md:w-11 max-md:px-0"
-        disabled={download.isPending}
+        pending={download.isPending}
         onClick={() => {
           download.mutate();
         }}
