@@ -60,6 +60,23 @@ def compute_tier(policy: Policy, facts: PullRequestFacts) -> tuple[Tier, str]:
     return path_tier, reason
 
 
+def review_gaps(policy: Policy, facts: PullRequestFacts, tier: Tier) -> tuple[list[str], list[str]]:
+    """The reviews that failed, and those the tier requires that are not `success` yet."""
+    trusted = policy.trusted_status_creators
+    statuses = {
+        name: s for name, s in facts.statuses.items() if not trusted or s.creator in trusted
+    }
+    # A failed review blocks even when the tier does not require that review.
+    reviews = sorted({n for names in policy.required_statuses.values() for n in names})
+    failed = [n for n in reviews if n in statuses and statuses[n].state in {"failure", "error"}]
+    missing = [
+        n
+        for n in policy.required_statuses[tier]
+        if n not in statuses or statuses[n].state != "success"
+    ]
+    return failed, missing
+
+
 def decide(policy: Policy, facts: PullRequestFacts) -> Decision:  # noqa: PLR0911 - one return per rule
     tier, reason = compute_tier(policy, facts)
     prefix = f"Tier {tier} ({reason}): "
@@ -67,15 +84,7 @@ def decide(policy: Policy, facts: PullRequestFacts) -> Decision:  # noqa: PLR091
     if facts.agents_paused:
         return Decision("pending", prefix + "agents are paused (AGENTS_PAUSED)", tier)
 
-    trusted = policy.trusted_status_creators
-    statuses = {
-        name: s for name, s in facts.statuses.items() if not trusted or s.creator in trusted
-    }
-    required = policy.required_statuses[tier]
-
-    # A failed review blocks even when the tier does not require that review.
-    reviews = sorted({n for names in policy.required_statuses.values() for n in names})
-    failed = [n for n in reviews if n in statuses and statuses[n].state in {"failure", "error"}]
+    failed, missing = review_gaps(policy, facts, tier)
     if failed:
         names = ", ".join(failed)
         if FIX_ROUND_LIMIT_LABEL in facts.labels:
@@ -89,7 +98,6 @@ def decide(policy: Policy, facts: PullRequestFacts) -> Decision:  # noqa: PLR091
     if tier is Tier.CRITICAL and facts.auto_merge_enabled:
         return Decision("failure", prefix + "critical PRs never auto-merge; disable it", tier)
 
-    missing = [n for n in required if n not in statuses or statuses[n].state != "success"]
     if missing:
         return Decision("pending", prefix + "waiting for " + ", ".join(missing), tier)
 

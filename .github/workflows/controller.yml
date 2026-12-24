@@ -1,0 +1,55 @@
+# The controller in shadow mode: after every CI or merge-policy run it looks at the open pull
+# requests and the Linear queue and writes on this run's page what it would do next. It changes
+# nothing. See scripts/merge_policy/README.md, "Controller".
+#
+# Security: only `workflow_run`, `schedule` and `workflow_dispatch`, so this file and the code it
+# checks out are always main's. Every permission is read-only, and no PR text reaches a shell.
+name: controller
+
+on:
+  # merge-policy itself runs on every PR event, review status and Linear re-check, so its end
+  # stands for all of them.
+  workflow_run:
+    workflows: [ci, merge-policy]
+    types: [completed]
+  # GitHub drops many scheduled runs: this only catches a lost event.
+  schedule:
+    - cron: "7,37 * * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+# One run at a time. A newer one replaces the one waiting: each run reads the whole state anyway.
+concurrency:
+  group: controller
+  cancel-in-progress: false
+
+env:
+  UV_VERSION: "0.11.32"
+
+jobs:
+  shadow:
+    name: shadow
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      checks: read
+      contents: read
+      pull-requests: read
+      statuses: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+      - run: make be-install
+      - name: Write what the controller would do
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
+          AGENTS_PAUSED: ${{ vars.AGENTS_PAUSED }}
+          PYTHONPATH: scripts
+        run: uv run --locked python -m merge_policy.controller
