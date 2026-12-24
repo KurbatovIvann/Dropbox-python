@@ -1,7 +1,7 @@
 """Integration fixtures: a migrated database and a bucket (DBX_INTEGRATION=1, see the CI job)."""
 
 import os
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator
 from pathlib import Path
 
 import boto3
@@ -24,12 +24,11 @@ def alembic_config() -> Config:
 
 
 @pytest.fixture(scope="session")
-def migrated() -> Iterator[None]:
+def migrated() -> None:
     """Upgrade the integration database to head once per session (sync: env.py runs its loop)."""
     if os.environ.get("DBX_INTEGRATION") != "1":
         pytest.skip("needs DBX_INTEGRATION=1 with Postgres running")
     command.upgrade(alembic_config(), "head")
-    yield
 
 
 @pytest.fixture

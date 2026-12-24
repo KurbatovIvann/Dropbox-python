@@ -160,7 +160,7 @@ async def test_ac1_expires_at_is_utc_and_5_minutes_from_now(
     response = await download(client, add_file(db))
 
     raw = response.json()["expires_at"]
-    expires_at = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    expires_at = datetime.fromisoformat(raw)
     assert expires_at.utcoffset() == timedelta(0), raw
     assert expires_at == NOW + timedelta(minutes=5)
 
@@ -401,9 +401,7 @@ async def test_ac4_each_call_signs_a_fresh_link_relative_to_its_own_clock(
 
     second = (await download(client, file_id)).json()
 
-    assert datetime.fromisoformat(first["expires_at"].replace("Z", "+00:00")) == NOW + timedelta(
+    assert datetime.fromisoformat(first["expires_at"]) == NOW + timedelta(minutes=5)
+    assert datetime.fromisoformat(second["expires_at"]) == later.astimezone(UTC) + timedelta(
         minutes=5
     )
-    assert datetime.fromisoformat(second["expires_at"].replace("Z", "+00:00")) == later.astimezone(
-        UTC
-    ) + timedelta(minutes=5)

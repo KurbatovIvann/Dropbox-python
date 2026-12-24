@@ -48,12 +48,27 @@ line-length = 100
 src = ["backend", "scripts"]
 
 [tool.ruff.lint]
-# ADR-008 rule set.
-select = ["E", "F", "I", "B", "UP", "S", "ASYNC", "SIM", "RUF", "PL"]
+# ADR-008 rule set, and what it leaves out: a rule is here because its mistake costs something in
+# this code. mypy --strict already covers annotations.
+select = [
+    "E", "F", "I", "B", "UP", "S", "ASYNC", "SIM", "RUF", "PL", "N",
+    "BLE",  # a blind `except` hides bugs: each one says why
+    "C4", "FURB", "PERF", "PIE", "RET",  # a longer way to write the same
+    "DTZ",  # every time here is in UTC and says so
+    "G", "LOG",  # arguments of a log call stay apart from its text
+    "PGH",  # `type: ignore` and `noqa` name what they silence
+    "PT",  # one style of pytest
+    "PTH",  # pathlib, not os.path
+    "T20",  # the API logs, it does not print
+]
+ignore = ["PT018"]  # `assert a and b`: pytest shows which part failed
 
 [tool.ruff.lint.per-file-ignores]
 "backend/tests/**" = ["S101", "PLR2004"]
 "scripts/*/tests/**" = ["S101", "PLR2004"]
+"scripts/**" = ["T20"]  # command-line tools: printing is their job
+# A change in there stops the conveyor until a human confirms it, so these wait for the next one.
+"scripts/conveyor/**" = ["FURB167", "N818", "PERF401", "PTH211"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["dbx", "merge_policy", "deploy", "conveyor", "demo"]
