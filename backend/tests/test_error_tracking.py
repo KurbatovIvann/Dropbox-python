@@ -82,6 +82,17 @@ async def test_without_a_dsn_nothing_is_sent(sent: Sent) -> None:
     assert sent.envelopes == []
 
 
+@pytest.mark.parametrize("dsn", ["https://sentry.test/1", '"https://key@sentry.test/1"'])
+async def test_a_malformed_dsn_does_not_stop_the_api(
+    dsn: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    assert await break_the_api(Settings(_env_file=None, sentry_dsn=dsn)) == 500
+
+    assert not sentry_sdk.is_initialized()
+    assert "SENTRY_DSN is malformed" in caplog.text
+    assert "sentry.test" not in caplog.text
+
+
 async def test_the_route_of_a_real_router_has_no_ids(sent: Sent) -> None:
     app = create_app(Settings(_env_file=None, sentry_dsn=DSN))
 

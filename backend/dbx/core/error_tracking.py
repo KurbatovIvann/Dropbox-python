@@ -6,12 +6,16 @@ listed in it, so a new version of the SDK cannot add to it either.
 """
 
 import asyncio
+import logging
 from typing import Any
 
 import sentry_sdk
 from sentry_sdk.types import Event, Hint
+from sentry_sdk.utils import BadDsn
 
 from dbx.core.config import Settings
+
+log = logging.getLogger(__name__)
 
 FLUSH_TIMEOUT_S = 2.0
 _EVENT_KEYS = {
@@ -28,20 +32,24 @@ _FRAME_KEYS = {"filename", "module", "function", "lineno", "in_app"}
 
 
 def start_error_tracking(settings: Settings) -> None:
-    """Without a DSN, as on a laptop and in tests, nothing is sent."""
+    """Without a DSN, as on a laptop and in tests, nothing is sent. A wrong one must not stop the
+    API: it is logged, without its value."""
     if not settings.sentry_dsn:
         return
-    sentry_sdk.init(
-        dsn=settings.sentry_dsn,
-        environment=settings.environment,
-        release=settings.release,
-        # No integrations: they add requests, SQL and log lines. `report_error` is the only source.
-        default_integrations=False,
-        auto_enabling_integrations=False,
-        auto_session_tracking=False,
-        data_collection={"user_info": False, "stack_frame_variables": False},
-        before_send=_strip,
-    )
+    try:
+        sentry_sdk.init(
+            dsn=settings.sentry_dsn,
+            environment=settings.environment,
+            release=settings.release,
+            # They add requests, SQL and log lines. `report_error` is the only source.
+            default_integrations=False,
+            auto_enabling_integrations=False,
+            auto_session_tracking=False,
+            data_collection={"user_info": False, "stack_frame_variables": False},
+            before_send=_strip,
+        )
+    except BadDsn:
+        log.warning("SENTRY_DSN is malformed: errors are not reported")
 
 
 async def report_error(exc: Exception, *, route: str) -> None:
