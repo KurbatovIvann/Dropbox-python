@@ -59,8 +59,10 @@ green statuses on those pull requests therefore mean one independent reader, not
 approved issue from Linear and runs a fresh agent session for each step. The sessions work as a
 separate Linux user without access to GitHub; the program checks their commits and pushes them.
 
-It has finished one task so far: [PR #73](https://github.com/KurbatovIvann/Dropbox-python/pull/73),
-downloading a file (DRO-80, 23 December).
+It has worked on two real tasks. **Neither went from start to merge without help.**
+
+The first was [PR #73](https://github.com/KurbatovIvann/Dropbox-python/pull/73), downloading a file
+(DRO-80, 23 December).
 
 | Time (UTC) | Step |
 | -- | -- |
@@ -71,18 +73,27 @@ downloading a file (DRO-80, 23 December).
 | 17:16 | Marked ready to merge |
 | 17:23 | Merged, after the reviewer thread updated the branch from `main` and checked it again |
 
-It was not hands-free. According to its run log and the thread that watched it, Ivan was needed
-five times, mostly during set-up: for administrator rights and sign-ins, a restart, approving
-changes to the pipeline's own code, and the git login. The last update and the merge were done
-outside the conveyor.
+According to its run log and the thread that watched it, Ivan was needed five times, mostly during
+set-up: for administrator rights and sign-ins, a restart, approving changes to the pipeline's own
+code, the git login, and sending the output of a failed set-up. The last update and the merge were
+done outside the conveyor.
 
-Its second task is DRO-31, keeping the database password out of possible logs
-([PR #86](https://github.com/KurbatovIvann/Dropbox-python/pull/86)). It took the issue at 18:16,
-opened the pull request at 18:25 and had three green reviews at 18:41, with no action by Ivan. The
-lint check in CI is red, though: a rule against passwords in code objects to a value in a test. Before
-the conveyor could try to fix that, it stopped itself. It runs only code that Ivan has confirmed, and
-an unrelated new package in `scripts/` had changed what that check covers. It needs one command from
-Ivan. The task was still open when this was written.
+The second was DRO-31, keeping the database password out of possible logs. The conveyor took the issue
+at 18:16 on 23 December, opened [PR #86](https://github.com/KurbatovIvann/Dropbox-python/pull/86) nine
+minutes later and had three green reviews 16 minutes after that, with no action by Ivan. Then it got
+stuck on a red lint check, in three steps:
+
+1. It stopped itself, because it runs only code that Ivan has confirmed and an unrelated new package
+   in `scripts/` had changed what that check covers. Ivan ran the command the next morning, the sixth
+   time he was needed.
+2. Its repair step prepared the right one-line fix, but the line is in an existing test file. The
+   conveyor refuses such edits, so that no agent can weaken a test to get green.
+3. The session that should have reported this crashed, so the issue did not get the label that asks
+   for a person. The thread watching the run noticed it.
+
+The reviewer thread added that one line, merged the work as
+[PR #89](https://github.com/KurbatovIvann/Dropbox-python/pull/89) on 24 December and closed #86. The
+refusal and the crash are on the list of things to fix (DRO-116).
 
 ## What stops a bad change
 
@@ -202,8 +213,8 @@ no check on a pull request builds the app the way production does.
 - **Browser tests do not run on pull requests** (DRO-49). They run during a deploy and by hand.
 - **Some planned parts are missing:** automatic release notes (DRO-79), a generated API client,
   comparison of screenshots, and error tracking in the app (DRO-126).
-- **The automatic fix stage of the conveyor has not been used on a real task.** Neither of
-  its two tasks got a red verdict, and it stopped before it could fix the lint error in the second.
+- **The automatic fix stage of the conveyor has not repaired a real task yet.** It ran once, for
+  DRO-31, and its fix was refused as described above. No task has had a red review verdict.
 - **The conveyor needs Ivan's computer to be on.** It also stops until he confirms any change to the
   code it checks, even an unrelated one, and it cannot update a branch that falls behind
   `main`.
