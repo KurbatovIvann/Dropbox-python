@@ -1,7 +1,8 @@
 import { getAccessToken, signOut } from "./auth";
 
 // The one way the SPA calls /api/v1. Every request carries `Authorization: Bearer <JWT>` (ADR-006).
-// A 401 asks Neon Auth for a new JWT and retries once; a second 401 signs the user out.
+// A 401 asks Neon Auth for a new JWT and retries once; a second 401 signs the user out. If Neon Auth
+// does not answer, the request fails like any other without a network, and the session stays.
 
 const API_PREFIX = "/api/v1";
 

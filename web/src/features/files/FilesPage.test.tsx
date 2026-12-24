@@ -143,6 +143,13 @@ describe("FilesPage", () => {
     await pending;
   });
 
+  it("does not make up a list of files from an upload alone", async () => {
+    const queryClient = new QueryClient();
+    await addUploadedFile(queryClient, { ...FILES[0] } as FileItem);
+
+    expect(queryClient.getQueryData(filesQueryKey)).toBeUndefined();
+  });
+
   it("sums up the files, in the singular for one", async () => {
     let items = FILES;
     serve(() => items);

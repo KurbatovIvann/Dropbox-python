@@ -74,6 +74,15 @@ describe("createNeonAuthAdapter", () => {
     await expect(createNeonAuthAdapter(AUTH).getSession()).resolves.toBeNull();
   });
 
+  it("tells a refused session from an auth server that is down", async () => {
+    const auth = createNeonAuthAdapter(AUTH);
+    server.use(http.get(`${AUTH}/get-session`, () => new HttpResponse(null, { status: 401 })));
+    await expect(auth.getSession()).resolves.toBeNull();
+
+    server.use(http.get(`${AUTH}/get-session`, () => new HttpResponse(null, { status: 503 })));
+    await expect(auth.getSession()).rejects.toMatchObject({ code: "unknown" });
+  });
+
   it("maps wrong credentials to invalid_credentials", async () => {
     server.use(
       http.post(`${AUTH}/sign-in/email`, () =>

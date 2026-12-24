@@ -45,10 +45,10 @@ export function useBreadcrumbs(id: string | null): FolderContents["breadcrumbs"]
   return undefined;
 }
 
-/** Show a just-uploaded file at once, then refetch so the lists match the server. */
+/** Show a just-uploaded file at once in the lists that are loaded, then load them again. */
 export async function addUploadedFile(queryClient: QueryClient, file: FileItem): Promise<void> {
   const add = (items: FileItem[]) => [file, ...items.filter((item) => item.id !== file.id)];
-  queryClient.setQueryData(filesQuery.queryKey, (items) => add(items ?? []));
+  queryClient.setQueryData(filesQuery.queryKey, (items) => items && add(items));
   queryClient.setQueryData(
     folderQuery(file.parent_id ?? null).queryKey,
     (contents) => contents && { ...contents, files: add(contents.files) },
