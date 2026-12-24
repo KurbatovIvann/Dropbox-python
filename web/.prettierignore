@@ -3,4 +3,5 @@ coverage
 playwright-report
 test-results
 pnpm-lock.yaml
-src/routeTree.gen.ts
+src/**/*.gen.ts
+openapi.json

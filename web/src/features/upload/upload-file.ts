@@ -1,11 +1,4 @@
-import { apiFetch, apiJson, putToStorage, type FileItem } from "@/lib/api";
-
-interface UploadTicket {
-  file_id: string;
-  upload_url: string;
-  headers: Record<string, string>;
-  expires_at: string;
-}
+import { apiFetch, apiJson, jsonBody, putToStorage, type FileItem, type Schemas } from "@/lib/api";
 
 interface UploadOptions {
   /** The folder it goes to; null is the top level. */
@@ -23,16 +16,15 @@ export async function uploadFile(
   { parentId, signal, onProgress }: UploadOptions,
 ): Promise<FileItem> {
   // Not aborted by the signal: without the answer, nobody could give the reservation back.
-  const ticket = await apiJson<UploadTicket>("/uploads", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
+  const ticket = await apiJson<Schemas["UploadTicketOut"]>(
+    "/uploads",
+    jsonBody("POST", {
       name: file.name,
       size: file.size,
       content_type: file.type,
       ...(parentId && { parent_id: parentId }),
-    }),
-  });
+    } satisfies Schemas["UploadRequest"]),
+  );
   const path = `/uploads/${encodeURIComponent(ticket.file_id)}`;
   try {
     await putToStorage(ticket.upload_url, file, { headers: ticket.headers, onProgress, signal });

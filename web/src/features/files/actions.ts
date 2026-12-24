@@ -2,7 +2,7 @@ import { useMutation, useQueryClient, type QueryClient } from "@tanstack/react-q
 import { useCallback } from "react";
 
 import { useNotify } from "@/components/Notice";
-import { apiJson, type FileItem, type FolderItem } from "@/lib/api";
+import { apiJson, jsonBody, type FileItem, type FolderItem, type Schemas } from "@/lib/api";
 import { reasonOf } from "@/lib/api-error";
 import { focusPageTitle } from "@/lib/focus";
 import { LEAVING, type Leaving } from "@/lib/leaving";
@@ -16,19 +16,13 @@ export type Item = FileItem | FolderItem;
 
 export const isFolder = (item: Item): item is FolderItem => "file_count" in item;
 
-const json = (method: string, body: object): RequestInit => ({
-  method,
-  headers: { "Content-Type": "application/json" },
-  body: JSON.stringify(body),
-});
-
 export function useCreateFolder() {
   const queryClient = useQueryClient();
   return useCallback(
     async (name: string, parentId: string | null) => {
       const folder = await apiJson<FolderItem>(
         "/folders",
-        json("POST", { name, parent_id: parentId }),
+        jsonBody("POST", { name, parent_id: parentId } satisfies Schemas["FolderRequest"]),
       );
       // On the page at once. The answer from the server puts it in its place in the order.
       queryClient.setQueryData(
@@ -72,7 +66,10 @@ export function useChangeItem(id: string) {
   const queryClient = useQueryClient();
   return useCallback(
     async (change: Change) => {
-      await apiJson(`/nodes/${encodeURIComponent(id)}`, json("PATCH", change));
+      await apiJson(
+        `/nodes/${encodeURIComponent(id)}`,
+        jsonBody("PATCH", change satisfies Schemas["NodeChange"]),
+      );
       showChange(queryClient, id, change);
       // It can be in any list: a folder, all files, Recent, the search results.
       void queryClient.invalidateQueries({ predicate: isNotPreview });

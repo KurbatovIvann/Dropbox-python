@@ -1,11 +1,8 @@
 import { queryOptions } from "@tanstack/react-query";
 
-import { apiJson } from "./api";
+import { apiJson, type Schemas } from "./api";
 
-interface FileLink {
-  url: string;
-  expires_at: string;
-}
+type FileLink = Schemas["FileLinkOut"];
 
 const PREVIEW = "preview";
 
