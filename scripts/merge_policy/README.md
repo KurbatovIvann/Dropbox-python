@@ -71,20 +71,23 @@ until DRO-3), which is why the paths, not the labels, carry the critical guarant
 forks). It computes the tier with the same script, then, as the `dropbox-python-agent` bot:
 `gh pr merge --auto --squash` for low/medium/high, `--disable-auto` for critical.
 
-## Controller (shadow mode)
+## Controller
 
-`merge_policy/controller/` names the one next step for every open pull request and for the Linear
+`merge_policy/controller/` finds the one next step for every open pull request and for the Linear
 queue. `.github/workflows/controller.yml` runs it after each CI and `merge-policy` run and shows
-the answers on the run's page. **It changes nothing yet**: the workflow's token is read-only. It is
-meant to replace the local conveyor step by step, and until then the conveyor keeps working.
+the answers on the run's page. It takes four steps itself, as the agents' bot: **update the branch,
+mark ready, turn on auto-merge, add `needs-human`** (with a comment that says why). It **starts no
+agents yet**: those steps are only reported. It is meant to replace the local conveyor step by
+step, and until then the conveyor keeps working.
 
 It remembers nothing. Each run reads the real state and takes the first rule that applies:
 
 | State of the pull request | Next step |
 | -- | -- |
 | Paused, `needs-human`, or an agent started less than 60 min ago | wait |
+| Its Linear issue is closed | ask to close the pull request |
 | Conflict with `main` | repair |
-| Behind `main` | update the branch (no agent) |
+| Behind `main`, no failed review | update the branch (no agent) |
 | A required check is red | repair |
 | CI still runs; not started after 30 min | wait; `needs-human` |
 | A review failed | repair |
@@ -93,13 +96,22 @@ It remembers nothing. Each run reads the real state and takes the first rule tha
 | Green and ready | critical: the owner merges; else auto-merge, turned on if it is off |
 
 A repair is allowed until `fix-round-2`, and an agent that dies is started again once per commit.
-After that the step is `needs-human`, so nothing stops without a sign. The required checks come
-from the live ruleset, and the tier and the reviews from the same code as the gate above.
+After that the step is `needs-human`. The same happens when a pull request waits for somebody (an
+agent, the owner, auto-merge) and nothing happens for 6 hours, or when a step of the controller
+itself still fails by then, so nothing stops without a sign. The required checks come from the
+live ruleset, and the tier and the reviews from the same code as the gate above.
 
-- An unset `AGENTS_PAUSED` counts as paused here, because this code is going to start agents.
+- An unset `AGENTS_PAUSED` counts as paused here, because this code acts. So does a Linear that
+  cannot be read, and the project label `agents-paused`.
 - Forks and Dependabot pull requests are left alone.
-- The controller reads its own past runs from a commit status named `agent-run`. Nothing posts it
-  in shadow mode, so there it repeats "start review" while a person's review is under way.
+- An update is a new commit, so it drops the verdicts on the old one. The ruleset demands an
+  up-to-date branch, so they could not have been used for a merge. If a push to your branch is
+  rejected, the bot has updated it: fetch, merge and push again.
+- The controller reads its own past runs from a commit status named `agent-run`, and only from the
+  bot. Nothing posts it until the controller starts agents, so it repeats "start review" while
+  a person's review is under way.
+- To stop it at once: set `AGENTS_PAUSED` to anything but `false`. For one pull request: add
+  `needs-human`.
 - The code sits in this package because it must agree with the gate, and because a new package
   under `scripts/` stops the local conveyor until its owner trusts it again.
 

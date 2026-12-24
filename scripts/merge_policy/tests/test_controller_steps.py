@@ -36,7 +36,7 @@ def at(text: str) -> datetime:
 
 
 def pull(head_at: str, tier: Tier = Tier.HIGH, **facts: object) -> PullState:
-    return PullState(tier, at(head_at), NAMES, **facts)  # type: ignore[arg-type]
+    return PullState(tier, at(head_at), at(head_at), NAMES, **facts)  # type: ignore[arg-type]
 
 
 FIRST_80 = pull("2026-12-23T16:40:57", behind=True, missing_reviews=ALL_THREE)
@@ -73,7 +73,7 @@ HISTORY = [
     (
         "17:23:13",
         pull("2026-12-23T17:20:03", checks=GREEN, draft=False, auto_merge=True),
-        Action.WAIT,
+        Action.MERGING,
     ),
     # DRO-31: lint was red from the first commit.
     ("18:25:10", replace(FIRST_31, behind=True, checks=STARTED), Action.UPDATE_BRANCH),
@@ -81,8 +81,8 @@ HISTORY = [
     ("18:32:00", replace(FIRST_31, checks=LINT_RED), Action.START_REPAIR),
     # Updated. All reviews are green and lint is not.
     ("18:43:00", TESTED_31, Action.START_REPAIR),
-    # Updated. The next morning it was marked ready with lint still red.
-    ("2026-12-24T08:20:00", replace(TESTED_31, draft=False, auto_merge=True), Action.START_REPAIR),
+    # Updated. The next morning it was marked ready with lint still red, and a person found it.
+    ("2026-12-24T08:20:00", replace(TESTED_31, draft=False, auto_merge=True), Action.CALL_HUMAN),
     (
         "2026-12-24T08:23:00",
         replace(TESTED_31, draft=False, auto_merge=True, needs_human=True),
@@ -118,8 +118,8 @@ def test_history(moment: str, state: PullState, expected: Action) -> None:
 
 
 NOW = at("2026-12-24T12:00:00")
-WAITING = PullState(Tier.HIGH, NOW, NAMES, checks=GREEN, missing_reviews=ALL_THREE)
-DONE = PullState(Tier.HIGH, NOW, NAMES, checks=GREEN)
+WAITING = PullState(Tier.HIGH, NOW, NOW, NAMES, checks=GREEN, missing_reviews=ALL_THREE)
+DONE = PullState(Tier.HIGH, NOW, NOW, NAMES, checks=GREEN)
 
 
 def started(action: Action, attempt: int, minutes_ago: int) -> Run:
@@ -131,6 +131,11 @@ REVIEW, REPAIR = Action.START_REVIEW, Action.START_REPAIR
 FAILURES = [
     ("a second event for a running review", {"run": started(REVIEW, 1, 5)}, Action.WAIT),
     ("a killed session is replaced", {"run": started(REVIEW, 1, 61)}, REVIEW),
+    (
+        "a finished run is not a running one",
+        {"run": replace(started(REVIEW, 1, 5), ended=True), "failed_reviews": ("qa",)},
+        REPAIR,
+    ),
     ("killed twice", {"run": started(REVIEW, 2, 61)}, Action.CALL_HUMAN),
     ("main moves under a running review", {"run": started(REVIEW, 1, 5), "behind": True}, "wait"),
     (
@@ -141,13 +146,19 @@ FAILURES = [
     ("a conflict", {"mergeable": False, "checks": {}}, REPAIR),
     ("a conflict not computed yet", {"mergeable": None}, Action.WAIT),
     ("a failed review", {"failed_reviews": ("qa",)}, REPAIR),
+    (
+        "a failed review outlives a move of main",
+        {"failed_reviews": ("qa",), "behind": True},
+        REPAIR,
+    ),
+    ("a left-over gets no work", {"issue_closed": True, "behind": True}, Action.LEFT_OVER),
     ("the second fix round", {"failed_reviews": ("qa",), "fix_rounds": 1}, REPAIR),
     ("no third fix round", {"failed_reviews": ("qa",), "fix_rounds": 2}, Action.CALL_HUMAN),
     ("a red CI after two rounds", {"checks": LINT_RED, "fix_rounds": 2}, Action.CALL_HUMAN),
     ("a commit seconds old has no CI yet", {"checks": {}}, Action.WAIT),
     (
         "CI never started",
-        {"checks": {}, "head_at": NOW - timedelta(minutes=31)},
+        {"checks": {}, "updated_at": NOW - timedelta(minutes=31)},
         Action.CALL_HUMAN,
     ),
     ("paused", {"paused": True, "checks": LINT_RED}, Action.WAIT),
@@ -164,6 +175,30 @@ def test_a_critical_pull_request_goes_to_the_owner() -> None:
     critical = replace(DONE, tier=Tier.CRITICAL)
     assert next_step(critical, NOW).action is Action.MARK_READY
     assert next_step(replace(critical, draft=False), NOW).action is Action.ASK_OWNER
+
+
+@pytest.mark.parametrize(
+    "facts",
+    [
+        {"missing_reviews": ALL_THREE},
+        {"checks": LINT_RED},
+        {"draft": False, "tier": Tier.CRITICAL},
+        {"draft": False, "auto_merge": True},
+        {"issue_closed": True},
+    ],
+)
+def test_nobody_waits_for_ever(facts: dict[str, object]) -> None:
+    state = replace(DONE, **facts)  # type: ignore[arg-type]
+    late = NOW + timedelta(hours=6, minutes=1)
+    assert next_step(state, NOW + timedelta(hours=5)).action is not Action.CALL_HUMAN
+    assert next_step(state, late).action is Action.CALL_HUMAN
+    assert next_step(replace(state, needs_human=True), late).action is Action.WAIT
+
+
+def test_an_old_pull_request_still_gets_its_own_steps() -> None:
+    late = NOW + timedelta(days=3)
+    assert next_step(replace(DONE, behind=True), late).action is Action.UPDATE_BRANCH
+    assert next_step(DONE, late).action is Action.MARK_READY
 
 
 def test_the_reason_names_the_attempt() -> None:

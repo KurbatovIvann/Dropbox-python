@@ -1,9 +1,11 @@
-# The controller in shadow mode: after every CI or merge-policy run it looks at the open pull
-# requests and the Linear queue and writes on this run's page what it would do next. It changes
-# nothing. See scripts/merge_policy/README.md, "Controller".
+# The controller: after every CI or merge-policy run it looks at the open pull requests and moves
+# each one a step: updates the branch, marks it ready, turns on auto-merge or calls a human. It
+# starts no agents yet. See scripts/merge_policy/README.md, "Controller".
 #
 # Security: only `workflow_run`, `schedule` and `workflow_dispatch`, so this file and the code it
-# checks out are always main's. Every permission is read-only, and no PR text reaches a shell.
+# checks out are always main's. It reads with a read-only token and writes as the agents' bot, whose
+# commits, unlike those of GITHUB_TOKEN, start CI. No PR text reaches a shell. It cannot approve
+# or merge past the ruleset.
 name: controller
 
 on:
@@ -28,8 +30,8 @@ env:
   UV_VERSION: "0.11.32"
 
 jobs:
-  shadow:
-    name: shadow
+  controller:
+    name: controller
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -46,9 +48,17 @@ jobs:
         with:
           version: ${{ env.UV_VERSION }}
       - run: make be-install
-      - name: Write what the controller would do
+      - uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        id: bot
+        with:
+          app-id: ${{ vars.AGENT_APP_ID }}
+          private-key: ${{ secrets.AGENT_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+      - name: Take the next step of each pull request
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          BOT_TOKEN: ${{ steps.bot.outputs.token }}
           LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
           AGENTS_PAUSED: ${{ vars.AGENTS_PAUSED }}
           PYTHONPATH: scripts
