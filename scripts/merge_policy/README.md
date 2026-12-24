@@ -71,6 +71,41 @@ until DRO-3), which is why the paths, not the labels, carry the critical guarant
 forks). It computes the tier with the same script, then, as the `dropbox-python-agent` bot:
 `gh pr merge --auto --squash` for low/medium/high, `--disable-auto` for critical.
 
+## Controller (shadow mode)
+
+`merge_policy/controller/` names the one next step for every open pull request and for the Linear
+queue. `.github/workflows/controller.yml` runs it after each CI and `merge-policy` run and shows
+the answers on the run's page. **It changes nothing yet**: the workflow's token is read-only. It is
+meant to replace the local conveyor step by step, and until then the conveyor keeps working.
+
+It remembers nothing. Each run reads the real state and takes the first rule that applies:
+
+| State of the pull request | Next step |
+| -- | -- |
+| Paused, `needs-human`, or an agent started less than 60 min ago | wait |
+| Conflict with `main` | repair |
+| Behind `main` | update the branch (no agent) |
+| A required check is red | repair |
+| CI still runs; not started after 30 min | wait; `needs-human` |
+| A review failed | repair |
+| A review is missing | start the review |
+| Green draft | mark ready |
+| Green and ready | critical: the owner merges; else auto-merge, turned on if it is off |
+
+A repair is allowed until `fix-round-2`, and an agent that dies is started again once per commit.
+After that the step is `needs-human`, so nothing stops without a sign. The required checks come
+from the live ruleset, and the tier and the reviews from the same code as the gate above.
+
+- An unset `AGENTS_PAUSED` counts as paused here, because this code is going to start agents.
+- Forks and Dependabot pull requests are left alone.
+- The controller reads its own past runs from a commit status named `agent-run`. Nothing posts it
+  in shadow mode, so there it repeats "start review" while a person's review is under way.
+- The code sits in this package because it must agree with the gate, and because a new package
+  under `scripts/` stops the local conveyor until its owner trusts it again.
+
+`tests/test_controller_steps.py` replays real moments of PRs #73, #86, #89 and #111, then failures:
+a killed session, a conflict, a doubled event, CI that never starts.
+
 ## Reused by the release gate
 
 `scripts/deploy/release.py` (DRO-78) computes the tier of every PR in a production release with
