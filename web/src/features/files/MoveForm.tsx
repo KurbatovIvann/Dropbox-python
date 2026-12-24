@@ -5,6 +5,7 @@ import { FolderIcon } from "@/components/FileIcon";
 import { ChevronIcon, NewFolderIcon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { useCloseDialog } from "@/components/ui/dialog";
+import { Spinner } from "@/components/ui/spinner";
 import { reasonOf } from "@/lib/api-error";
 import { focusPageTitle } from "@/lib/focus";
 import { cn } from "@/lib/utils";
@@ -63,6 +64,7 @@ export function MoveForm({ item }: { item: Item }) {
           variant="ghost"
           className="-mr-2 px-2"
           data-testid="move-new-folder"
+          disabled={move.isPending}
           onClick={() => {
             setNaming(true);
           }}
@@ -71,7 +73,10 @@ export function MoveForm({ item }: { item: Item }) {
           New folder
         </Button>
       </div>
-      <fieldset className="-mx-2 h-72 min-w-0 overflow-y-auto rounded-lg border px-2 py-1.5">
+      <fieldset
+        disabled={move.isPending}
+        className="-mx-2 h-72 min-w-0 overflow-y-auto rounded-lg border px-2 py-1.5"
+      >
         <legend className="sr-only">Folder</legend>
         <ul>
           <Branch
@@ -98,7 +103,8 @@ export function MoveForm({ item }: { item: Item }) {
         </Button>
         <Button
           data-testid="move-save"
-          disabled={move.isPending || target === current}
+          pending={move.isPending}
+          disabled={target === current}
           onClick={() => {
             move.mutate();
           }}
@@ -174,7 +180,13 @@ function Branch({ folder, ...rest }: BranchProps) {
           ))}
           {folders?.length !== 0 && !inside.isPending ? null : (
             <li className="py-2 pl-11 text-sm text-muted-foreground">
-              {inside.isPending ? "Loading" : "No folders here"}
+              {inside.isPending ? (
+                <span className="flex animate-appear items-center gap-2.5">
+                  <Spinner className="size-4" /> Loading
+                </span>
+              ) : (
+                "No folders here"
+              )}
             </li>
           )}
           {inside.isError && (

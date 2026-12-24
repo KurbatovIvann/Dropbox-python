@@ -10,10 +10,13 @@ import {
 
 import { CloseIcon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
+import { Spinner } from "@/components/ui/spinner";
 
 export interface NoticeContent {
   text: string;
   isError?: boolean;
+  /** Something is going on. Stays until the next notice says how it ended. */
+  isBusy?: boolean;
   action?: { label: string; run: () => Promise<void> };
 }
 
@@ -53,7 +56,7 @@ function NoticeLine({ notice, onClose }: { notice: NoticeContent; onClose: () =>
   const line = useRef<HTMLDivElement>(null);
   const [running, setRunning] = useState(false);
   // A failure waits until the person has seen it.
-  const stays = running || notice.isError === true;
+  const stays = running || notice.isError === true || notice.isBusy === true;
 
   useEffect(() => {
     if (stays) return;
@@ -74,13 +77,14 @@ function NoticeLine({ notice, onClose }: { notice: NoticeContent; onClose: () =>
       data-testid="notice"
       className="flex items-center gap-1 rounded-xl bg-foreground py-1.5 pr-1.5 pl-4 text-background shadow-xl"
     >
+      {notice.isBusy && <Spinner className="mr-2 shrink-0" />}
       <p className="line-clamp-3 min-w-0 flex-1 py-1.5 wrap-anywhere">{notice.text}</p>
       {action && (
         <Button
           variant="ghost"
           className="underline underline-offset-4"
           data-testid="notice-action"
-          disabled={running}
+          pending={running}
           onClick={() => {
             setRunning(true);
             void action.run();

@@ -7,12 +7,14 @@ import { Page } from "@/components/Page";
 import { LoadFailed } from "@/components/page-states";
 import type { FileItem } from "@/lib/api";
 import { formatDay } from "@/lib/format";
+import { useStaying } from "@/lib/leaving";
 
 import { ItemMenu, type ShareFile } from "./ItemMenu";
 import { filesQuery } from "./queries";
 import { FilesSkeleton, NoFiles } from "./states";
 
 const MAX_RECENT = 50;
+const NOTHING: FileItem[] = [];
 
 interface RecentPageProps {
   onOpen: OpenFile;
@@ -24,7 +26,8 @@ interface RecentPageProps {
 /** `/recent`: the newest files, grouped by the day they were added. */
 export function RecentPage({ onOpen, onShare, uploadHere }: RecentPageProps) {
   const files = useQuery(filesQuery);
-  const recent = (files.data ?? []).slice(0, MAX_RECENT);
+  const all = useStaying(files.data ?? NOTHING);
+  const recent = all.slice(0, MAX_RECENT);
   return (
     <Page title="Recent">
       {files.isPending && <FilesSkeleton />}
@@ -37,7 +40,7 @@ export function RecentPage({ onOpen, onShare, uploadHere }: RecentPageProps) {
           onRetry={() => void files.refetch()}
         />
       )}
-      {files.isSuccess && files.data.length === 0 && <NoFiles>{uploadHere}</NoFiles>}
+      {files.isSuccess && all.length === 0 && <NoFiles>{uploadHere}</NoFiles>}
       {files.isSuccess &&
         groupByDay(recent).map(({ day, items }) => (
           <section key={day} aria-label={day} data-testid="recent-day">

@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useId, useState } from "react";
 
+import { Loading, PULSE } from "@/components/page-states";
 import { Button } from "@/components/ui/button";
 import { Dialog, useCloseDialog } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -90,14 +91,16 @@ export function ShareDialog({ file, onClose }: ShareDialogProps) {
           <p className="-mt-4 mb-5 truncate text-muted-foreground">
             {file.name}, {formatSize(file.size)}
           </p>
-          {link ? (
+          {links.isPending ? (
+            <Looking />
+          ) : link ? (
             <Ready link={link} copied={copied} />
           ) : (
             <Choose
               days={days}
               onChange={setDays}
               error={start.error}
-              disabled={start.isPending || links.isPending}
+              pending={start.isPending}
               onCreate={() => {
                 start.mutate();
               }}
@@ -109,18 +112,36 @@ export function ShareDialog({ file, onClose }: ShareDialogProps) {
   );
 }
 
+/** Whether the file has a link already is not known yet. */
+function Looking() {
+  return (
+    <>
+      <Loading label="Looking for a link" name="share">
+        <div className={`h-3 w-28 rounded-full bg-skeleton ${PULSE}`} />
+        <div className={`mt-3.5 h-11 rounded-lg bg-skeleton ${PULSE}`} />
+        <div className={`mt-6 h-3 w-4/5 rounded-full bg-skeleton ${PULSE}`} />
+      </Loading>
+      <div className="mt-8 flex justify-end">
+        <Button variant="outline" data-testid="share-cancel" onClick={useCloseDialog()}>
+          Cancel
+        </Button>
+      </div>
+    </>
+  );
+}
+
 interface ChooseProps {
   days: LinkDays;
   onChange: (days: LinkDays) => void;
   error: Error | null;
-  disabled: boolean;
+  pending: boolean;
   onCreate: () => void;
 }
 
-function Choose({ days, onChange, error, disabled, onCreate }: ChooseProps) {
+function Choose({ days, onChange, error, pending, onCreate }: ChooseProps) {
   return (
     <>
-      <fieldset>
+      <fieldset disabled={pending}>
         <legend className="mb-2 text-sm font-medium">Link works for</legend>
         <div className="grid grid-cols-3 gap-2">
           {LINK_DAYS.map((option) => (
@@ -155,7 +176,7 @@ function Choose({ days, onChange, error, disabled, onCreate }: ChooseProps) {
         <Button variant="outline" data-testid="share-cancel" onClick={useCloseDialog()}>
           Cancel
         </Button>
-        <Button data-testid="share-create" disabled={disabled} onClick={onCreate}>
+        <Button data-testid="share-create" pending={pending} onClick={onCreate}>
           Create and copy link
         </Button>
       </div>
@@ -206,7 +227,7 @@ function Ready({ link, copied }: { link: SharedLink; copied: boolean }) {
           variant="ghost"
           className="-ml-4 text-destructive"
           data-testid="share-off"
-          disabled={off.isPending}
+          pending={off.isPending}
           onClick={() => {
             off.mutate();
           }}

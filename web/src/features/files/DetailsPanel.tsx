@@ -1,7 +1,9 @@
 import { useQuery } from "@tanstack/react-query";
+import type { ReactNode } from "react";
 
 import { FolderIcon } from "@/components/FileIcon";
 import { CloseIcon, DownloadIcon } from "@/components/icons";
+import { PULSE } from "@/components/page-states";
 import { Thumbnail } from "@/components/Thumbnail";
 import { Button } from "@/components/ui/button";
 import { Modal, useCloseDialog } from "@/components/ui/dialog";
@@ -39,12 +41,14 @@ function Content({ item }: { item: Item }) {
   // The list may hold files from anywhere, so the folder's name can be missing here.
   const folder = useQuery({ ...folderQuery(parentId), enabled: parentId !== null });
   const place = parentId === null ? "Files" : folder.data?.breadcrumbs.at(-1)?.name;
-  const facts = [
+  const facts: [string, ReactNode][] = [
     ["Kind", isFolder(item) ? "Folder" : KIND_NAMES[fileKind(item.name, item.content_type)]],
-    ...(isFolder(item) ? [["Contains", formatFileCount(item.file_count)]] : []),
+    ...(isFolder(item)
+      ? [["Contains", formatFileCount(item.file_count)] as [string, ReactNode]]
+      : []),
     ["Size", formatSize(item.size)],
     ["Added", formatUploadedAt(item.created_at)],
-    ["Folder", place ?? (folder.isError ? "Unknown" : "…")],
+    ["Folder", place ?? (folder.isError ? "Unknown" : <PlaceSkeleton />)],
   ];
   return (
     <div className="flex min-h-full flex-col gap-4 px-6 pt-4 pb-8">
@@ -81,6 +85,14 @@ function Content({ item }: { item: Item }) {
   );
 }
 
+function PlaceSkeleton() {
+  return (
+    <span role="status" aria-label="Loading" className="block animate-appear">
+      <span className={`my-1.5 block h-3 w-24 rounded-full bg-skeleton ${PULSE}`} />
+    </span>
+  );
+}
+
 function Download({ item }: { item: Item }) {
   const download = useDownload(item);
   const close = useCloseDialog();
@@ -90,7 +102,7 @@ function Download({ item }: { item: Item }) {
       onClick={() => {
         // The notice about a failure would be behind the panel.
         close();
-        void download();
+        download();
       }}
     >
       <DownloadIcon />

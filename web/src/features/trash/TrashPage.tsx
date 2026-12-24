@@ -11,16 +11,19 @@ import { fileKind } from "@/lib/file-kind";
 import { focusPageTitle } from "@/lib/focus";
 import { formatDate, formatFileCount, formatSize, formatTimeLeft } from "@/lib/format";
 import { meQuery } from "@/lib/me";
+import { LEAVING, useStaying, type Leaving } from "@/lib/leaving";
 import { restoreItem } from "@/lib/trash";
 
 import { DeleteItem, EmptyTrash } from "./DeleteForever";
 import { trashQuery, type TrashedItem } from "./queries";
 
+const NOTHING: TrashedItem[] = [];
+
 /** `/trash`: what can still come back, and for how long. */
 export function TrashPage() {
   const trash = useQuery(trashQuery);
   const quota = useQuery(meQuery).data?.quota_bytes;
-  const items = trash.data ?? [];
+  const items = useStaying(trash.data ?? NOTHING);
   const size = items.reduce((sum, item) => sum + item.size, 0);
   return (
     <Page
@@ -158,12 +161,16 @@ function Restore({ item }: { item: TrashedItem }) {
   const queryClient = useQueryClient();
   const notify = useNotify();
   const restoring = useMutation({
-    mutationFn: () => restoreItem(item.id),
+    mutationKey: LEAVING,
+    mutationFn: ({ id }: Leaving) => restoreItem(id),
+    onMutate: () => {
+      notify({ text: `Restoring “${item.name}”…`, isBusy: true });
+      focusPageTitle();
+    },
     onSuccess: async ({ name, parent_id }) => {
-      await queryClient.invalidateQueries();
       const folder = parent_id === null ? null : item.folder_name;
       notify({ text: `“${name}” is back in ${folder ?? "Files"}.` });
-      focusPageTitle();
+      await queryClient.invalidateQueries();
     },
     onError: (error) => {
       notify({ text: `Could not restore “${item.name}”. ${reasonOf(error)}`, isError: true });
@@ -177,9 +184,9 @@ function Restore({ item }: { item: TrashedItem }) {
       aria-label={`Restore ${item.name}`}
       title="Restore"
       data-testid="trash-restore"
-      disabled={restoring.isPending}
+      pending={restoring.isPending}
       onClick={() => {
-        restoring.mutate();
+        restoring.mutate({ id: item.id });
       }}
     >
       <RestoreIcon />

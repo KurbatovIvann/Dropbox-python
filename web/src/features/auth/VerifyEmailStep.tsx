@@ -82,6 +82,7 @@ export function VerifyEmailStep({
           label="Email code"
           inputMode="numeric"
           autoComplete="one-time-code"
+          readOnly={verification.pending}
         />
         {error && <Alert data-testid={`${idPrefix}-error`}>{error}</Alert>}
         {codeSent && (
@@ -92,7 +93,7 @@ export function VerifyEmailStep({
         <Button
           type="submit"
           size="lg"
-          disabled={verification.pending}
+          pending={verification.pending}
           data-testid={`${idPrefix}-verify`}
         >
           {verification.pending ? "Checking…" : "Verify and sign in"}
@@ -101,7 +102,7 @@ export function VerifyEmailStep({
           type="button"
           variant="outline"
           size="lg"
-          disabled={resendPending}
+          pending={resendPending}
           onClick={() => void resend()}
           data-testid="resend-code"
         >

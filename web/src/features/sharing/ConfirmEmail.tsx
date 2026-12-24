@@ -60,6 +60,7 @@ export function ConfirmEmail({ email, sendError, onConfirmed }: ConfirmEmailProp
         inputMode="numeric"
         autoComplete="one-time-code"
         required
+        readOnly={confirm.isPending}
         value={code}
         aria-invalid={confirm.isError}
         aria-describedby={error ? `${id}-error` : undefined}
@@ -83,7 +84,7 @@ export function ConfirmEmail({ email, sendError, onConfirmed }: ConfirmEmailProp
           type="button"
           variant="ghost"
           data-testid="share-resend"
-          disabled={resend.isPending}
+          pending={resend.isPending}
           onClick={() => {
             setIsFirst(false);
             confirm.reset();
@@ -92,7 +93,7 @@ export function ConfirmEmail({ email, sendError, onConfirmed }: ConfirmEmailProp
         >
           Send a new code
         </Button>
-        <Button type="submit" data-testid="share-confirm" disabled={confirm.isPending}>
+        <Button type="submit" data-testid="share-confirm" pending={confirm.isPending}>
           Confirm and share
         </Button>
       </div>

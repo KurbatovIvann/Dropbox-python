@@ -4,13 +4,14 @@ import { useState } from "react";
 
 import { FileIcon } from "@/components/FileIcon";
 import { DownloadIcon, LinkIcon, LogoMark } from "@/components/icons";
-import { Centered, LoadFailed } from "@/components/page-states";
+import { Centered, LoadFailed, PULSE } from "@/components/page-states";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { ApiError } from "@/lib/api";
 import { reasonOf } from "@/lib/api-error";
 import { fileKind, KIND_NAMES, previewKind } from "@/lib/file-kind";
 import { formatDate, formatSize } from "@/lib/format";
+import { cn } from "@/lib/utils";
 
 import {
   downloadPublicFile,
@@ -101,7 +102,7 @@ function Shown({ token, file }: { token: string; file: PublicFile }) {
         <Button
           className="h-12.5"
           data-testid="public-download"
-          disabled={download.isPending}
+          pending={download.isPending}
           onClick={() => {
             download.mutate();
           }}
@@ -140,7 +141,10 @@ function Shown({ token, file }: { token: string; file: PublicFile }) {
 /** The picture, or the icon of the kind for everything else and until the picture is there. */
 function Picture({ token, file }: { token: string; file: PublicFile }) {
   const isPicture = previewKind(file.name, file.content_type) === "image";
-  const { data: url } = useQuery({ ...publicPreviewQuery(token), enabled: isPicture });
+  const { data: url, isLoading } = useQuery({
+    ...publicPreviewQuery(token),
+    enabled: isPicture,
+  });
   const [isBroken, setIsBroken] = useState(false);
   if (url && !isBroken) {
     return (
@@ -157,7 +161,12 @@ function Picture({ token, file }: { token: string; file: PublicFile }) {
     );
   }
   return (
-    <div className="flex h-56 w-full max-w-md items-center justify-center rounded-xl bg-secondary lg:h-100 lg:max-w-none lg:flex-1">
+    <div
+      className={cn(
+        "flex h-56 w-full max-w-md items-center justify-center rounded-xl bg-secondary lg:h-100 lg:max-w-none lg:flex-1",
+        isLoading && PULSE,
+      )}
+    >
       <FileIcon kind={fileKind(file.name, file.content_type)} className="size-24" />
     </div>
   );

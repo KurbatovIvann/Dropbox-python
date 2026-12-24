@@ -3,6 +3,7 @@ import { useState } from "react";
 
 import { FileIcon } from "@/components/FileIcon";
 import { CheckIcon, ChevronIcon, CloseIcon } from "@/components/icons";
+import { PULSE } from "@/components/page-states";
 import { Button } from "@/components/ui/button";
 import { fileKind, KIND_BACKGROUND, type FileKind } from "@/lib/file-kind";
 import { cn } from "@/lib/utils";
@@ -144,6 +145,8 @@ function UploadState({ entry, kind }: { entry: UploadEntry; kind: FileKind }) {
       );
     case "uploading": {
       const percent = Math.round(entry.progress * 100);
+      // Every byte is there, and the server looks at the file.
+      const isChecking = entry.progress === 1;
       return (
         <div className="flex items-center gap-2.5 text-sm text-muted-foreground">
           <span className="max-w-1/2 truncate">To {folder}</span>
@@ -156,11 +159,19 @@ function UploadState({ entry, kind }: { entry: UploadEntry; kind: FileKind }) {
             className="h-1.5 flex-1 overflow-hidden rounded-full bg-muted"
           >
             <div
-              className={cn("h-full transition-[width]", KIND_BACKGROUND[kind])}
+              className={cn(
+                "h-full transition-[width]",
+                KIND_BACKGROUND[kind],
+                isChecking && PULSE,
+              )}
               style={{ width: `${String(percent)}%` }}
             />
           </div>
-          <span className="w-10 text-right tabular-nums">{percent}%</span>
+          {isChecking ? (
+            <span>Finishing</span>
+          ) : (
+            <span className="w-10 text-right tabular-nums">{percent}%</span>
+          )}
         </div>
       );
     }
