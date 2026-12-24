@@ -59,12 +59,12 @@ let refreshInFlight: Promise<string | null> | null = null;
 const listeners = new Set<() => void>();
 
 function loadDefaultAdapter(): Promise<AuthAdapter> {
+  const baseUrl = import.meta.env.VITE_NEON_AUTH_URL ?? "";
   // The mock is dev-only: `import.meta.env.DEV` is false in production builds, so the branch and
   // its chunk are dropped from dist/.
-  if (import.meta.env.DEV && import.meta.env.VITE_AUTH_MOCK === "true") {
-    return import("./auth-mock").then((m) => m.createMockAuthAdapter());
+  if (import.meta.env.DEV && !baseUrl) {
+    return import("./auth-mock").then((m) => m.createMockAuthAdapter(sessionStorage, m.localToken));
   }
-  const baseUrl = import.meta.env.VITE_NEON_AUTH_URL ?? "";
   return import("./neon-auth").then((m) => m.createNeonAuthAdapter(baseUrl));
 }
 

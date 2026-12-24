@@ -27,7 +27,7 @@ The pictures were taken on 24 December 2026 from a local run of the same code wi
 | 4 min | [How the work is done](docs/process.md) | The path from an issue to production, who decides what, the numbers, what went wrong |
 | 2 min | [PR #73](https://github.com/KurbatovIvann/Dropbox-python/pull/73) | One task that the local pipeline took from Linear to three green reviews |
 
-To go deeper: the [rules for every agent](CLAUDE.md), the [agent roles](.claude/agents), the
+To go deeper: [why these tools and what they cost](docs/decisions.md), the [rules for every agent](CLAUDE.md), the [agent roles](.claude/agents), the
 [review checklist](REVIEW.md), the [map of risky paths](policy/tiers.yml), the
 [releases](https://github.com/KurbatovIvann/Dropbox-python/releases) and the
 [deploy runs](https://github.com/KurbatovIvann/Dropbox-python/actions/workflows/deploy.yml).
@@ -59,7 +59,7 @@ File versions, team spaces and desktop sync were left out on purpose.
 | Database and sign-in | Neon Postgres, Neon Auth |
 | Files | Cloudflare R2. The browser uploads and downloads directly through links signed for a few minutes, so file contents never pass through the API |
 | Hosting | Vercel for the site and the API, GitHub Actions for checks and deploys |
-| Monitoring | Better Stack checks every five minutes that the site answers |
+| Monitoring | Better Stack checks every five minutes that the site answers; unhandled errors of the API go to Sentry |
 
 No service was bought for the project: hosting, database and storage run on free plans, and the
 agents run on a Claude subscription.
@@ -72,8 +72,10 @@ You need [uv](https://docs.astral.sh/uv/), Node.js 22 or newer with pnpm 10, Doc
 make install
 cp .env.example .env
 make services-up   # Postgres and MinIO in Docker
+make be-migrate    # create the tables
 make dev           # site on http://localhost:5173, API docs on http://127.0.0.1:8000/api/v1/docs
 make check         # formatting, linters, types and unit tests
 ```
 
+Sign in with any email and password: locally the dev server stands in for Neon Auth.
 [docs/development.md](docs/development.md) has the rest: layout, CI, tests and conventions.

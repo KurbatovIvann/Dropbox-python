@@ -70,10 +70,11 @@ publish their verdicts; the merge stays with the human.
 
 ## Not built yet
 
-Do not wait for, or claim to have passed, checks that do not exist. As of 2026-12-23 these are
-missing: e2e in CI (DRO-49), the generated API client and its drift check, visual baselines, error
-tracking (DRO-126), the release stage (DRO-79), and a shared `require_access` helper (endpoints check
-the signed-in user and the owner of the row themselves). These exist now: `merge-policy` and auto-merge
+Do not wait for, or claim to have passed, checks that do not exist. As of 2026-12-24 these are
+missing: e2e in CI (DRO-49), visual baselines, error tracking in the web app (DRO-126; the API has
+it), the release stage (DRO-79), and a shared `require_access` helper (services check the owner of
+the row themselves). There is no generated API client: only the types are generated, see
+"API types" in `docs/development.md`. These exist now: `merge-policy` and auto-merge
 (DRO-14), the deploy workflow (ADR-007), migrations and auth (ADR-006), and the conveyor
 (`docs/runbooks/conveyor.md`). The GitHub App (DRO-3) opens agent PRs and posts review statuses through
 relay workflows, and auto-merge uses it to merge PRs up to tier `high`; everything else agents
@@ -86,10 +87,10 @@ comment and the handoff are the record. Every role gets all Linear tools, so Lin
 | Path | What |
 | -- | -- |
 | `backend/dbx/` | FastAPI app, package `dbx`, served under `/api/v1` |
-| `backend/dbx/api/` | Routers: HTTP only, talk to services |
+| `backend/dbx/api/` | Routers, the wiring (`deps.py`) and RFC 9457 errors (`problems.py`): HTTP lives only here |
 | `backend/dbx/services/` | Business logic (85% coverage gate) |
 | `backend/dbx/repositories/` | Database and storage access |
-| `backend/dbx/core/` | Settings (`DBX_*` env vars), RFC 9457 problem details |
+| `backend/dbx/core/` | Settings (`DBX_*` env vars), application errors, database, token check |
 | `backend/tests/` | pytest suite |
 | `pyproject.toml`, `uv.lock` | Python project at the repo root (Vercel reads it here) |
 | `web/src/app/` | SPA shell: providers, router, query client |
@@ -131,7 +132,7 @@ target exists: CI runs the same targets.
 ## Code rules that agents get wrong
 
 - Bytes never pass through FastAPI: uploads and downloads use presigned R2 URLs (ADR-004).
-- Every new endpoint that touches user data checks access (`require_access` once auth exists).
+- Every new endpoint that touches user data checks access (the owner of the row, in the service).
 - Errors are RFC 9457 `application/problem+json`. `/healthz` never touches the database.
 - Migrations are additive (expand → migrate → contract). Dropping or renaming a column with data is
   `critical`. Never edit an applied migration.

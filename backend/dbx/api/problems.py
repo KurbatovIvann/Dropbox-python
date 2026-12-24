@@ -79,7 +79,7 @@ class ProblemError(Exception):
 
 def problems(*codes: int) -> dict[int | str, dict[str, Any]]:
     """`responses=` for a route that can answer with these problems."""
-    return {code: {"model": Problem, "content": {PROBLEM_JSON: {}}} for code in codes}
+    return {code: {"model": Problem} for code in codes}
 
 
 def problem_response(
