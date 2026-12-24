@@ -10,13 +10,23 @@ from typing import Any
 from merge_policy.controller.steps import Action, Check, Issue, PullState, Queue, Run
 from merge_policy.decide import compute_tier, review_gaps
 from merge_policy.policy import Policy
-from merge_policy.sources import LINEAR_API, GitHub, SourceError, _request, collect
+from merge_policy.sources import (
+    LINEAR_API,
+    GitHub,
+    SourceError,
+    _request,
+    collect,
+    issue_ref,
+)
 
 GATE = "merge-policy"  # computed here from the same facts, so not waited for as a check
-RUN_CONTEXT = "agent-run"  # the status that will record each run once the controller acts
+BOT = "dropbox-python-agent[bot]"
+RUN_CONTEXT = "agent-run"  # the status that will record each run once the controller starts agents
 RUN_TEXT = re.compile(r"(start review|start repair), attempt (\d+)")
 GREEN = {"success", "neutral", "skipped"}  # what GitHub itself lets through
 
+CLOSED = {"completed", "canceled", "duplicate"}  # types of a Linear state
+STATE_QUERY = "query($id: String!) { issue(id: $id) { state { type } } }"
 QUEUE_QUERY = """
 query($project: String!) {
   projects(filter: {name: {eq: $project}}) { nodes { labels { nodes { name } } } }
@@ -77,7 +87,8 @@ def pull_state(gh: GitHub, rules: Rules, number: int) -> PullState:
     rounds = [n for n in (1, 2) if f"fix-round-{n}" in facts.labels]
     return PullState(
         tier=tier,
-        head_at=_time(gh.get(f"commits/{sha}")["commit"]["committer"]["date"]),
+        updated_at=_time(pr["updated_at"]),
+        quiet_since=_quiet_since(gh, pr),
         required_checks=rules.required_checks,
         checks=_checks(gh, sha),
         failed_reviews=tuple(failed),
@@ -86,15 +97,34 @@ def pull_state(gh: GitHub, rules: Rules, number: int) -> PullState:
         auto_merge=facts.auto_merge_enabled,
         paused=rules.paused,
         needs_human="needs-human" in facts.labels,
+        issue_closed=_issue_closed(issue_ref(pr), rules.linear_key),
         fix_rounds=max(rounds, default=0),
         mergeable=pr["mergeable"],
         behind=gh.get(f"compare/main...{sha}")["behind_by"] > 0,
         run=_last_run(gh, sha),
+        sha=sha,
     )
 
 
 def _time(text: str) -> datetime:
     return datetime.fromisoformat(text)
+
+
+def _quiet_since(gh: GitHub, pr: dict[str, Any]) -> datetime:
+    """The last event, without the controller's own updates of the branch.
+
+    With them, a pull request nobody works on would look alive every time main moves.
+    """
+    times = [pr["created_at"]]
+    for event in gh.get_all(f"issues/{pr['number']}/timeline"):
+        if event["event"] == "committed":
+            # Agents may commit under the bot's name too, but only GitHub's own server is the
+            # committer of an update.
+            if (event["author"]["name"], event["committer"]["name"]) != (BOT, "GitHub"):
+                times.append(event["committer"]["date"])
+        elif time := event.get("created_at") or event.get("submitted_at"):
+            times.append(time)
+    return max(map(_time, times))
 
 
 def _checks(gh: GitHub, sha: str) -> dict[str, Check]:
@@ -111,19 +141,35 @@ def _checks(gh: GitHub, sha: str) -> dict[str, Check]:
 
 
 def _last_run(gh: GitHub, sha: str) -> Run | None:
+    """A run is `pending` while it works; any other state closes it, with the same text."""
     for status in gh.get_all(f"commits/{sha}/statuses"):  # newest first
         text = RUN_TEXT.match(status["description"] or "")
-        if status["context"] == RUN_CONTEXT and text:
-            return Run(Action(text[1]), int(text[2]), _time(status["created_at"]))
+        by_bot = (status["creator"] or {}).get("login") == BOT  # anyone else's is a forgery
+        if status["context"] == RUN_CONTEXT and by_bot and text:
+            ended = status["state"] != "pending"
+            return Run(Action(text[1]), int(text[2]), _time(status["created_at"]), ended)
     return None
 
 
+def _linear(query: str, variables: dict[str, str], key: str) -> dict[str, Any]:
+    answer = _request(LINEAR_API, "", {"query": query, "variables": variables}, key)
+    data: dict[str, Any] | None = answer.get("data")
+    if answer.get("errors") or not data:
+        raise SourceError(f"Linear did not answer: {answer.get('errors')}")
+    return data
+
+
+def _issue_closed(issue: str | None, linear_key: str) -> bool:
+    if issue is None:
+        return False
+    found = _linear(STATE_QUERY, {"id": issue}, linear_key)["issue"]
+    return found["state"]["type"] in CLOSED
+
+
 def queue(project: str, linear_key: str, paused: bool) -> Queue:
-    body = {"query": QUEUE_QUERY, "variables": {"project": project}}
-    answer = _request(LINEAR_API, "", body, linear_key)
-    data = answer.get("data")
-    if answer.get("errors") or not data or not data["projects"]["nodes"]:
-        raise SourceError(f"Linear project {project} not read: {answer.get('errors')}")
+    data = _linear(QUEUE_QUERY, {"project": project}, linear_key)
+    if not data["projects"]["nodes"]:
+        raise SourceError(f"Linear has no project {project}")
     labels = {n["name"] for p in data["projects"]["nodes"] for n in p["labels"]["nodes"]}
     return Queue(
         ready=tuple(_issue(node) for node in data["ready"]["nodes"]),
