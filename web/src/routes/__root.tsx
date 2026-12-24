@@ -30,8 +30,12 @@ export interface RouterContext {
 /** Pages for signed-out visitors; every other page needs a session. */
 const PUBLIC_PATHS = new Set(["/sign-in", "/sign-up"]);
 
+/** A shared file is for anyone: with or without an account it looks the same. */
+const isSharedFile = (pathname: string) => pathname.startsWith("/s/");
+
 export const Route = createRootRouteWithContext<RouterContext>()({
   beforeLoad: async ({ location }) => {
+    if (isSharedFile(location.pathname)) return;
     const user = await ensureSession();
     const isPublic = PUBLIC_PATHS.has(location.pathname);
     if (!user && !isPublic) redirect({ to: "/sign-in", throw: true });
@@ -48,7 +52,7 @@ function RootLayout() {
     select: (matches) => PUBLIC_PATHS.has(matches.at(-1)?.pathname ?? ""),
   });
   const navigate = useNavigate();
-  const isPublic = PUBLIC_PATHS.has(pathname);
+  const isPublic = PUBLIC_PATHS.has(pathname) || isSharedFile(pathname);
 
   // Sign-out (button, or a second 401 from the API) sends the user back to the sign-in page.
   useEffect(() => {

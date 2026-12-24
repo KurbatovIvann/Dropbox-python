@@ -30,6 +30,7 @@ PUBLIC_PATHS = {
     "/api/v1/readyz",
     "/api/v1/public/links/{token}",
     "/api/v1/public/links/{token}/download",
+    "/api/v1/public/links/{token}/preview",
     "/api/v1/public/links/{token}/report",
 }
 # What a request answers once its token is verified (see `verified_only`).

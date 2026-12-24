@@ -36,3 +36,6 @@ window.IntersectionObserver = class {
     // Nothing to release.
   }
 } as unknown as typeof IntersectionObserver;
+
+// jsdom has no layout, so nothing to scroll.
+Element.prototype.scrollIntoView = () => undefined;

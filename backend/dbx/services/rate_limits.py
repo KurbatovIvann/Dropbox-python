@@ -50,6 +50,7 @@ LINK_VIEWS = Limit("link-view-ip", 600, HOUR, "Too many requests. Try again a li
 LINK_DOWNLOADS = Limit(
     "link-download-ip", 60, HOUR, "Too many downloads from your network. Try again a little later."
 )
+LINK_PREVIEWS = Limit("link-preview-ip", 120, HOUR, "Too many requests. Try again a little later.")
 LINK_REPORTS = Limit("link-report-ip", 20, DAY, "Too many reports. Try again tomorrow.")
 
 

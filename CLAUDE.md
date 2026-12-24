@@ -70,12 +70,16 @@ publish their verdicts; the merge stays with the human.
 
 ## Not built yet
 
-Do not wait for, or claim to have passed, checks that do not exist. As of Phase 0:
-`merge-policy` and auto-merge (DRO-14), so every merge is a human's; the deploy workflow
-(ADR-007, after DRO-12); the generated API client; migrations; visual baselines; `require_access` and auth (ADR-006); the GitHub App identity for
-agents (DRO-3). Until DRO-3, agents act under Ivan's GitHub and Linear account, so the assignee field
-cannot tell agents apart: the claim comment and the handoff are the record. Every role gets
-all Linear tools, so Linear-side "never" rules (H1, accepted ADRs, tiers) are enforced by prompt only.
+Do not wait for, or claim to have passed, checks that do not exist. As of 2026-12-23 these are
+missing: e2e in CI (DRO-49), the generated API client and its drift check, visual baselines, error
+tracking (DRO-126), the release stage (DRO-79), and a shared `require_access` helper (endpoints check
+the signed-in user and the owner of the row themselves). These exist now: `merge-policy` and auto-merge
+(DRO-14), the deploy workflow (ADR-007), migrations and auth (ADR-006), and the conveyor
+(`docs/runbooks/conveyor.md`). The GitHub App (DRO-3) opens agent PRs and posts review statuses through
+relay workflows, and auto-merge uses it to merge PRs up to tier `high`; everything else agents
+do is under Ivan's GitHub and Linear account, so the assignee field cannot tell agents apart: the claim
+comment and the handoff are the record. Every role gets all Linear tools, so Linear-side "never" rules
+(H1, accepted ADRs, tiers) are enforced by prompt only.
 
 ## Repo map
 

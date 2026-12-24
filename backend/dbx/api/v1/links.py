@@ -148,6 +148,21 @@ async def download_link(
     return FileLinkOut(url=link.url, expires_at=link.expires_at)
 
 
+@public_router.get(
+    "/{token}/preview",
+    summary="A short-lived address that shows the shared picture; not counted as a download",
+    description="Only PNG, JPEG, GIF, WebP and AVIF up to 20 MB, else 415.",
+    responses=_problems(404, 415, 429, 503),
+)
+async def preview_link(
+    token: str,
+    address: AddressDep,
+    service: Annotated[PublicLinkService, Depends(get_public_link_service_with_storage)],
+) -> FileLinkOut:
+    link = await service.preview(token, address)
+    return FileLinkOut(url=link.url, expires_at=link.expires_at)
+
+
 @public_router.post(
     "/{token}/report",
     status_code=status.HTTP_204_NO_CONTENT,

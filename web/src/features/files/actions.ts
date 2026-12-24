@@ -6,7 +6,7 @@ import { apiJson, type FileItem, type FolderItem } from "@/lib/api";
 import { reasonOf } from "@/lib/api-error";
 import { focusPageTitle } from "@/lib/focus";
 import { restoreItem, trashItem } from "@/lib/trash";
-import { isNotPreview } from "@/lib/file-links";
+import { downloadFile, isNotPreview } from "@/lib/file-links";
 
 import { foldersQueryKey } from "./queries";
 
@@ -72,4 +72,16 @@ export function useTrashItem({ id, name }: Item) {
       notify({ text: `Could not move “${name}” to trash. ${reasonOf(error)}`, isError: true });
     }
   }, [id, name, notify, queryClient]);
+}
+
+/** Saves a file on this device. A failure shows in the notice. */
+export function useDownload({ id, name }: Item) {
+  const notify = useNotify();
+  return useCallback(async () => {
+    try {
+      await downloadFile(id);
+    } catch (error) {
+      notify({ text: `Could not download “${name}”. ${reasonOf(error)}`, isError: true });
+    }
+  }, [id, name, notify]);
 }
