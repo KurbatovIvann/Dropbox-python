@@ -2,23 +2,19 @@
 
 import uuid
 from datetime import datetime
-from typing import Annotated, Any, Literal
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, status
 from pydantic import BaseModel, Field
 
 from dbx.api.deps import CurrentUserDep
+from dbx.api.problems import problems
 from dbx.api.v1.files import FileOut
-from dbx.core.problems import PROBLEM_JSON, Problem
 from dbx.services.folders import FolderInfo, FolderService, get_folder_service
 
 router = APIRouter(tags=["folders"])
 
 FolderServiceDep = Annotated[FolderService, Depends(get_folder_service)]
-
-
-def _problems(*codes: int) -> dict[int | str, dict[str, Any]]:
-    return {code: {"model": Problem, "content": {PROBLEM_JSON: {}}} for code in codes}
 
 
 class FolderRequest(BaseModel):
@@ -67,7 +63,7 @@ class FolderContentsOut(BaseModel):
         "404 when `parent_id` is not one of the caller's folders; 409 when a folder there "
         "already has this name, or the account is full (2,000 files and folders)."
     ),
-    responses=_problems(404, 409, 422),
+    responses=problems(404, 409, 422),
 )
 async def create_folder(
     body: FolderRequest, user: CurrentUserDep, service: FolderServiceDep
@@ -78,7 +74,7 @@ async def create_folder(
 @router.get(
     "/folders/{folder_id}",
     summary="Open a folder by id, or the top level as `root`",
-    responses=_problems(404, 422),
+    responses=problems(404, 422),
 )
 async def open_folder(
     folder_id: uuid.UUID | Literal["root"], user: CurrentUserDep, service: FolderServiceDep

@@ -4,14 +4,13 @@ It decides only what is due; `TrashService.purge_expired` checks that again unde
 deletes, so a user who restores an item in the meantime keeps it.
 """
 
-from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from dbx.core.clock import Clock, utc_now
 from dbx.core.config import Settings
-from dbx.core.problems import ProblemError
+from dbx.core.errors import UnavailableError
 from dbx.repositories.storage import ObjectStorage, S3Storage, StorageError
 from dbx.repositories.trash import TrashRepository
 from dbx.services.trash import KEEP_FOR, TrashService
@@ -28,16 +27,12 @@ class PurgeReport:
     unpurged: int = 0  # files that storage kept: retried next run
 
 
-def _now() -> datetime:
-    return datetime.now(UTC)
-
-
 class TrashPurger:
     def __init__(
         self,
         session: AsyncSession,
         storage: ObjectStorage,
-        clock: Callable[[], datetime] = _now,
+        clock: Clock = utc_now,
         *,
         max_files: int | None = None,
     ) -> None:
@@ -83,6 +78,6 @@ def build_trash_purger(
 ) -> TrashPurger:
     try:
         storage = S3Storage.from_settings(settings)
-    except (ProblemError, StorageError) as exc:  # not configured, or a malformed endpoint
+    except (UnavailableError, StorageError) as exc:  # not configured, or a malformed endpoint
         raise SweepConfigError("file storage is not configured") from exc
     return TrashPurger(session, storage, max_files=max_files)

@@ -6,7 +6,7 @@ import pytest
 from starlette.requests import Request
 
 from dbx.api.deps import client_address
-from dbx.core.problems import ProblemError
+from dbx.core.errors import AppError, RateLimitedError
 from dbx.services import rate_limits
 from dbx.services.rate_limits import HOUR, Limit, RateLimiter
 from tests.fake_repositories import FakeRateRepository, FakeSession
@@ -36,11 +36,11 @@ async def test_a_limit_ends_with_its_window(limiter: RateLimiter, clock: Clock) 
     await limiter.use(ONE, "alice")
     await limiter.use(ONE, "bob")
 
-    with pytest.raises(ProblemError) as exc:
+    with pytest.raises(RateLimitedError) as exc:
         await limiter.use(ONE, "alice")
 
-    assert (exc.value.status, exc.value.detail) == (429, "Enough.")
-    assert exc.value.headers == {"Retry-After": "31"}
+    assert (type(exc.value), exc.value.detail) == (RateLimitedError, "Enough.")
+    assert exc.value.retry_after_s == 31
     clock.now += timedelta(seconds=31)
     await limiter.use(ONE, "alice")
 
@@ -62,7 +62,7 @@ async def test_which_addresses_are_one_visitor(
     await limiter.use_by_ip(ONE, first)
     try:
         await limiter.use_by_ip(ONE, second)
-    except ProblemError:
+    except AppError:
         assert same
     else:
         assert not same

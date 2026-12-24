@@ -10,9 +10,10 @@ import pytest
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from dbx.api.problems import STATUS_OF
 from dbx.core.config import Settings
 from dbx.core.db import get_engine
-from dbx.core.problems import ProblemError
+from dbx.core.errors import AppError
 from dbx.jobs import sweep_uploads
 from dbx.repositories.models import Node, NodeKind, NodeStatus
 from dbx.repositories.nodes import NodeRepository
@@ -184,8 +185,8 @@ async def test_a_restore_racing_a_delete_never_brings_back_a_file_without_its_ob
                     await service.restore("alice", file_id)
                 else:
                     await service.delete_forever("alice", file_id)
-            except ProblemError as exc:
-                return exc.status
+            except AppError as exc:
+                return STATUS_OF[type(exc)]
             return 200
 
     for n in range(8):
@@ -295,8 +296,8 @@ async def test_a_restore_racing_the_purge_keeps_the_file_whole_or_loses_cleanly(
         async with factory() as s:
             try:
                 await TrashService(s).restore("alice", file_id)
-            except ProblemError as exc:
-                return exc.status
+            except AppError as exc:
+                return STATUS_OF[type(exc)]
             return 200
 
     async def purge(file_id: uuid.UUID) -> bool:

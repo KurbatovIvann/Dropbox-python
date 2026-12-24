@@ -6,7 +6,7 @@ from typing import Any, ClassVar
 import pytest
 
 from dbx.core.auth import Claims
-from dbx.core.problems import ProblemError
+from dbx.core.errors import RateLimitedError
 from dbx.repositories.models import User
 from dbx.services import rate_limits, users
 from dbx.services.rate_limits import ACCOUNTS, ACCOUNTS_PER_IP
@@ -115,19 +115,18 @@ async def test_new_accounts_are_limited_per_address_and_in_total(
     for n in range(ACCOUNTS_PER_IP.count):
         await service.current_user(alice(f"a{n}"), "203.0.113.7")
 
-    with pytest.raises(ProblemError) as exc:
+    with pytest.raises(RateLimitedError) as exc:
         await service.current_user(alice("one more"), "203.0.113.7")
 
-    assert exc.value.status == 429
-    assert 0 < int(exc.value.headers["Retry-After"]) <= 86_401
+    assert 0 < exc.value.retry_after_s <= 86_401
     assert session.rollbacks == 1  # neither the row nor the count is kept
     await service.current_user(alice("a0"), "203.0.113.7")  # who has an account stays in
 
     for n in range(ACCOUNTS.count - ACCOUNTS_PER_IP.count):
         await service.current_user(alice(f"b{n}"), f"198.51.{n}.1")
-    with pytest.raises(ProblemError) as exc:
+    with pytest.raises(RateLimitedError) as exc:
         await service.current_user(alice("the last"), "192.0.2.1")
-    assert (exc.value.status, exc.value.detail) == (429, ACCOUNTS.detail)
+    assert exc.value.detail == ACCOUNTS.detail
 
 
 async def test_a_token_refreshes_whether_the_email_is_verified(

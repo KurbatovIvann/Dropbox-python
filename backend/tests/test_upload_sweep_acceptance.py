@@ -10,7 +10,7 @@ from datetime import datetime, timedelta
 import pytest
 
 from dbx.core.config import Settings
-from dbx.core.problems import ProblemError
+from dbx.core.errors import AppError
 from dbx.repositories.models import NodeStatus
 from dbx.services.upload_sweep import UploadSweeper
 from dbx.services.uploads import UPLOAD_URL_TTL, UploadService
@@ -185,14 +185,14 @@ async def test_every_stale_upload_is_settled_once_and_counters_match_the_nodes(
     wrong = await start(db, storage, size=40)
     storage.objects[key(wrong)] = 41
     expired = await start(db, storage, size=50)
-    with pytest.raises(ProblemError):
+    with pytest.raises(AppError):
         await late.complete("alice", expired)  # "Upload expired": hidden, bytes kept
     completed = await start(db, storage, size=60)
     storage.objects[key(completed)] = 60
     await service.complete("alice", completed)
     mismatched = await start(db, storage, size=70)
     storage.objects[key(mismatched)] = 71
-    with pytest.raises(ProblemError):
+    with pytest.raises(AppError):
         await service.complete("alice", mismatched)  # released by complete already
     recent = await start(db, storage, size=80)
     db.nodes[recent].created_at = NOW + 3 * DAY  # still uploading at sweep time

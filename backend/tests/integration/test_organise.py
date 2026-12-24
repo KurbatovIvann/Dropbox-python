@@ -7,9 +7,10 @@ import uuid
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from dbx.api.problems import STATUS_OF
 from dbx.core.config import Settings
 from dbx.core.db import get_engine
-from dbx.core.problems import ProblemError
+from dbx.core.errors import AppError
 from dbx.repositories.users import UserRepository
 from dbx.services.folders import FolderService
 from dbx.services.organise import OrganiseService
@@ -34,8 +35,8 @@ async def move_at_once(moves: list[tuple[uuid.UUID, uuid.UUID | None]]) -> list[
         async with factory() as s:
             try:
                 await OrganiseService(s).change("alice", node_id, parent_id=parent_id)
-            except ProblemError as exc:
-                return exc.status
+            except AppError as exc:
+                return STATUS_OF[type(exc)]
             return 200
 
     return sorted(await asyncio.gather(*(one(*move) for move in moves)))

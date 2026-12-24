@@ -12,7 +12,7 @@ from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from dbx.core.config import Settings
-from dbx.core.problems import ProblemError
+from dbx.core.errors import AppError
 from dbx.jobs import sweep_uploads
 from dbx.repositories.models import Node, NodeKind, NodeStatus, User
 from dbx.repositories.nodes import NodeRepository
@@ -139,7 +139,7 @@ async def test_an_upload_expired_by_complete_with_a_late_object_is_deleted_and_r
     session: AsyncSession, storage_settings: Settings, uploads: UploadService, bucket: Bucket
 ) -> None:
     ticket = await start(uploads, session, age=OLD)
-    with pytest.raises(ProblemError, match="expired"):
+    with pytest.raises(AppError, match="expired"):
         await uploads.complete(USER, ticket.file_id)
     bucket.put(key(ticket.file_id), BODY)  # the slow PUT finished after complete gave up
 
@@ -156,7 +156,7 @@ async def test_a_size_mismatch_released_by_complete_is_not_released_twice(
 ) -> None:
     mismatched = await start(uploads, session, age=OLD)
     bucket.put(key(mismatched.file_id), BODY * 2)
-    with pytest.raises(ProblemError, match="size"):
+    with pytest.raises(AppError, match="size"):
         await uploads.complete(USER, mismatched.file_id)
     await start(uploads, session, age=timedelta(0))  # holds len(BODY) bytes
 

@@ -14,14 +14,7 @@ from sqlalchemy.ext.asyncio import (
 from sqlalchemy.pool import NullPool
 
 from dbx.core.config import Settings, get_settings
-from dbx.core.problems import ProblemError
-
-
-class DatabaseNotConfiguredError(ProblemError):
-    """Raised when code needs the database but no URL is set (503 problem+json)."""
-
-    def __init__(self, detail: str = "The database is not configured.") -> None:
-        super().__init__(503, detail=detail)
+from dbx.core.errors import UnavailableError
 
 
 @lru_cache(maxsize=4)
@@ -39,7 +32,7 @@ def _engine_for(url: str) -> AsyncEngine:
 def get_engine(settings: Annotated[Settings, Depends(get_settings)]) -> AsyncEngine:
     """The process-wide engine for the configured URL (one per distinct URL)."""
     if not settings.database_url:
-        raise DatabaseNotConfiguredError
+        raise UnavailableError("The database is not configured.")
     return _engine_for(settings.database_url)
 
 

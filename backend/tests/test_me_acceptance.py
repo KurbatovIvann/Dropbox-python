@@ -17,10 +17,10 @@ from fastapi import FastAPI
 from httpx import AsyncClient
 
 from dbx.api import deps
+from dbx.api.problems import ProblemError
 from dbx.core import auth
 from dbx.core.auth import TokenVerifier
 from dbx.core.config import Settings, get_settings
-from dbx.core.problems import ProblemError
 from dbx.services.users import UserService
 from tests.auth_helpers import AUDIENCE, ISSUER, JWKS_URL, FakeNeonAuth
 

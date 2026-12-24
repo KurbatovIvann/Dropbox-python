@@ -23,15 +23,15 @@ LEEWAY_S = 30
 
 
 class InvalidTokenError(Exception):
-    """The token is missing, malformed, expired or not ours. Maps to 401."""
+    """The token is missing, malformed, expired or not ours."""
 
 
 class AuthNotConfiguredError(Exception):
-    """No JWKS URL, issuer or audience configured. Maps to 503."""
+    """No JWKS URL, issuer or audience configured."""
 
 
 class AuthUnavailableError(Exception):
-    """The signing keys could not be fetched, so no token can be checked. Maps to 503."""
+    """The signing keys could not be fetched, so no token can be checked."""
 
 
 @dataclass(frozen=True, slots=True)

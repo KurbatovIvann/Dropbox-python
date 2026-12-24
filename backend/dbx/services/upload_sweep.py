@@ -16,7 +16,7 @@ Settling means:
 
 Locks are taken in the same order as `complete` (user row, then node row), state is re-checked
 after every lock, and no transaction stays open across a storage call. Hiding the node before
-the DELETE means a concurrent `complete` can no longer make it `ready` (it gets 409), so a file
+the DELETE means a concurrent `complete` can no longer make it `ready` (it is refused), so a file
 is never counted after its object was deleted. A storage error skips the node and is reported;
 the next run retries it, since only a confirmed release sets `released_at`.
 
@@ -31,14 +31,14 @@ of a file whose own DELETE failed.
 
 import enum
 import uuid
-from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from dbx.core.clock import Clock, utc_now
 from dbx.core.config import Settings
-from dbx.core.problems import ProblemError
+from dbx.core.errors import UnavailableError
 from dbx.repositories.models import Node, NodeStatus, User
 from dbx.repositories.nodes import NodeRepository
 from dbx.repositories.storage import ObjectStorage, S3Storage, StorageError
@@ -78,10 +78,6 @@ class _Candidate:
     created_at: datetime
 
 
-def _now() -> datetime:
-    return datetime.now(UTC)
-
-
 def _holds_reservation(node: Node | None) -> bool:
     return node is not None and node.status == NodeStatus.PENDING and node.released_at is None
 
@@ -94,7 +90,7 @@ class UploadSweeper:
         *,
         min_age: timedelta,
         batch_size: int,
-        clock: Callable[[], datetime] = _now,
+        clock: Clock = utc_now,
     ) -> None:
         self._session = session
         self._storage = storage
@@ -214,7 +210,7 @@ def build_upload_sweeper(settings: Settings, session: AsyncSession) -> UploadSwe
     """A sweeper on the configured storage, with the age and batch size from settings."""
     try:
         storage = S3Storage.from_settings(settings)
-    except (ProblemError, StorageError) as exc:  # not configured, or a malformed endpoint
+    except (UnavailableError, StorageError) as exc:  # not configured, or a malformed endpoint
         raise SweepConfigError("file storage is not configured") from exc
     return UploadSweeper(
         session,

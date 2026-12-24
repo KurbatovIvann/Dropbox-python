@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from dbx.core.auth import Claims
 from dbx.core.db import get_session
-from dbx.core.problems import ProblemError
+from dbx.core.errors import NotFoundError, RateLimitedError
 from dbx.repositories.users import UserRepository
 from dbx.services.rate_limits import ACCOUNTS, ACCOUNTS_PER_IP, RateLimiter
 
@@ -50,7 +50,7 @@ class UserService:
                 try:
                     await limiter.use_by_ip(ACCOUNTS_PER_IP, address)
                     await limiter.use(ACCOUNTS)
-                except ProblemError:
+                except RateLimitedError:
                     await self._session.rollback()
                     raise
         elif user.email_verified != claims.email_verified:
@@ -66,7 +66,7 @@ class AccountService:
     async def get(self, user_id: str) -> Account:
         user = await UserRepository(self._session).get(user_id)
         if user is None:  # current_user creates the row first
-            raise ProblemError(404, detail="User not found.")
+            raise NotFoundError("User not found.")
         return Account(
             id=user.id,
             email=user.email,

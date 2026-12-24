@@ -9,7 +9,7 @@ from fastapi import Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from dbx.core.db import get_session
-from dbx.core.problems import ProblemError
+from dbx.core.errors import ConflictError, NotFoundError
 from dbx.repositories.models import Node, NodeKind, NodeStatus
 from dbx.repositories.nodes import NodeRepository
 from dbx.repositories.users import UserRepository
@@ -52,8 +52,8 @@ class OrganiseService:
     ) -> NodeInfo:
         """Rename the owner's ready file or folder (`name`), move it (`parent_id`), or both.
 
-        404 when the item or the destination is not the owner's. 409 when a folder would end
-        up inside itself, or next to a folder of the same name.
+        `NotFoundError` when the item or the destination is not the owner's, `ConflictError` when a
+        folder would end up inside itself, or next to a folder of the same name.
 
         Every move runs under the user row lock (user, then node, as everywhere), so the folders
         above the destination cannot change between the check for a cycle and the commit.
@@ -62,7 +62,7 @@ class OrganiseService:
         user = await UserRepository(self._session).get_for_update(owner_id)
         node = await nodes.get_owned(node_id, owner_id, for_update=True)
         if user is None or node is None or node.status != NodeStatus.READY:
-            raise ProblemError(404, detail="File or folder not found.")
+            raise NotFoundError("File or folder not found.")
         is_folder = node.kind == NodeKind.FOLDER
         new_name = node.name
         if name is not None:
@@ -72,8 +72,7 @@ class OrganiseService:
             await get_folder(nodes, owner_id, new_parent)
             path = await nodes.list_path(owner_id, new_parent)
             if any(folder.id == node.id for folder in path):
-                raise ProblemError(
-                    409,
+                raise ConflictError(
                     title="Folder inside itself",
                     detail="A folder cannot be moved into itself or into a folder inside it.",
                 )
