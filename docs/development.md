@@ -48,6 +48,11 @@ Every PR into `main` runs `.github/workflows/ci.yml`. Each job calls one `make` 
 
 The `main-protection` ruleset requires these five checks and `merge-policy` ([scripts/merge_policy](../scripts/merge_policy/README.md)). CodeQL (`codeql.yml`) and Dependabot (`.github/dependabot.yml`) run alongside them.
 
+**The controller looks after open pull requests.** After every CI run it takes the next step as `dropbox-python-agent[bot]`: it updates a branch that is behind `main`, marks a green draft ready, and turns on auto-merge. When a pull request is stuck it adds the label `needs-human` with a comment that says why, and leaves it alone until the label is removed. The rules are in [scripts/merge_policy](../scripts/merge_policy/README.md).
+
+* If your push is rejected, the bot has probably updated the branch: `git pull --no-rebase`, then push again.
+* To keep it away from one pull request, add `needs-human`. To stop it everywhere, set the repository variable `AGENTS_PAUSED` to `true`.
+
 Health endpoints:
 
 * `GET /healthz` and `GET /api/v1/healthz`: liveness, never touches the database.
