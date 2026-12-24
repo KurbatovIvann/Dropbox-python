@@ -57,7 +57,7 @@ export default defineConfig(
             },
             {
               from: { element: { type: "app" } },
-              allow: { to: { element: { types: ["app", "routes", "lib"] } } },
+              allow: { to: { element: { types: ["app", "routes", "components", "lib"] } } },
             },
             {
               from: { element: { type: "routes" } },

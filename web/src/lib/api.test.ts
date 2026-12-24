@@ -3,7 +3,7 @@ import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ApiError, apiFetch, apiJson, putToStorage, StorageUploadError } from "./api";
-import { getAuthState, setAuthAdapter, type AuthAdapter } from "./auth";
+import { getAuthState, refreshSession, setAuthAdapter, type AuthAdapter } from "./auth";
 
 const server = setupServer();
 beforeAll(() => {
@@ -21,7 +21,7 @@ const user = { id: "u1", email: "ann@example.com" };
 function fakeAdapter(options: { refreshFails?: boolean } = {}) {
   let generation = 1;
   const adapter = {
-    getSession: vi.fn(({ forceRefresh = false } = {}) => {
+    getSession: vi.fn<AuthAdapter["getSession"]>(({ forceRefresh = false } = {}) => {
       if (forceRefresh) {
         if (options.refreshFails) return Promise.resolve(null);
         generation += 1;
@@ -100,6 +100,24 @@ describe("apiFetch", () => {
     await expect(apiJson("/me")).rejects.toMatchObject({ status: 401 });
     expect(seen).toEqual(["Bearer jwt-1"]);
     expect(adapter.signOut).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the session when Neon Auth does not answer", async () => {
+    const adapter = fakeAdapter();
+    recordAuthHeaders((auth) =>
+      auth === "Bearer jwt-1" ? unauthorized() : HttpResponse.json(user),
+    );
+    await refreshSession();
+
+    adapter.getSession.mockImplementationOnce(() => Promise.resolve({ user, token: "jwt-1" }));
+    adapter.getSession.mockImplementationOnce(() =>
+      Promise.reject(new TypeError("Failed to fetch")),
+    );
+    await expect(apiJson("/me")).rejects.toThrow("Failed to fetch");
+    expect(adapter.signOut).not.toHaveBeenCalled();
+    expect(getAuthState()).toEqual({ status: "signed-in", user });
+
+    await expect(apiJson("/me")).resolves.toEqual(user);
   });
 
   it("turns problem+json into an ApiError without signing out on 403", async () => {

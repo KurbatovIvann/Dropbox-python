@@ -78,6 +78,8 @@ export function createNeonAuthAdapter(baseUrl: string): AuthAdapter {
         },
       },
     });
+    // The session was refused, which is an answer. Any other error is not: the session may be fine.
+    if (error?.status === 401) return null;
     if (error) throw toAuthError(error);
     if (!data || !captured.jwt) return null;
     return { user: { id: data.user.id, email: data.user.email }, token: captured.jwt };
