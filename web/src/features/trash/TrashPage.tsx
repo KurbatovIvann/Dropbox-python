@@ -4,7 +4,7 @@ import { FileIcon, FolderIcon } from "@/components/FileIcon";
 import { RestoreIcon } from "@/components/icons";
 import { useNotify } from "@/components/Notice";
 import { Page } from "@/components/Page";
-import { Centered, LoadFailed, RowsSkeleton } from "@/components/page-states";
+import { Centered, LoadFailed, Loading, RowsSkeleton } from "@/components/page-states";
 import { Button } from "@/components/ui/button";
 import { reasonOf } from "@/lib/api-error";
 import { fileKind } from "@/lib/file-kind";
@@ -36,9 +36,9 @@ export function TrashPage() {
       actions={items.length > 0 && <EmptyTrash count={items.length} />}
     >
       {trash.isPending && (
-        <div role="status" aria-label="Loading trash" data-testid="trash-skeleton">
+        <Loading label="Loading trash" name="trash">
           <RowsSkeleton />
-        </div>
+        </Loading>
       )}
       {trash.isError && (
         <LoadFailed

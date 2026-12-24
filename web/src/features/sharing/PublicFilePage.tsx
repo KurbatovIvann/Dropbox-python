@@ -6,6 +6,7 @@ import { FileIcon } from "@/components/FileIcon";
 import { DownloadIcon, LinkIcon, LogoMark } from "@/components/icons";
 import { Centered, LoadFailed } from "@/components/page-states";
 import { Button } from "@/components/ui/button";
+import { Spinner } from "@/components/ui/spinner";
 import { ApiError } from "@/lib/api";
 import { reasonOf } from "@/lib/api-error";
 import { fileKind, KIND_NAMES, previewKind } from "@/lib/file-kind";
@@ -42,11 +43,9 @@ export function PublicFilePage({ token }: { token: string }) {
       </header>
       <main className="flex flex-1 flex-col px-5 pb-14 md:px-10">
         {file.isPending && (
-          <div
-            role="status"
-            aria-label="Loading the file"
-            className="m-auto size-9 animate-spin rounded-full border-3 border-border border-t-foreground motion-reduce:animate-none"
-          />
+          <div role="status" aria-label="Loading the file" className="m-auto animate-appear">
+            <Spinner className="size-9" />
+          </div>
         )}
         {isGone && <Gone />}
         {/* Asked again when the visitor comes back: a failure then leaves the file on screen. */}

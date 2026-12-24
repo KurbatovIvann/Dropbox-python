@@ -75,6 +75,22 @@
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);
+  /* For whatever says "wait": a fast answer comes first, and nothing flashes. */
+  --animate-appear: appear 0.2s 0.2s both;
+  --animate-travel: travel 1.2s ease-in-out infinite;
+  @keyframes appear {
+    from {
+      opacity: 0;
+    }
+  }
+  @keyframes travel {
+    from {
+      transform: translateX(-100%);
+    }
+    to {
+      transform: translateX(400%);
+    }
+  }
   /* The same in both themes. */
   --color-kind-image: #e5487a;
   --color-kind-document: #4f62d9;

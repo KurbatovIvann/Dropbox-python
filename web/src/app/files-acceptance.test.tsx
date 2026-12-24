@@ -63,7 +63,7 @@ describe("file list", () => {
     open();
 
     expect(await screen.findByTestId("files-summary")).toHaveTextContent("4 files, 32 MB");
-    const strip = screen.getByRole("img", {
+    const strip = await screen.findByRole("img", {
       name: /Images 8\.0 MB.*Documents 4\.0 MB.*Video 20 MB/,
     });
     expect(strip.querySelectorAll("[class*=bg-kind-]")).toHaveLength(4);

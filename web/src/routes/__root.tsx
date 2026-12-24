@@ -1,4 +1,4 @@
-import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import {
   createRootRouteWithContext,
   Outlet,
@@ -8,11 +8,11 @@ import {
   useMatches,
   useNavigate,
 } from "@tanstack/react-router";
-import { useCallback, useEffect } from "react";
+import { useCallback, useEffect, useMemo } from "react";
 
 import { AppShell } from "@/components/AppShell";
 import { NoticeProvider } from "@/components/Notice";
-import { addUploadedFile, folderQuery } from "@/features/files/queries";
+import { addUploadedFile, useBreadcrumbs } from "@/features/files/queries";
 import { searchQueryKey, searchText } from "@/features/search/queries";
 import { SearchBox } from "@/features/search/SearchBox";
 import { DropArea } from "@/features/upload/DropArea";
@@ -72,8 +72,7 @@ function SignedInLayout({ email }: { email: string }) {
   const queryClient = useQueryClient();
   const folderId =
     useMatch({ from: "/folders/$folderId", shouldThrow: false })?.params.folderId ?? null;
-  // Only reads what the page itself has loaded.
-  const folder = useQuery({ ...folderQuery(folderId), enabled: false }).data;
+  const breadcrumbs = useBreadcrumbs(folderId);
   const onUploaded = useCallback(
     (file: FileItem) => {
       void addUploadedFile(queryClient, file);
@@ -83,13 +82,14 @@ function SignedInLayout({ email }: { email: string }) {
     [queryClient],
   );
   // A page that is not a folder has no place of its own for files: they go to the top level.
-  const folderName = folderId === null ? "Files" : (folder?.breadcrumbs.at(-1)?.name ?? null);
-  const uploads = useUploads(onUploaded, { id: folderId, name: folderName });
+  const folderName = folderId === null ? "Files" : (breadcrumbs?.at(-1)?.name ?? null);
+  const to = useMemo(() => ({ id: folderId, name: folderName }), [folderId, folderName]);
+  const uploads = useUploads(onUploaded, to);
 
   return (
     <NoticeProvider>
       <AppShell email={email} onSignOut={() => void signOut()} search={<Search />}>
-        <UploadProvider uploads={uploads} folderName={folderName}>
+        <UploadProvider uploads={uploads} to={to}>
           <Outlet />
         </UploadProvider>
         <UploadTray uploads={uploads} />

@@ -14,8 +14,8 @@ import { readChoice, saveChoice } from "@/lib/stored-choice";
 import { Breadcrumbs } from "./Breadcrumbs";
 import { ItemMenu, type ShareFile } from "./ItemMenu";
 import { NewFolder } from "./NewFolder";
-import { filesQuery, folderQuery, type FolderContents } from "./queries";
-import { FilesSkeleton, NoFiles, NoSuchFolder } from "./states";
+import { filesQuery, folderQuery, useBreadcrumbs, type FolderContents } from "./queries";
+import { FilesSkeleton, NoFiles, NoSuchFolder, StripSkeleton } from "./states";
 import { groupByKind, sizeOf } from "./storage-strip";
 import { StorageStrip } from "./StorageStrip";
 
@@ -51,14 +51,13 @@ export function FilesPage({
   const [view, setView] = useState(() => readChoice<View>(VIEW_KEY, VIEWS, "list"));
 
   const contents = folder.data;
+  const breadcrumbs = useBreadcrumbs(folderId);
   const hasItems = contents !== undefined && contents.folders.length + contents.files.length > 0;
   // 422: the address holds something that is not even an id.
   const isUnknown =
     !isTop && folder.error instanceof ApiError && [404, 422].includes(folder.error.status);
-  // Without an answer about all files the page still works, just without the strip.
-  const isLoading = folder.isPending || (isTop && folder.isSuccess && all.isPending);
 
-  const isEmpty = contents !== undefined && !isLoading && !hasItems;
+  const isEmpty = contents !== undefined && !hasItems;
 
   function changeView(next: View) {
     saveChoice(VIEW_KEY, next);
@@ -67,8 +66,9 @@ export function FilesPage({
 
   return (
     <Page
-      title={isTop ? "Files" : (contents?.breadcrumbs.at(-1)?.name ?? "Folder")}
-      above={!isTop && contents && <Breadcrumbs crumbs={contents.breadcrumbs} />}
+      title={isTop ? "Files" : (breadcrumbs?.at(-1)?.name ?? "Folder")}
+      isTitlePending={folder.isPending && !breadcrumbs}
+      above={!isTop && !isUnknown && <Breadcrumbs crumbs={breadcrumbs ?? []} />}
       note={hasItems && <Summary contents={contents} space={space} />}
       actions={
         (contents ?? folder.isPending) && (
@@ -81,7 +81,7 @@ export function FilesPage({
         )
       }
     >
-      {isLoading && <FilesSkeleton strip={isTop} />}
+      {folder.isPending && <FilesSkeleton strip={isTop} grid={view === "grid"} />}
       {isUnknown && <NoSuchFolder />}
       {folder.isError && !isUnknown && (
         <LoadFailed
@@ -96,10 +96,11 @@ export function FilesPage({
         />
       )}
       {isEmpty && <NoFiles folder={!isTop}>{uploadHere}</NoFiles>}
-      {hasItems && !isLoading && (
+      {hasItems && (
         <Contents
           contents={contents}
           all={isTop ? (all.data ?? []) : []}
+          isStripPending={isTop && all.isPending}
           space={space}
           view={view}
           onOpen={onOpen}
@@ -156,13 +157,14 @@ interface ContentsProps {
   contents: FolderContents;
   /** The files the strip shows, from every folder; none means no strip. */
   all: FolderContents["files"];
+  isStripPending: boolean;
   space: Me | null;
   view: View;
   onOpen: OpenFile;
   onShare: ShareFile;
 }
 
-function Contents({ contents, all, space, view, onOpen, onShare }: ContentsProps) {
+function Contents({ contents, all, isStripPending, space, view, onOpen, onShare }: ContentsProps) {
   const [chosen, setChosen] = useState<FileKind | null>(null);
   const size = sizeOf(all);
   const groups = groupByKind(all, Math.max(size, space?.quota_bytes ?? 0));
@@ -175,6 +177,8 @@ function Contents({ contents, all, space, view, onOpen, onShare }: ContentsProps
 
   return (
     <>
+      {/* Without an answer about all files the page still works, just without the strip. */}
+      {isStripPending && <StripSkeleton />}
       {groups.length > 0 && (
         <StorageStrip
           groups={groups}
