@@ -45,22 +45,24 @@ export function useCreateFolder() {
 
 type Change = { name: string } | { parent_id: string | null };
 
-/** What the server has just done, shown before the lists are loaded again. */
-function showChange(queryClient: QueryClient, id: string, change: Change) {
-  const changed = <T extends { id: string }>(items: T[]) =>
-    items.map((item) => (item.id === id ? { ...item, ...change } : item));
-  queryClient.setQueryData(filesQuery.queryKey, (files) => files && changed(files));
+/** What the server has just done, shown before the lists are loaded again. "trashed" takes it out. */
+function showChange(queryClient: QueryClient, id: string, change: Change | "trashed") {
+  const without = <T extends { id: string }>(items: T[]) => items.filter((item) => item.id !== id);
+  const update = <T extends { id: string }>(items: T[]) =>
+    change === "trashed"
+      ? without(items)
+      : items.map((item) => (item.id === id ? { ...item, ...change } : item));
+  queryClient.setQueryData(filesQuery.queryKey, (files) => files && update(files));
+  // A moved item leaves the folder it was in. The new one gets it from the server.
+  const inFolder = change !== "trashed" && "parent_id" in change ? without : update;
   for (const [queryKey, contents] of queryClient.getQueriesData<FolderContents>({
     queryKey: foldersQueryKey,
   })) {
     if (!contents) continue;
-    // A moved item leaves the folder it was in. The new one gets it from the server.
-    const update = <T extends { id: string }>(items: T[]) =>
-      "parent_id" in change ? items.filter((item) => item.id !== id) : changed(items);
     queryClient.setQueryData<FolderContents>(queryKey, {
       ...contents,
-      folders: update(contents.folders),
-      files: update(contents.files),
+      folders: inFolder(contents.folders),
+      files: inFolder(contents.files),
     });
   }
 }
@@ -100,6 +102,7 @@ export function useTrashItem({ id, name }: Item) {
       focusPageTitle();
     },
     onSuccess: async () => {
+      showChange(queryClient, id, "trashed");
       notify({ text: `“${name}” is in trash.`, action: { label: "Undo", run: undo } });
       await queryClient.invalidateQueries({ predicate: isNotPreview });
     },
