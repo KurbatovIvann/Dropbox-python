@@ -159,6 +159,7 @@ class UploadService:
         if node.status == NodeStatus.READY:
             return FileInfo.of(node)
         key = node.storage_key
+        await self._session.commit()  # no transaction stays open across a storage call
         stored = await self._call(self._storage.object_size(key))
         if stored is not None and stored != node.size:
             await self._call(self._storage.delete(key))

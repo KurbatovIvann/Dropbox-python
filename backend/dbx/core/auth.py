@@ -16,8 +16,9 @@ from jwt import PyJWK
 ALGORITHMS = ["EdDSA"]  # Neon Auth signs with Ed25519; anything else is refused.
 JWKS_TIMEOUT_S = 5.0
 # An unknown `kid` refreshes the JWKS at most this often, so forged kids cannot make every
-# request fetch the JWKS.
+# request fetch the JWKS. After a failed fetch the wait is short: nobody can sign in meanwhile.
 JWKS_MIN_REFRESH_S = 60.0
+JWKS_RETRY_S = 5.0
 LEEWAY_S = 30
 
 
@@ -27,6 +28,10 @@ class InvalidTokenError(Exception):
 
 class AuthNotConfiguredError(Exception):
     """No JWKS URL, issuer or audience configured. Maps to 503."""
+
+
+class AuthUnavailableError(Exception):
+    """The signing keys could not be fetched, so no token can be checked. Maps to 503."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,20 +49,28 @@ class JwksCache:
         self._client = client
         self._keys: dict[str, PyJWK] = {}
         self._fetched_at = float("-inf")
+        self._failed = False
         self._lock = asyncio.Lock()
 
     async def get(self, kid: str) -> PyJWK:
         if kid in self._keys:
             return self._keys[kid]
         async with self._lock:
-            if kid not in self._keys and time.monotonic() - self._fetched_at >= JWKS_MIN_REFRESH_S:
+            wait = JWKS_RETRY_S if self._failed else JWKS_MIN_REFRESH_S
+            if kid not in self._keys and time.monotonic() - self._fetched_at >= wait:
                 await self._refresh()
+                # From the end of the fetch: one that hangs outlasts the wait, and everybody
+                # queued on the lock would start another.
+                self._fetched_at = time.monotonic()
+        if not self._keys:
+            raise AuthUnavailableError("no signing keys")
         if kid not in self._keys:
             raise InvalidTokenError("unknown signing key")
         return self._keys[kid]
 
     async def _refresh(self) -> None:
-        self._fetched_at = time.monotonic()
+        """Replace the keys. When that fails the old ones stay, so known users stay signed in."""
+        self._failed = True
         try:
             if self._client is not None:
                 response = await self._client.get(self._url, timeout=JWKS_TIMEOUT_S)
@@ -67,7 +80,6 @@ class JwksCache:
             response.raise_for_status()
             body: dict[str, Any] = response.json()
         except (httpx.HTTPError, ValueError):
-            # Keep the old keys; the caller sees "unknown signing key" for new kids only.
             return
         keys: dict[str, PyJWK] = {}
         for jwk in body.get("keys", []):
@@ -79,6 +91,7 @@ class JwksCache:
                 continue
         if keys:
             self._keys = keys
+            self._failed = False
 
 
 class TokenVerifier:

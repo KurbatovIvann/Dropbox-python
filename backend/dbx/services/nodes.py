@@ -8,16 +8,20 @@ from dbx.repositories.models import Node, NodeKind
 from dbx.repositories.nodes import NodeRepository
 
 MAX_NAME_CHARS = 255
-MAX_NODES = (
-    2000  # files and folders per account, trash included; bounds the list and the folder sizes
-)
+# Files and folders per account, trash included; bounds the list and the folder sizes.
+MAX_NODES = 2000
+# They reorder the text around them, so that "gpj.exe" can be shown as "exe.jpg".
+_BIDI_CONTROLS = frozenset("\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069")
 
 
 def validate_name(name: str, what: str = "file") -> str:
-    """1-255 characters, no `/`, no control characters; 422 otherwise."""
-    if not name or len(name) > MAX_NAME_CHARS:
+    """1-255 characters, not only spaces, no `/` and nothing that cannot be shown; 422 otherwise."""
+    if not name.strip() or len(name) > MAX_NAME_CHARS:
         raise ProblemError(422, detail=f"A {what} name has 1 to {MAX_NAME_CHARS} characters.")
-    if "/" in name or any(unicodedata.category(ch) == "Cc" for ch in name):
+    # Cc: control characters. Cs: half of a surrogate pair, which is not valid text.
+    if "/" in name or any(
+        ch in _BIDI_CONTROLS or unicodedata.category(ch) in {"Cc", "Cs"} for ch in name
+    ):
         raise ProblemError(422, detail=f"A {what} name cannot contain '/' or control characters.")
     return name
 
