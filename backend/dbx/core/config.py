@@ -60,7 +60,7 @@ class Settings(BaseSettings):
         env_prefix="DBX_", env_file=".env", extra="ignore", populate_by_name=True
     )
 
-    app_name: str = "Dropbox-python"
+    app_name: str = "Komora API"
     environment: str = "local"
     # Postgres DSN. Empty = not configured. A non-empty `DBX_DATABASE_URL` (process env or
     # .env) wins; otherwise the `DATABASE_URL` that the Neon-Managed Vercel integration sets
