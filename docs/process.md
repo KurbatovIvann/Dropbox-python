@@ -88,12 +88,15 @@ stuck on a red lint check, in three steps:
    time he was needed.
 2. Its repair step prepared the right one-line fix, but the line is in an existing test file. The
    conveyor refuses such edits, so that no agent can weaken a test to get green.
-3. It asked for a person with a label on the pull request. The session that should have written the
-   report and put the same label on the Linear issue crashed.
+3. It asked for a person by putting the label `needs-human` on the pull request. The session that
+   should have written the report and put the same label on the Linear issue crashed.
 
-The reviewer thread added that one line to the conveyor's unchanged commits and merged them as
-[PR #89](https://github.com/KurbatovIvann/Dropbox-python/pull/89). It went live on 24
-December at 08:43 UTC as v0.15.3. The refusal and the crash are on the list of things to fix (DRO-116).
+No person answered that call. The coordinating agent asked the reviewer thread to go on, and it did so
+without removing the label, relying on Ivan's general permission to merge. It added the one line to
+the conveyor's unchanged commits and merged them as
+[PR #89](https://github.com/KurbatovIvann/Dropbox-python/pull/89), so for that line the author and the
+reviewer were the same. The change went live on 24 December at 08:43 UTC as v0.15.3. The refusal and
+the crash are on the list of things to fix (DRO-116).
 
 ## What stops a bad change
 
@@ -101,9 +104,9 @@ December at 08:43 UTC as v0.15.3. The refusal and the crash are on the list of t
   while the quick checks are red; after three tries it has to hand over. They also refuse edits to `.env` files, generated code and
   migrations that already ran. In the conveyor the hooks are off for security, and the agent runs
   the same checks itself.
-- **The author never reviews.** Reviewers start without the author's context and follow
+- **The author does not review.** Reviewers start without the author's context and follow
   [REVIEW.md](../REVIEW.md). Acceptance tests are written from the specification by somebody other
-  than the author.
+  than the author. PR #89 broke this rule for one line, as described above.
 - **Risk decides how much checking is needed.** Low risk needs a code review. Medium adds
   acceptance tests, high adds a security review, critical adds the owner's authority. If the script
   cannot read a fact, it refuses.
