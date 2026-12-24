@@ -34,6 +34,7 @@ from conveyor import __main__ as cli
 from conveyor import host as host_module
 from conveyor.config import ROOT, Config
 from conveyor.host import LocalHost
+from conveyor.sandbox import session_caches
 from conveyor.state import single_run
 
 SETUP = ROOT / "scripts" / "conveyor" / "setup-session-user.sh"
@@ -180,7 +181,7 @@ def test_dw3_setup_script_creates_every_session_cache() -> None:
     mkdir = re.search(r"(?m)^as_agent 'mkdir -p ([^']+)'$", text)
     assert mkdir is not None
     created = mkdir.group(1)
-    for cache in host_module.session_caches(Path("/x")).values():
+    for cache in session_caches(Path("/x")).values():
         assert cache.name in created, cache.name
 
 

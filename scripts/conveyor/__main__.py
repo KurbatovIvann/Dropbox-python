@@ -14,8 +14,9 @@ import sys
 
 from conveyor.config import Config, ConfigError
 from conveyor.conveyor import Conveyor
-from conveyor.host import HostError, LocalHost
-from conveyor.state import AlreadyRunning, RunLog, single_run
+from conveyor.errors import HostError
+from conveyor.host import LocalHost
+from conveyor.state import AlreadyRunningError, RunLog, single_run
 
 
 def _out(message: str) -> None:
@@ -40,7 +41,7 @@ def _smoke(cfg: Config) -> int:
     try:
         with single_run(cfg.state_dir):
             problem = LocalHost(cfg).smoke()
-    except AlreadyRunning as exc:
+    except AlreadyRunningError as exc:
         problem = f"a conveyor pass holds {exc}"
     _out(f"smoke test failed: {problem}" if problem else "smoke test passed")
     return 1 if problem else 0
@@ -51,7 +52,7 @@ def _clean(conveyor: Conveyor, cfg: Config) -> int:
     try:
         with single_run(cfg.state_dir):
             return conveyor.clean()
-    except AlreadyRunning as exc:
+    except AlreadyRunningError as exc:
         _out(f"a conveyor pass holds {exc}; cleaning next time")
         return 0
 
@@ -94,7 +95,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         with single_run(cfg.state_dir):
             return conveyor.run(dry_run=False)
-    except AlreadyRunning as exc:
+    except AlreadyRunningError as exc:
         _out(f"another conveyor pass holds {exc}; exiting")
         return 0
 

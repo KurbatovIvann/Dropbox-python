@@ -367,7 +367,7 @@ dependencies = [
     { name = "alembic" },
     { name = "asyncpg" },
     { name = "boto3" },
-    { name = "fastapi", extra = ["standard"] },
+    { name = "fastapi" },
     { name = "httpx" },
     { name = "pydantic-settings" },
     { name = "pyjwt", extra = ["crypto"] },
@@ -378,6 +378,7 @@ dependencies = [
 [package.dev-dependencies]
 dev = [
     { name = "boto3-stubs", extra = ["s3"] },
+    { name = "fastapi", extra = ["standard"] },
     { name = "httpx" },
     { name = "import-linter" },
     { name = "mypy" },
@@ -396,7 +397,7 @@ requires-dist = [
     { name = "alembic", specifier = ">=1.20.1" },
     { name = "asyncpg", specifier = ">=0.32.0" },
     { name = "boto3", specifier = ">=1.44.23" },
-    { name = "fastapi", extras = ["standard"], specifier = ">=0.168.0" },
+    { name = "fastapi", specifier = ">=0.168.0" },
     { name = "httpx", specifier = ">=0.29.0" },
     { name = "pydantic-settings", specifier = ">=2.16.4" },
     { name = "pyjwt", extras = ["crypto"], specifier = ">=2.15.1" },
@@ -407,6 +408,7 @@ requires-dist = [
 [package.metadata.requires-dev]
 dev = [
     { name = "boto3-stubs", extras = ["s3"], specifier = ">=1.44.23" },
+    { name = "fastapi", extras = ["standard"], specifier = ">=0.168.0" },
     { name = "httpx", specifier = ">=0.29.0" },
     { name = "import-linter", specifier = ">=2.17" },
     { name = "mypy", specifier = ">=2.4.1" },

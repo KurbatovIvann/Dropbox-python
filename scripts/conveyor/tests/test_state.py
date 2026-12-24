@@ -5,11 +5,11 @@ from pathlib import Path
 
 import pytest
 
-from conveyor.state import AlreadyRunning, RunLog, single_run
+from conveyor.state import AlreadyRunningError, RunLog, single_run
 
 
 def test_second_pass_exits_while_one_runs(tmp_path: Path) -> None:
-    with single_run(tmp_path), pytest.raises(AlreadyRunning), single_run(tmp_path):
+    with single_run(tmp_path), pytest.raises(AlreadyRunningError), single_run(tmp_path):
         pass
     with single_run(tmp_path):  # released after the first pass
         pass

@@ -8,7 +8,7 @@ import pytest
 
 from conveyor.config import PICK_TOOLS, QA_TOOLS, READY_CHECK_TOOLS, REVIEW_READ_TOOLS, Config
 from conveyor.conveyor import Conveyor
-from conveyor.host import HostError
+from conveyor.errors import HostError
 from conveyor.review import ReviewStage, VerdictError, is_test_path, parse_verdict
 from conveyor.state import RunLog
 
@@ -482,9 +482,7 @@ def test_relay_failure_is_logged_and_retried_with_a_session(cfg: Config, tmp_pat
 
 def test_stage_is_usable_on_its_own(cfg: Config, tmp_path: Path) -> None:
     """The Steward stage (DRO-77) builds on the same pieces; plan() is pure apart from logs."""
-    stage = ReviewStage(
-        cfg, FakeHost(tmp_path), RunLog(cfg.state_dir), print, lambda *a, **k: ok("")
-    )
+    stage = ReviewStage(cfg, FakeHost(tmp_path), RunLog(cfg.state_dir), print)
     assert stage.plan(pull()) == ("run", ["qa", "ai-review", "security-review"])
     assert stage.plan(pull(qa="failure", ai_review="success", security_review="success")) == (
         "steward",
@@ -495,7 +493,7 @@ def test_stage_is_usable_on_its_own(cfg: Config, tmp_path: Path) -> None:
 def test_old_relayed_verdict_timestamps(cfg: Config, tmp_path: Path) -> None:
     log = RunLog(cfg.state_dir)
     log.write("verdict", pr=7, sha=SHA, context="qa", state="success", summary="ok")
-    stage = ReviewStage(cfg, FakeHost(tmp_path), log, print, lambda *a, **k: ok(""))
+    stage = ReviewStage(cfg, FakeHost(tmp_path), log, print)
     assert stage.plan(pull())[0] == "run"  # Reviewer and Security still to run
     assert stage.plan(pull())[1] == ["ai-review", "security-review"]
     record = log.find("verdict")[0]

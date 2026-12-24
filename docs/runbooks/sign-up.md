@@ -44,7 +44,7 @@ for a code.
 
    Keep the verification method `otp`: the code for public links uses it.
 2. Turn off "Allow localhost": `neon neon-auth domain allow-localhost disable` with the same
-   `--project-id` and `--branch`. Local development uses the auth mock (`VITE_AUTH_MOCK=true`).
+   `--project-id` and `--branch`. Local development does not need it: the dev server signs its own tokens.
 3. Check on production: sign up with a new address, no code is asked, a small file uploads. Delete
    the test account in the Console afterwards.
 

@@ -145,7 +145,7 @@ class Config:
     daily_pick_cap: int = 40
     # Steward sessions (fix, report, limit; DRO-77) have their own budget.
     daily_steward_cap: int = 6
-    idle_backoff_s: int = 3600
+    idle_backoff_s: int = 3540  # an hour, less than one late start of the 15-minute timer
     pick_max_turns: int = 30
     max_turns: int = 200
     timeout_s: int = 3 * 3600

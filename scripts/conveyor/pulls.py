@@ -70,13 +70,12 @@ def latest_statuses(statuses: Iterable[Mapping[str, Any]]) -> dict[str, Verdict]
 
 def policy_tiers(statuses: Iterable[Mapping[str, Any]]) -> tuple[str, ...]:
     """Every tier any `merge-policy` status on a commit names, in listing order."""
-    found = []
-    for s in statuses:
-        if s.get("context") == MERGE_POLICY and (
-            m := _POLICY_TIER.match(str(s.get("description") or ""))
-        ):
-            found.append(m.group(1))
-    return tuple(found)
+    matches = (
+        _POLICY_TIER.match(str(s.get("description") or ""))
+        for s in statuses
+        if s.get("context") == MERGE_POLICY
+    )
+    return tuple(m.group(1) for m in matches if m)
 
 
 def parse_pull(data: Mapping[str, Any], repo: str, base: str = "main") -> AgentPull | None:

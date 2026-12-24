@@ -8,8 +8,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from conveyor.host import BranchDiff, HostError, Session, SessionResult
+from conveyor.errors import HostError
+from conveyor.host import BranchDiff
 from conveyor.pulls import AgentPull, Verdict
+from conveyor.sessions import Session, SessionResult
 
 
 def ok(text: str) -> SessionResult:
@@ -103,6 +105,11 @@ class FakeHost:
         }
     )
     _listed: bool = False
+
+    @property
+    def github(self) -> FakeHost:
+        """One fake plays both parts, so `calls` keeps the order of git and GitHub steps."""
+        return self
 
     def paused_variable(self) -> bool:
         # One answer per check; the last one repeats.
