@@ -4,13 +4,10 @@ About five minutes at <https://dropbox-python.vercel.app>, on a computer. Ivan g
 of the demo account; it is not written down here. The files, the bakery and the trip in it are made
 up for this project.
 
-> **Step 5 does not work yet (23 December 2026, 19:05 UTC).** The demo account exists with its
-> sample files, but its email is not marked as verified, so it cannot create a link. Until that is
-> done as in the [runbook](runbooks/demo.md#the-public-link), skip step 5.
-
 **Prepare.** Put the sample files back, as described in the
-[runbook](runbooks/demo.md#put-the-content-back). Do it again after each demo, because visitors
-share the account.
+[runbook](runbooks/demo.md#put-the-content-back). Do it before every demo: visitors share the account,
+step 5 turns the shared link off, and the link works for 30 days only (the one made on 24 December
+2026 until 23 January 2027).
 
 | | Do this | Point out |
 | -- | -- | -- |
@@ -39,4 +36,4 @@ share the account.
 | The sign-in is refused | A visitor may have changed the password. [Make a new account](runbooks/demo.md#a-visitor-changed-the-password). |
 | Files are missing or strange ones are there | Put the content back (see Prepare). |
 | An upload is refused | The account may have started 60 uploads within the hour. Skip step 2. |
-| There is no link to share | The demo account's email is not marked as verified: see [the runbook](runbooks/demo.md#the-public-link). |
+| The sample file is not shared | The link was turned off or has expired. Choose **Create and copy link** in the same window. If that is refused, the account is a new one whose email is not marked as verified: see [the runbook](runbooks/demo.md#the-public-link). |
