@@ -1,47 +1,31 @@
-import { act, render, screen } from "@testing-library/react";
-import { http, HttpResponse } from "msw/http";
-import { setupServer } from "msw/node";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, screen } from "@testing-library/react";
+import { http } from "msw/http";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setAuthAdapter } from "@/lib/auth";
 import { createMockAuthAdapter } from "@/lib/auth-mock";
-
-import { App } from "./App";
+import { apiAnswer, fakeServer, problem } from "@/test/api";
+import { openApp } from "@/test/app";
 
 // DRO-113 acceptance: what a visitor sees when they come back to a page that is still open.
 
 let answer: () => Response;
-const problem = (status: number, detail: string) =>
-  HttpResponse.json(
-    { title: "Problem", status, detail },
-    { status, headers: { "Content-Type": "application/problem+json" } },
-  );
-const server = setupServer(http.get("*/api/v1/public/links/tok-1", () => answer()));
+fakeServer(http.get("*/api/v1/public/links/tok-1", () => answer()));
 
-beforeAll(() => {
-  server.listen({ onUnhandledFrame: "error" });
-});
-afterAll(() => {
-  server.close();
-});
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["Date"] });
-  window.scrollTo = vi.fn();
-  sessionStorage.clear();
   setAuthAdapter(createMockAuthAdapter(sessionStorage));
   answer = () =>
-    HttpResponse.json({
+    apiAnswer("SharedFileOut", {
       kind: "file",
       name: "contract.pdf",
       size: 1024,
       content_type: "application/pdf",
       expires_at: "2027-12-30T12:00:00Z",
     });
-  window.history.pushState({}, "", "/s/tok-1");
 });
 afterEach(() => {
   vi.useRealTimers();
-  window.history.pushState({}, "", "/");
 });
 
 async function comeBackLater() {
@@ -54,7 +38,7 @@ async function comeBackLater() {
 
 describe("an open page of a shared file", () => {
   it("stops offering the file once the link is turned off", async () => {
-    render(<App />);
+    openApp("/s/tok-1");
     await screen.findByRole("heading", { name: "contract.pdf" });
 
     answer = () => problem(404, "This link does not work.");
@@ -68,7 +52,7 @@ describe("an open page of a shared file", () => {
   });
 
   it("keeps the file when only asking again failed", async () => {
-    render(<App />);
+    openApp("/s/tok-1");
     await screen.findByRole("heading", { name: "contract.pdf" });
 
     answer = () => problem(429, "Too many requests.");

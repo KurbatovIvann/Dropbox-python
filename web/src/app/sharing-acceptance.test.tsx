@@ -1,25 +1,19 @@
-import { render, screen, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
-import { http, HttpResponse } from "msw/http";
-import { setupServer } from "msw/node";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { screen, within } from "@testing-library/react";
+import { http } from "msw/http";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setAuthAdapter } from "@/lib/auth";
 import { createMockAuthAdapter, MOCK_CODE } from "@/lib/auth-mock";
-
-import { App } from "./App";
+import { ANN, ME, apiAnswer, fakeFile, fakeServer, getFiles, problem } from "@/test/api";
+import { openApp } from "@/test/app";
 
 // DRO-112 acceptance: a token that still says "not confirmed", and a browser that refuses to copy.
 
-const ANN = "ann@example.com";
-const FILM = {
+const FILM = fakeFile("film.mp4", {
   id: "film",
-  name: "film.mp4",
-  size: 1024,
   content_type: "video/mp4",
   created_at: "2026-12-11T08:30:00Z",
-  parent_id: null,
-};
+});
 const LINK = {
   ...FILM,
   id: "l1",
@@ -38,32 +32,18 @@ const saysConfirmed = (request: Request) =>
 
 let made = 0;
 let meSaysConfirmed = false;
-const server = setupServer(
-  http.get("*/api/v1/me", () =>
-    HttpResponse.json({ id: "u1", email: ANN, email_verified: meSaysConfirmed }),
-  ),
-  http.get("*/api/v1/files", () => HttpResponse.json({ items: [FILM] })),
-  http.get("*/api/v1/folders/root", () =>
-    HttpResponse.json({ breadcrumbs: [], folders: [], files: [FILM] }),
-  ),
-  http.get("*/api/v1/links", () => HttpResponse.json({ items: made ? [LINK] : [] })),
+fakeServer(
+  http.get("*/api/v1/me", () => apiAnswer("Me", { ...ME, email_verified: meSaysConfirmed })),
+  ...getFiles(() => [FILM]),
+  http.get("*/api/v1/links", () => apiAnswer("LinkList", { items: made ? [LINK] : [] })),
   http.post("*/api/v1/nodes/film/link", ({ request }) => {
     if (!saysConfirmed(request)) {
-      return HttpResponse.json(
-        { title: "Verify your email to share", status: 403, code: "email_not_verified" },
-        { status: 403, headers: { "Content-Type": "application/problem+json" } },
-      );
+      return problem(403, "Verify your email to share.", "email_not_verified");
     }
     made += 1;
-    return HttpResponse.json(LINK, { status: 201 });
+    return apiAnswer("LinkOut", LINK, 201);
   }),
 );
-beforeAll(() => {
-  server.listen({ onUnhandledFrame: "error" });
-});
-afterAll(() => {
-  server.close();
-});
 
 /** Like Neon Auth: the token stays as it was until a new one is asked for. */
 function signIn(confirmed: boolean) {
@@ -85,21 +65,15 @@ function signIn(confirmed: boolean) {
 }
 
 beforeEach(() => {
-  window.scrollTo = vi.fn();
   made = 0;
   meSaysConfirmed = false;
-  sessionStorage.clear();
-  localStorage.clear();
 });
 afterEach(() => {
   vi.restoreAllMocks();
-  server.resetHandlers();
-  window.history.pushState({}, "", "/");
 });
 
 async function share() {
-  const user = userEvent.setup();
-  render(<App />);
+  const user = openApp();
   await user.click(await screen.findByTestId("item-menu"));
   await user.click(await screen.findByRole("button", { name: "Share link" }));
   const dialog = within(await screen.findByRole("dialog", { name: "Share link" }));

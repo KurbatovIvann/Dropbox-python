@@ -46,7 +46,7 @@ export async function addUploadedFile(queryClient: QueryClient, file: FileItem):
   const add = (items: FileItem[]) => [file, ...items.filter((item) => item.id !== file.id)];
   queryClient.setQueryData(filesQuery.queryKey, (items) => items && add(items));
   queryClient.setQueryData(
-    folderQuery(file.parent_id ?? null).queryKey,
+    folderQuery(file.parent_id).queryKey,
     (contents) => contents && { ...contents, files: add(contents.files) },
   );
   await Promise.all([

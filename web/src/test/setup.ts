@@ -2,8 +2,12 @@ import "@testing-library/jest-dom/vitest";
 import { cleanup } from "@testing-library/react";
 import { afterEach } from "vitest";
 
+// Every test starts at `/` with nothing saved in the browser.
 afterEach(() => {
   cleanup();
+  localStorage.clear();
+  sessionStorage.clear();
+  window.history.replaceState({}, "", "/");
 });
 
 // jsdom has no matchMedia: a light, never-changing system. Tests that need more replace it.
@@ -38,4 +42,5 @@ window.IntersectionObserver = class {
 } as unknown as typeof IntersectionObserver;
 
 // jsdom has no layout, so nothing to scroll.
+window.scrollTo = () => undefined;
 Element.prototype.scrollIntoView = () => undefined;

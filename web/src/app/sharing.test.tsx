@@ -1,25 +1,20 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw/http";
-import { setupServer } from "msw/node";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 
 import type { FileItem } from "@/lib/api";
-import { setAuthAdapter } from "@/lib/auth";
-import { createMockAuthAdapter, MOCK_CODE } from "@/lib/auth-mock";
-
-import { App } from "./App";
+import { MOCK_CODE } from "@/lib/auth-mock";
+import { ME, apiAnswer, fakeFile, fakeServer, getFiles, problem } from "@/test/api";
+import { openApp, startSignedIn } from "@/test/app";
 
 // DRO-112: public links through the whole app, against an API that remembers them.
 
-const FILM: FileItem = {
+const FILM: FileItem = fakeFile("film.mp4", {
   id: "film",
-  name: "film.mp4",
-  size: 1024,
   content_type: "video/mp4",
   created_at: "2026-12-11T08:30:00Z",
-  parent_id: null,
-};
+});
 const LINK = {
   id: "l1",
   token: "tok-1",
@@ -38,60 +33,28 @@ const ADDRESS = `${window.location.origin}/s/tok-1`;
 let links: (typeof LINK)[] = [];
 let asked: unknown[] = [];
 let isVerified = true;
-const problem = (status: number, detail: string, code?: string) =>
-  HttpResponse.json(
-    { title: "Problem", status, detail, code },
-    { status, headers: { "Content-Type": "application/problem+json" } },
-  );
 
-const server = setupServer(
-  http.get("*/api/v1/me", () =>
-    HttpResponse.json({ id: "u1", email: "ann@example.com", email_verified: isVerified }),
-  ),
-  http.get("*/api/v1/files", () => HttpResponse.json({ items: [FILM] })),
-  http.get("*/api/v1/folders/root", () =>
-    HttpResponse.json({ breadcrumbs: [], folders: [], files: [FILM] }),
-  ),
-  http.get("*/api/v1/links", () => HttpResponse.json({ items: links })),
+const server = fakeServer(
+  http.get("*/api/v1/me", () => apiAnswer("Me", { ...ME, email_verified: isVerified })),
+  ...getFiles(() => [FILM]),
+  http.get("*/api/v1/links", () => apiAnswer("LinkList", { items: links })),
   http.post("*/api/v1/nodes/film/link", async ({ request }) => {
     asked.push(await request.json());
     links = [LINK];
-    return HttpResponse.json(LINK, { status: 201 });
+    return apiAnswer("LinkOut", LINK, 201);
   }),
   http.delete("*/api/v1/links/l1", () => {
     links = [];
     return new HttpResponse(null, { status: 204 });
   }),
 );
-beforeAll(() => {
-  server.listen({ onUnhandledFrame: "error" });
-});
-afterAll(() => {
-  server.close();
-});
+startSignedIn();
 
-beforeEach(async () => {
-  window.scrollTo = vi.fn();
+beforeEach(() => {
   links = [];
   asked = [];
   isVerified = true;
-  sessionStorage.clear();
-  localStorage.clear();
-  const auth = createMockAuthAdapter(sessionStorage);
-  setAuthAdapter(auth);
-  await auth.signIn("ann@example.com", "password-1");
 });
-afterEach(() => {
-  server.resetHandlers();
-  window.history.pushState({}, "", "/");
-});
-
-function open(path: string) {
-  window.history.pushState({}, "", path);
-  const user = userEvent.setup();
-  render(<App />);
-  return user;
-}
 
 async function openShare(user: ReturnType<typeof userEvent.setup>) {
   await user.click(await screen.findByTestId("item-menu"));
@@ -101,7 +64,7 @@ async function openShare(user: ReturnType<typeof userEvent.setup>) {
 
 describe("sharing a file", () => {
   it("creates a link for the chosen time and copies it", async () => {
-    const user = open("/");
+    const user = openApp("/");
     const dialog = await openShare(user);
     expect(within(dialog).getByRole("radio", { name: "7 days" })).toBeChecked();
 
@@ -116,7 +79,7 @@ describe("sharing a file", () => {
 
   it("shows the link a file already has, and turns it off", async () => {
     links = [LINK];
-    const user = open("/");
+    const user = openApp("/");
     const dialog = await openShare(user);
     expect(await within(dialog).findByTestId("share-address")).toHaveValue(ADDRESS);
 
@@ -130,7 +93,7 @@ describe("sharing a file", () => {
     server.use(
       http.post("*/api/v1/nodes/film/link", () => problem(409, "You have 50 active links.")),
     );
-    const user = open("/");
+    const user = openApp("/");
     const dialog = await openShare(user);
     await user.click(within(dialog).getByTestId("share-create"));
     expect(await within(dialog).findByRole("alert")).toHaveTextContent("You have 50 active links.");
@@ -142,7 +105,7 @@ describe("sharing a file", () => {
       "dbx-auth-mock-unverified",
       JSON.stringify({ "ann@example.com": "usable" }),
     );
-    const user = open("/");
+    const user = openApp("/");
     const dialog = await openShare(user);
     await user.click(within(dialog).getByTestId("share-create"));
 
@@ -170,7 +133,7 @@ describe("sharing a file", () => {
         once: true,
       }),
     );
-    const user = open("/");
+    const user = openApp("/");
     const dialog = await openShare(user);
     await user.click(within(dialog).getByTestId("share-create"));
     await user.type(await within(dialog).findByTestId("share-code"), `${MOCK_CODE}{Enter}`);
@@ -184,7 +147,7 @@ describe("sharing a file", () => {
 describe("shared links page", () => {
   it("lists the links, copies one and turns it off", async () => {
     links = [LINK];
-    const user = open("/links");
+    const user = openApp("/links");
     const row = await screen.findByTestId("link-row");
     expect(screen.getByTestId("links-summary")).toHaveTextContent("1 active link");
     expect(row).toHaveTextContent("3 downloads");
@@ -203,7 +166,7 @@ describe("shared links page", () => {
   it("marks a paused link and keeps a link that could not be turned off", async () => {
     links = [{ ...LINK, paused: true }];
     server.use(http.delete("*/api/v1/links/l1", () => problem(503, "Try again shortly.")));
-    const user = open("/links");
+    const user = openApp("/links");
     const row = await screen.findByTestId("link-row");
     expect(row).toHaveTextContent("Paused");
 
@@ -214,7 +177,7 @@ describe("shared links page", () => {
 
   it("marks a link that has reached its downloads, and the dialog says what to do", async () => {
     links = [{ ...LINK, download_count: 100 }];
-    const user = open("/links");
+    const user = openApp("/links");
     expect(await screen.findByTestId("link-row")).toHaveTextContent("Used up");
     await user.click(screen.getByRole("link", { name: "Files" }));
     const dialog = await openShare(user);
@@ -223,7 +186,7 @@ describe("shared links page", () => {
 
   it("offers to try again when the list does not load", async () => {
     server.use(http.get("*/api/v1/links", () => problem(403, "Broken."), { once: true }));
-    const user = open("/links");
+    const user = openApp("/links");
     await user.click(await screen.findByTestId("links-retry"));
     expect(await screen.findByRole("heading", { name: "No shared links" })).toBeInTheDocument();
   });

@@ -51,7 +51,7 @@ export function FilesPage({
   const everyFile = useStaying(isTop ? (all.data ?? NOTHING.files) : NOTHING.files);
   // Without an answer about the space the page shows only what the files take.
   const me = useQuery({ ...meQuery, enabled: isTop }).data;
-  const space = isTop && me?.quota_bytes ? me : null;
+  const space = isTop ? (me ?? null) : null;
   const [view, setView] = useState(() => readChoice<View>(VIEW_KEY, VIEWS, "list"));
 
   const folders = useStaying(folder.data?.folders ?? NOTHING.folders);

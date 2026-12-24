@@ -1,46 +1,20 @@
-import { createEvent, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import { createEvent, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { http, HttpResponse } from "msw/http";
-import { setupServer } from "msw/node";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 
 import type { FileItem } from "@/lib/api";
-import { setAuthAdapter } from "@/lib/auth";
-import { createMockAuthAdapter } from "@/lib/auth-mock";
-
-import { App } from "./App";
+import { apiAnswer, fakeFile, fakeServer, getFiles, problem } from "@/test/api";
+import { openApp, startSignedIn } from "@/test/app";
 
 // DRO-28: the `/` route wires the files list and the upload flow together.
 
-const server = setupServer();
-beforeAll(() => {
-  server.listen({ onUnhandledFrame: "error" });
-});
-afterEach(() => {
-  server.resetHandlers();
-});
-afterAll(() => {
-  server.close();
-});
+const server = fakeServer();
+startSignedIn();
 
 const STORAGE = "https://storage.example.com/dbx-test";
 // Like the bucket CORS rule (DRO-30): any origin may PUT with a Content-Type header.
 const CORS = { "Access-Control-Allow-Origin": "*" };
-const EXISTING: FileItem = {
-  id: "f1",
-  name: "notes.txt",
-  size: 1024,
-  content_type: "text/plain",
-  created_at: "2026-12-10T08:30:00Z",
-  parent_id: null,
-};
-
-function problem(status: number, title: string, detail: string) {
-  return HttpResponse.json(
-    { type: "about:blank", title, status, detail },
-    { status, headers: { "Content-Type": "application/problem+json" } },
-  );
-}
+const EXISTING: FileItem = fakeFile("notes.txt", { id: "f1", content_type: "text/plain" });
 
 interface Calls {
   start: { name: string; size: number; content_type: string }[];
@@ -62,22 +36,20 @@ function serveUploads(
   const files: FileItem[] = [EXISTING];
   const calls: Calls = { start: [], put: [], complete: [], cancel: [] };
   server.use(
-    http.get("*/api/v1/files", () => HttpResponse.json({ items: [...files] })),
-    http.get("*/api/v1/folders/root", () =>
-      HttpResponse.json({ breadcrumbs: [], folders: [], files: [...files] }),
-    ),
+    ...getFiles(() => [...files]),
     http.post("*/api/v1/uploads", async ({ request }) => {
       const body = (await request.json()) as Calls["start"][number];
       calls.start.push(body);
       if (answers.start) return answers.start();
-      return HttpResponse.json(
+      return apiAnswer(
+        "UploadTicketOut",
         {
           file_id: `new-${body.name}`,
           upload_url: `${STORAGE}/users/u1/${body.name}?X-Amz-Signature=sig`,
           headers: { "Content-Type": "text/plain" },
           expires_at: "2026-12-14T09:00:00Z",
         },
-        { status: 201 },
+        201,
       );
     }),
     http.options(
@@ -108,25 +80,21 @@ function serveUploads(
     http.post("*/api/v1/uploads/:id/complete", ({ params }) => {
       calls.complete.push(String(params.id));
       if (answers.complete) return answers.complete();
-      const file: FileItem = {
+      const file: FileItem = fakeFile(String(params.id).replace("new-", ""), {
         id: String(params.id),
-        name: String(params.id).replace("new-", ""),
         size: 5,
         content_type: "text/plain",
         created_at: "2026-12-14T07:00:00Z",
-        parent_id: null,
-      };
+      });
       files.unshift(file);
-      return HttpResponse.json(file);
+      return apiAnswer("FileOut", file);
     }),
   );
   return calls;
 }
 
 async function openHome() {
-  window.history.pushState({}, "", "/");
-  render(<App />);
-  const user = userEvent.setup();
+  const user = openApp("/");
   await screen.findByTestId("files-table");
   return user;
 }
@@ -164,13 +132,6 @@ function dragged(files: File[], folders: string[] = []) {
 }
 
 describe("upload from /", () => {
-  beforeEach(() => {
-    window.scrollTo = vi.fn();
-    sessionStorage.clear();
-    sessionStorage.setItem("dbx-auth-mock-session", "ann@example.com");
-    setAuthAdapter(createMockAuthAdapter(sessionStorage));
-  });
-
   it("presigns, PUTs to storage, completes, and shows the file without a reload", async () => {
     const calls = serveUploads();
     const user = await openHome();
@@ -324,17 +285,13 @@ describe("upload from /", () => {
   it.each([
     [
       "413 too large",
-      { start: () => problem(413, "Content Too Large", "A file can be at most 104857600 bytes.") },
+      { start: () => problem(413, "A file can be at most 104857600 bytes.") },
       /too large/,
     ],
-    [
-      "507 quota",
-      { start: () => problem(507, "Insufficient Storage", "Your storage quota is full.") },
-      /quota is full/,
-    ],
+    ["507 quota", { start: () => problem(507, "Your storage quota is full.") }, /quota is full/],
     [
       "409 on complete",
-      { complete: () => problem(409, "Conflict", "The size does not match. Start a new upload.") },
+      { complete: () => problem(409, "The size does not match. Start a new upload.") },
       /size does not match/,
     ],
     [
@@ -362,7 +319,7 @@ describe("upload from /", () => {
 
   it("does not PUT or complete when the API refuses to presign", async () => {
     const calls = serveUploads({
-      start: () => problem(507, "Insufficient Storage", "Your storage quota is full."),
+      start: () => problem(507, "Your storage quota is full."),
     });
     const user = await openHome();
 

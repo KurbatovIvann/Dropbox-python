@@ -1,52 +1,34 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
-import { http, HttpResponse } from "msw/http";
-import { setupServer } from "msw/node";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { http } from "msw/http";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { FileItem } from "@/lib/api";
-import { setAuthAdapter } from "@/lib/auth";
-import { createMockAuthAdapter } from "@/lib/auth-mock";
-
-import { App } from "./App";
+import { apiAnswer, fakeFile, fakeServer, getFiles, getMe, problem } from "@/test/api";
+import { openApp, startSignedIn } from "@/test/app";
 
 // DRO-106: opening a file from the list, and pictures on the tiles, through the whole app.
 
-const file = (name: string, size = 1024): FileItem => ({
-  id: name,
-  name,
-  size,
-  content_type: null,
-  created_at: "2026-12-10T08:30:00Z",
-  parent_id: null,
-});
+const file = (name: string, size = 1024): FileItem => fakeFile(name, { size });
 const FILES = [
   file("sea.png"),
   file("plan.pdf"),
   file("drawing.svg"),
   file("huge.jpg", 6 * 1024 * 1024),
 ];
-const problem = (status: number, detail: string) =>
-  HttpResponse.json(
-    { title: "Problem", status, detail },
-    { status, headers: { "Content-Type": "application/problem+json" } },
-  );
 
 let asked: string[] = [];
-const server = setupServer(
-  http.get("*/api/v1/me", () => HttpResponse.json({ id: "u1", email: "ann@example.com" })),
-  http.get("*/api/v1/files", () => HttpResponse.json({ items: FILES })),
-  http.get("*/api/v1/folders/root", () =>
-    HttpResponse.json({ breadcrumbs: [], folders: [], files: FILES }),
-  ),
+const server = fakeServer(
+  getMe(),
+  ...getFiles(() => FILES),
   http.get("*/api/v1/files/:id/preview", ({ params }) => {
     asked.push(String(params.id));
-    return HttpResponse.json({
+    return apiAnswer("FileLinkOut", {
       url: `https://storage.test/${String(params.id)}`,
       expires_at: "2026-12-23T16:00:00Z",
     });
   }),
 );
+startSignedIn();
 
 /** Tiles come into view when a test says so. */
 let comeIntoView: (() => void)[] = [];
@@ -62,33 +44,18 @@ class FakeObserver {
   }
 }
 
-beforeAll(() => {
-  server.listen({ onUnhandledFrame: "error" });
-});
-afterAll(() => {
-  server.close();
-});
-beforeEach(async () => {
-  window.scrollTo = vi.fn();
+beforeEach(() => {
   vi.stubGlobal("IntersectionObserver", FakeObserver);
   Object.defineProperty(navigator, "pdfViewerEnabled", { value: true, configurable: true });
   comeIntoView = [];
   asked = [];
-  sessionStorage.clear();
-  localStorage.clear();
-  const auth = createMockAuthAdapter(sessionStorage);
-  setAuthAdapter(auth);
-  await auth.signIn("ann@example.com", "password-1");
 });
 afterEach(() => {
-  server.resetHandlers();
   vi.unstubAllGlobals();
 });
 
 async function openFile(name: string) {
-  window.history.pushState({}, "", "/");
-  render(<App />);
-  const user = userEvent.setup();
+  const user = openApp("/");
   await user.click(await screen.findByRole("button", { name }));
   return { user, viewer: within(await screen.findByRole("dialog", { name })) };
 }
@@ -154,8 +121,7 @@ describe("viewer", () => {
 describe("tiles", () => {
   it("load pictures up to 5 MB, and only when they come into view", async () => {
     localStorage.setItem("komora-files-view", "grid");
-    window.history.pushState({}, "", "/");
-    render(<App />);
+    openApp();
     await screen.findByTestId("files-grid");
     expect(asked).toEqual([]);
 

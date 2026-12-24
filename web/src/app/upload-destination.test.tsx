@@ -1,13 +1,9 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { http, HttpResponse } from "msw/http";
-import { setupServer } from "msw/node";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { setAuthAdapter } from "@/lib/auth";
-import { createMockAuthAdapter } from "@/lib/auth-mock";
-
-import { App } from "./App";
+import { apiAnswer, fakeServer, getMe } from "@/test/api";
+import { openApp, startSignedIn } from "@/test/app";
 
 // DRO-130: a person sees where files go, before and during an upload.
 
@@ -17,21 +13,23 @@ const TRIPS = { id: "trips", name: "Trips" };
 let sentTo: unknown[] = [];
 let holdFolder: Promise<void> | undefined;
 
-const server = setupServer(
-  http.get("*/api/v1/me", () => HttpResponse.json({ id: "u1", email: "ann@example.com" })),
-  http.get("*/api/v1/files", () => HttpResponse.json({ items: [] })),
-  http.get("*/api/v1/trash", () => HttpResponse.json({ items: [] })),
+fakeServer(
+  getMe(),
+  http.get("*/api/v1/files", () => apiAnswer("FileList", { items: [] })),
+  http.get("*/api/v1/trash", () => apiAnswer("TrashList", { items: [] })),
   http.get("*/api/v1/folders/:id", async ({ params }) => {
-    if (params.id === "root") return HttpResponse.json({ breadcrumbs: [], folders: [], files: [] });
+    if (params.id === "root")
+      return apiAnswer("FolderContentsOut", { breadcrumbs: [], folders: [], files: [] });
     await holdFolder;
-    return HttpResponse.json({ breadcrumbs: [TRIPS], folders: [], files: [] });
+    return apiAnswer("FolderContentsOut", { breadcrumbs: [TRIPS], folders: [], files: [] });
   }),
   http.post("*/api/v1/uploads", async ({ request }) => {
     const body = (await request.json()) as { name: string; parent_id?: string };
     sentTo.push(body.parent_id);
-    return HttpResponse.json(
+    return apiAnswer(
+      "UploadTicketOut",
       { file_id: body.name, upload_url: `${STORAGE}/${body.name}`, headers: {}, expires_at: "" },
-      { status: 201 },
+      201,
     );
   }),
   http.options(`${STORAGE}/*`, () => new HttpResponse(null, { status: 204, headers: CORS })),
@@ -40,9 +38,9 @@ const server = setupServer(
     return new HttpResponse(null, { headers: CORS });
   }),
   http.post("*/api/v1/uploads/:id/complete", ({ params }) =>
-    HttpResponse.json({
-      id: params.id,
-      name: params.id,
+    apiAnswer("FileOut", {
+      id: String(params.id),
+      name: String(params.id),
       size: 1,
       content_type: null,
       created_at: "2026-12-20T10:12:00Z",
@@ -50,32 +48,12 @@ const server = setupServer(
     }),
   ),
 );
-beforeAll(() => {
-  server.listen({ onUnhandledFrame: "error" });
-});
-afterEach(() => {
-  server.resetHandlers();
-});
-afterAll(() => {
-  server.close();
-});
+startSignedIn();
 
-beforeEach(async () => {
-  window.scrollTo = vi.fn();
+beforeEach(() => {
   sentTo = [];
   holdFolder = undefined;
-  sessionStorage.clear();
-  localStorage.clear();
-  const auth = createMockAuthAdapter(sessionStorage);
-  setAuthAdapter(auth);
-  await auth.signIn("ann@example.com", "password-1");
 });
-
-function open(path: string) {
-  window.history.pushState({}, "", path);
-  render(<App />);
-  return userEvent.setup();
-}
 
 const heading = (name: string) => screen.findByRole("heading", { name });
 const file = (name: string) => new File(["x"], name);
@@ -83,7 +61,7 @@ const dragged = { dataTransfer: { types: ["Files"], items: [] } };
 
 describe("where an upload goes", () => {
   it("is named by an empty folder, which opens the same picker as the header", async () => {
-    const user = open("/folders/trips");
+    const user = openApp("/folders/trips");
     await heading("This folder is empty");
 
     const frame = within(screen.getByTestId("no-files"));
@@ -95,7 +73,7 @@ describe("where an upload goes", () => {
   });
 
   it("is on every line, and stays right after the person leaves the folder", async () => {
-    const user = open("/folders/trips");
+    const user = openApp("/folders/trips");
     await heading("This folder is empty");
     await user.upload(screen.getByTestId("upload-input"), [
       file("a.txt"),
@@ -118,7 +96,7 @@ describe("where an upload goes", () => {
   });
 
   it("is Files on a page that is not a folder, which has no upload button", async () => {
-    open("/trash");
+    openApp("/trash");
     await heading("Trash");
 
     expect(screen.queryByTestId("upload-button")).not.toBeInTheDocument();
@@ -131,7 +109,7 @@ describe("where an upload goes", () => {
     holdFolder = new Promise((resolve) => {
       answer = resolve;
     });
-    open("/folders/trips");
+    openApp("/folders/trips");
     await screen.findByTestId("files-skeleton");
 
     expect(screen.getByTestId("upload-button")).toBeEnabled();
