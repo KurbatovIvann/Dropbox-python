@@ -19,7 +19,7 @@ function rotatingAdapter() {
   const adapter = {
     getSession: vi.fn(({ forceRefresh = false } = {}) => {
       if (forceRefresh) generation += 1;
-      return Promise.resolve({ user, token: `jwt-${String(generation)}` });
+      return Promise.resolve({ user, token: `jwt-${generation}` });
     }),
     signIn: vi.fn(() => Promise.resolve()),
     signUp: vi.fn(() => Promise.resolve({ verificationRequired: true })),

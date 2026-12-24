@@ -44,10 +44,7 @@ export function toAuthError(error: BetterAuthError): AuthClientError {
     TOO_MANY_ATTEMPTS: "too_many_attempts",
   };
   const mapped = byCode[code] ?? (error.status === 429 ? "rate_limited" : "unknown");
-  return new AuthClientError(
-    mapped,
-    error.message ?? `Auth request failed (${String(error.status)})`,
-  );
+  return new AuthClientError(mapped, error.message ?? `Auth request failed (${error.status})`);
 }
 
 function notConfigured(): AuthAdapter {

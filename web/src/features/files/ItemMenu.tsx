@@ -55,10 +55,10 @@ export function ItemMenu({ item, onShare }: ItemMenuProps) {
         onClick={(event) => {
           const box = event.currentTarget.getBoundingClientRect();
           setPlace({
-            "--right": `${String(document.documentElement.clientWidth - box.right)}px`,
+            "--right": `${document.documentElement.clientWidth - box.right}px`,
             ...(box.bottom + MENU_HEIGHT < window.innerHeight
-              ? { "--top": `${String(box.bottom + 4)}px`, "--bottom": "auto" }
-              : { "--top": "auto", "--bottom": `${String(window.innerHeight - box.top + 4)}px` }),
+              ? { "--top": `${box.bottom + 4}px`, "--bottom": "auto" }
+              : { "--top": "auto", "--bottom": `${window.innerHeight - box.top + 4}px` }),
           });
           setShown("menu");
         }}

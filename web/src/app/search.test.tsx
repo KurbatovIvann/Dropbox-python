@@ -164,7 +164,7 @@ describe("search in all folders", () => {
     created_at: "2026-12-10T08:30:00Z",
     file_count: 3,
     size: 2048,
-    path: ["Home", "Money", "2026"].map((name, index) => ({ id: `d${String(index)}`, name })),
+    path: ["Home", "Money", "2026"].map((name, index) => ({ id: `d${index}`, name })),
   };
 
   it("shows folders first, and where each result is", async () => {
@@ -234,7 +234,7 @@ describe("Recent", () => {
   it("shows the 50 newest files, grouped by day", async () => {
     const now = Date.now();
     files = Array.from({ length: 51 }, (_, index) =>
-      file(`${String(index)}.txt`, new Date(now - (index < 2 ? 0 : 5 * 86_400_000)).toISOString()),
+      file(`${index}.txt`, new Date(now - (index < 2 ? 0 : 5 * 86_400_000)).toISOString()),
     );
     const { user } = await open("/", "Files");
     await user.click(screen.getByRole("link", { name: "Recent" }));
