@@ -123,6 +123,30 @@ describe("email code recovery", () => {
     await expectSignedIn();
   });
 
+  it("does not send a used code again when only the step after it failed", async () => {
+    serveMe(ok);
+    const mock = createMockAuthAdapter(sessionStorage);
+    const verifyEmail = vi.fn<AuthAdapter["verifyEmail"]>((email, code) =>
+      mock.verifyEmail(email, code),
+    );
+    let isDown = false;
+    mockAuth({
+      verifyEmail,
+      getSession: () => (isDown ? Promise.reject(new TypeError("Failed")) : mock.getSession()),
+    });
+    const user = openApp("/sign-up");
+    await signUp(user);
+
+    isDown = true;
+    await enterCode(user, MOCK_CODE);
+    expect(await screen.findByRole("alert")).toHaveTextContent(/could not reach the server/i);
+
+    isDown = false;
+    await user.click(screen.getByRole("button", { name: "Verify and sign in" }));
+    await expectSignedIn();
+    expect(verifyEmail).toHaveBeenCalledOnce();
+  });
+
   it("shows a readable message when sending a new code is rate limited", async () => {
     mockAuth({
       sendVerificationCode: () =>
