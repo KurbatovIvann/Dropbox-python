@@ -1,10 +1,10 @@
 """Data access for `nodes`."""
 
 import uuid
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from datetime import datetime
 
-from sqlalchemy import ColumnElement, and_, func, literal, literal_column, or_, select
+from sqlalchemy import ColumnElement, and_, case, func, literal, literal_column, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
@@ -135,26 +135,70 @@ class NodeRepository:
         )
         return result.all()
 
-    async def search_ready_files(
-        self, owner_id: str, text: str, limit: int
-    ) -> Sequence[tuple[Node, Node | None]]:
-        """The owner's ready files with `text` (NFC) in the name and their folders, newest first.
+    async def search(
+        self, owner_id: str, words: Sequence[str], offset: int, limit: int
+    ) -> tuple[Sequence[Node], int]:
+        """One page of the owner's visible folders and ready files with every word in the name,
+        and how many there are in all (0 on a page past the last one).
 
-        Case does not matter in any alphabet: the ICU collation folds Cyrillic whatever the
-        database's own locale is. Names are compared composed (NFC), because macOS sends "й" as
-        two characters. `%` and `_` in `text` stand for themselves.
+        Folders come first. Within them and within the files: the name itself (an extension does
+        not count), then names that begin with the words, then those where a word of the name
+        does, then the rest; the newest first among equals. Case does not matter in any
+        alphabet, and `%` and `_` stand for themselves.
         """
-        pattern = text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-        name = func.normalize(Node.name, literal_column("NFC")).collate("und-x-icu")
-        folder = aliased(Node)
-        result = await self._session.execute(
-            select(Node, folder)
-            .outerjoin(folder, Node.parent_id == folder.id)
-            .where(*_ready_files_of(owner_id), name.ilike(f"%{pattern}%", escape="\\"))
-            .order_by(Node.created_at.desc(), Node.id)
-            .limit(limit)
+        name = Node.search_name
+        phrase = " ".join(words)
+        # A new word of the name begins after any of these, too.
+        spaced = func.translate(name, "-_.,()[]", " " * 8)
+        rank = case(
+            (or_(name == _folded(phrase), name.like(_folded(_literal(phrase) + ".%"))), 0),
+            (name.like(_folded(_literal(phrase) + "%")), 1),
+            (spaced.like(_folded("% " + _literal(phrase) + "%")), 2),
+            else_=3,
         )
-        return [(node, parent) for node, parent in result]
+        order = ((Node.kind == NodeKind.FOLDER).desc(), rank, Node.created_at.desc(), Node.id)
+        page = (
+            select(
+                Node.id,
+                func.count().over().label("total"),
+                func.row_number().over(order_by=order).label("place"),
+            )
+            .where(
+                Node.owner_id == owner_id,
+                Node.deleted_at.is_(None),
+                Node.trashed_at.is_(None),
+                or_(Node.kind == NodeKind.FOLDER, Node.status == NodeStatus.READY),
+                *(name.like(_folded(f"%{_literal(word)}%")) for word in words),
+            )
+            .order_by(*order)
+            .offset(offset)
+            .limit(limit)
+            .subquery()
+        )
+        rows = (
+            await self._session.execute(
+                select(Node, page.c.total).join(page, page.c.id == Node.id).order_by(page.c.place)
+            )
+        ).all()
+        return [node for node, _ in rows], rows[0][1] if rows else 0
+
+    async def list_ancestors(
+        self, owner_id: str, folder_ids: Collection[uuid.UUID]
+    ) -> Sequence[Node]:
+        """These folders and all the folders above them, each once, in no order."""
+        above = (
+            select(Node.id, Node.parent_id)
+            .where(Node.id.in_(folder_ids), Node.owner_id == owner_id)
+            .cte("above", recursive=True)
+        )
+        parent = aliased(Node)
+        above = above.union(
+            select(parent.id, parent.parent_id).where(
+                parent.id == above.c.parent_id, parent.owner_id == owner_id
+            )
+        )
+        result = await self._session.scalars(select(Node).join(above, Node.id == above.c.id))
+        return result.all()
 
     async def count_owned(self, owner_id: str) -> int:
         """The owner's files (unfinished uploads included) and folders, trash included."""
@@ -221,11 +265,23 @@ class NodeRepository:
     ) -> list[tuple[Node, int, int]]:
         """The folders directly in `folder_id` (null = root) by name, each with the number and
         total size of the ready files in it and everything below it."""
+        return await self._with_totals(owner_id, Node.parent_id == folder_id)
+
+    async def folder_totals(
+        self, owner_id: str, folder_ids: Collection[uuid.UUID]
+    ) -> dict[uuid.UUID, tuple[int, int]]:
+        """The same two numbers for each of these folders."""
+        found = await self._with_totals(owner_id, Node.id.in_(folder_ids))
+        return {node.id: (count, size) for node, count, size in found}
+
+    async def _with_totals(
+        self, owner_id: str, wanted: ColumnElement[bool]
+    ) -> list[tuple[Node, int, int]]:
         tree = (
             select(Node.id.label("top_id"), Node.id.label("id"))
             .where(
                 Node.owner_id == owner_id,
-                Node.parent_id == folder_id,
+                wanted,
                 Node.kind == NodeKind.FOLDER,
                 Node.deleted_at.is_(None),
                 Node.trashed_at.is_(None),
@@ -265,7 +321,7 @@ class NodeRepository:
             .outerjoin(totals, totals.c.top_id == Node.id)
             .where(
                 Node.owner_id == owner_id,
-                Node.parent_id == folder_id,
+                wanted,
                 Node.kind == NodeKind.FOLDER,
                 Node.deleted_at.is_(None),
                 Node.trashed_at.is_(None),
@@ -284,3 +340,14 @@ def _ready_files_of(owner_id: str) -> tuple[ColumnElement[bool], ...]:
         Node.deleted_at.is_(None),
         Node.trashed_at.is_(None),
     )
+
+
+def _literal(text: str) -> str:
+    """`text` for a LIKE pattern, where it stands for itself."""
+    return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _folded(text: str) -> ColumnElement[str]:
+    """`text` the way `Node.search_name` is stored."""
+    composed = func.normalize(text, literal_column("NFC")).collate("und-x-icu")
+    return func.lower(composed).collate("C")

@@ -1,14 +1,15 @@
-"""Search in the signed-in user's files (DRO-105)."""
+"""Search in the signed-in user's files and folders (DRO-105, DRO-123)."""
 
-import uuid
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query
-from pydantic import BaseModel, StringConstraints
+from pydantic import BaseModel, Field, StringConstraints
 
 from dbx.api.deps import CurrentUserDep
 from dbx.api.v1.files import FileOut
-from dbx.services.search import MAX_RESULTS, SearchService, get_search_service
+from dbx.api.v1.folders import CrumbOut, FolderOut
+from dbx.services.folders import Crumb
+from dbx.services.search import PAGE_SIZE, SearchService, get_search_service
 
 router = APIRouter(tags=["files"])
 
@@ -16,40 +17,49 @@ router = APIRouter(tags=["files"])
 SearchText = Annotated[
     str,
     StringConstraints(strip_whitespace=True, min_length=2, max_length=255, pattern=r"^[^\x00]*$"),
-    Query(description="Part of a file name. Case does not matter."),
+    Query(description="Parts of a name, in any order. Case does not matter."),
 ]
-
-
-class FolderRef(BaseModel):
-    id: uuid.UUID
-    name: str
+PATH = Field(description="The folders it is in, the topmost first; empty at the top level")
 
 
 class FoundFileOut(FileOut):
-    folder: FolderRef | None
-    """The folder the file is in; null at the top level."""
+    path: list[CrumbOut] = PATH
+
+
+class FoundFolderOut(FolderOut):
+    path: list[CrumbOut] = PATH
 
 
 class SearchResults(BaseModel):
-    items: list[FoundFileOut]
+    folders: list[FoundFolderOut]
+    items: list[FoundFileOut] = Field(description="The files")
+    total: int = Field(description="Matches on all pages, folders included; 0 past the last page")
 
 
-@router.get("/search", summary=f"The caller's files by name, the newest {MAX_RESULTS}")
+def _crumbs(path: list[Crumb]) -> list[CrumbOut]:
+    return [CrumbOut(id=crumb.id, name=crumb.name) for crumb in path]
+
+
+@router.get(
+    "/search",
+    summary=f"The caller's folders and files by name, {PAGE_SIZE} at a time",
+    description="All folders are searched. Folders come before files, better matches first.",
+)
 async def search(
     q: SearchText,
     user: CurrentUserDep,
     service: Annotated[SearchService, Depends(get_search_service)],
+    offset: Annotated[int, Query(ge=0, le=10_000)] = 0,
 ) -> SearchResults:
+    page = await service.search(user.id, q, offset)
     return SearchResults(
+        folders=[
+            FoundFolderOut(**FolderOut.of(f.item).model_dump(), path=_crumbs(f.path))
+            for f in page.folders
+        ],
         items=[
-            FoundFileOut(
-                **FileOut.of(found.file).model_dump(),
-                folder=(
-                    FolderRef(id=found.folder_id, name=found.folder_name)
-                    if found.folder_id is not None and found.folder_name is not None
-                    else None
-                ),
-            )
-            for found in await service.files(user.id, q)
-        ]
+            FoundFileOut(**FileOut.of(f.item).model_dump(), path=_crumbs(f.path))
+            for f in page.files
+        ],
+        total=page.total,
     )

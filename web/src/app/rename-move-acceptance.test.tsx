@@ -37,7 +37,9 @@ const server = setupServer(
   http.get("*/api/v1/files", () => HttpResponse.json({ items: [file] })),
   http.get("*/api/v1/search", () =>
     HttpResponse.json({
-      items: [{ ...file, folder: file.parent_id ? { id: "work", name: "Work" } : null }],
+      folders: [],
+      items: [{ ...file, path: file.parent_id ? [{ id: "work", name: "Work" }] : [] }],
+      total: 1,
     }),
   ),
   http.get("*/api/v1/folders/root", () =>

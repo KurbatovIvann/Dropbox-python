@@ -1,4 +1,7 @@
-"""GET /search with in-memory repositories (DRO-105). The SQL itself: integration/test_search.py."""
+"""GET /search with in-memory repositories (DRO-105, DRO-123).
+
+The SQL itself: integration/test_search.py.
+"""
 
 import unicodedata
 import uuid
@@ -44,8 +47,9 @@ def add(
     return node
 
 
-async def test_a_match_comes_with_its_folder(client: AsyncClient, db: FakeSession) -> None:
-    folder = add(db, "Contracts", NodeKind.FOLDER)
+async def test_a_file_comes_with_its_path(client: AsyncClient, db: FakeSession) -> None:
+    top = add(db, "Contracts", NodeKind.FOLDER)
+    folder = add(db, "2026", NodeKind.FOLDER, parent=top)
     inside = add(db, "laptop-receipt.pdf", parent=folder)
     add(db, "Laptop.txt")
     add(db, "notes.txt")
@@ -53,9 +57,11 @@ async def test_a_match_comes_with_its_folder(client: AsyncClient, db: FakeSessio
     response = await client.get("/api/v1/search", params={"q": " laptop "})
 
     assert response.status_code == 200
+    assert response.json()["total"] == 2
+    assert response.json()["folders"] == []
     items = {item["name"]: item for item in response.json()["items"]}
     assert items.keys() == {"laptop-receipt.pdf", "Laptop.txt"}
-    assert items["Laptop.txt"]["folder"] is None
+    assert items["Laptop.txt"]["path"] == []
     assert items["laptop-receipt.pdf"] == {
         "id": str(inside.id),
         "name": "laptop-receipt.pdf",
@@ -63,17 +69,48 @@ async def test_a_match_comes_with_its_folder(client: AsyncClient, db: FakeSessio
         "content_type": "text/plain",
         "created_at": "2026-12-13T12:00:00Z",
         "parent_id": str(folder.id),
-        "folder": {"id": str(folder.id), "name": "Contracts"},
+        "path": [
+            {"id": str(top.id), "name": "Contracts"},
+            {"id": str(folder.id), "name": "2026"},
+        ],
     }
 
 
-async def test_at_most_50_matches(client: AsyncClient, db: FakeSession) -> None:
+async def test_folders_are_found_with_what_they_hold(client: AsyncClient, db: FakeSession) -> None:
+    top = add(db, "Home", NodeKind.FOLDER)
+    folder = add(db, "Laptops", NodeKind.FOLDER, parent=top)
+    add(db, "receipt.pdf", parent=folder)
+
+    response = await client.get("/api/v1/search", params={"q": "laptop"})
+
+    assert response.json() == {
+        "folders": [
+            {
+                "id": str(folder.id),
+                "name": "Laptops",
+                "parent_id": str(top.id),
+                "created_at": "2026-12-13T12:00:00Z",
+                "file_count": 1,
+                "size": 3,
+                "path": [{"id": str(top.id), "name": "Home"}],
+            }
+        ],
+        "items": [],
+        "total": 1,
+    }
+
+
+async def test_50_matches_at_a_time(client: AsyncClient, db: FakeSession) -> None:
     for number in range(51):
         add(db, f"photo {number}.jpg")
 
-    response = await client.get("/api/v1/search", params={"q": "photo"})
+    pages = [
+        (await client.get("/api/v1/search", params={"q": "photo", "offset": offset})).json()
+        for offset in (0, 50)
+    ]
 
-    assert len(response.json()["items"]) == 50
+    assert [(len(page["items"]), page["total"]) for page in pages] == [(50, 51), (1, 51)]
+    assert len({item["id"] for page in pages for item in page["items"]}) == 51
 
 
 async def test_a_decomposed_query_is_composed(client: AsyncClient, db: FakeSession) -> None:
@@ -87,7 +124,17 @@ async def test_a_decomposed_query_is_composed(client: AsyncClient, db: FakeSessi
 
 
 @pytest.mark.usefixtures("db")
-@pytest.mark.parametrize("params", [{}, {"q": "a"}, {"q": " a "}, {"q": "a" * 256}, {"q": "a\0b"}])
+@pytest.mark.parametrize(
+    "params",
+    [
+        {},
+        {"q": "a"},
+        {"q": " a "},
+        {"q": "a" * 256},
+        {"q": "a\0b"},
+        {"q": "ab", "offset": "-1"},
+    ],
+)
 async def test_a_bad_query_is_422(client: AsyncClient, params: dict[str, str]) -> None:
     response = await client.get("/api/v1/search", params=params)
 
