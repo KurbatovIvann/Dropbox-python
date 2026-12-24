@@ -98,6 +98,13 @@ class Settings(BaseSettings):
     # The API also does a small part of that cleanup itself, after a request (DRO-122). Turn it
     # off to investigate an incident on unchanged data.
     cleanup_on_request: bool = True
+    # Error tracking (ADR-005). Empty = off. The release is the commit that Vercel deployed.
+    sentry_dsn: str = Field(
+        default="", validation_alias=AliasChoices("DBX_SENTRY_DSN", "SENTRY_DSN")
+    )
+    release: str | None = Field(
+        default=None, validation_alias=AliasChoices("DBX_RELEASE", "VERCEL_GIT_COMMIT_SHA")
+    )
     # Built SPA (Vite output), relative to the working directory. Served by app.frontend()
     # when it exists; on Vercel the files are promoted to the CDN at build time (DRO-12).
     frontend_dir: str = "web/dist"

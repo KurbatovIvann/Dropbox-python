@@ -11,8 +11,10 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict
+from starlette.background import BackgroundTask
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from dbx.core.error_tracking import report_error
 from dbx.core.errors import (
     AppError,
     ConflictError,
@@ -80,13 +82,18 @@ def problems(*codes: int) -> dict[int | str, dict[str, Any]]:
     return {code: {"model": Problem, "content": {PROBLEM_JSON: {}}} for code in codes}
 
 
-def problem_response(problem: Problem, headers: dict[str, str] | None = None) -> JSONResponse:
+def problem_response(
+    problem: Problem,
+    headers: dict[str, str] | None = None,
+    background: BackgroundTask | None = None,
+) -> JSONResponse:
     """Serialize a problem with the right media type."""
     return JSONResponse(
         status_code=problem.status,
         content=problem.model_dump(exclude_none=True),
         media_type=PROBLEM_JSON,
         headers=headers,
+        background=background,
     )
 
 
@@ -153,8 +160,8 @@ async def _validation_exception_handler(request: Request, exc: Exception) -> JSO
 
 
 async def _unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
-    """Say nothing about the cause. Starlette raises `exc` again after the answer is sent, so
-    the server still logs the traceback."""
+    """Say nothing about the cause, and report it once the answer is sent. Starlette then raises
+    `exc` again, so the server logs the traceback too."""
     status = HTTPStatus.INTERNAL_SERVER_ERROR
     return problem_response(
         Problem(
@@ -162,8 +169,15 @@ async def _unhandled_exception_handler(request: Request, exc: Exception) -> JSON
             status=status.value,
             detail="Something went wrong on our side.",
             instance=request.url.path,
-        )
+        ),
+        background=BackgroundTask(report_error, exc, route=_route_template(request)),
     )
+
+
+def _route_template(request: Request) -> str:
+    """Such as `GET /files/{file_id}`: as in its router, without the prefix of the API."""
+    path = getattr(request.scope.get("route"), "path", "unknown route")
+    return f"{request.method} {path}"
 
 
 def register_problem_handlers(app: FastAPI) -> None:
