@@ -456,7 +456,7 @@ def test_ac1_dumps_older_than_14_days_are_deleted(world: World) -> None:
     dumps = {k for k in keys if k.endswith(".dump")}
     for n in range(15, 31):
         assert f"backups/{days_ago(n)}.dump" not in dumps, f"{n} days old was kept"
-    for n in range(0, 14):
+    for n in range(14):
         assert f"backups/{days_ago(n)}.dump" in dumps, f"{n} days old was deleted"
     # The boundary day (exactly 14 days) may go either way; at most 15 dumps remain.
     assert 14 <= len(dumps) <= 15
@@ -605,7 +605,7 @@ def test_ac2_runbook_documents_the_restore_steps() -> None:
     for needle in ("pg_restore", "backups/", "restore-rehearsal", "users", "nodes", "branch"):
         assert needle in text, needle
     # Numbered, runnable steps, not prose only.
-    assert len(re.findall(r"^\s*\d+\.\s", text, re.M)) >= 5
+    assert len(re.findall(r"^\s*\d+\.\s", text, re.MULTILINE)) >= 5
 
 
 # ================================================================ AC3: production secrets only

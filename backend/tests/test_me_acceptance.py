@@ -7,7 +7,7 @@ JWKS caching through the API and the route-table guard. The users-row criteria a
 
 import asyncio
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Any
 
@@ -178,11 +178,11 @@ class Clock:
 
 
 @pytest.fixture
-def clock(monkeypatch: pytest.MonkeyPatch) -> Iterator[Clock]:
+def clock(monkeypatch: pytest.MonkeyPatch) -> Clock:
     fake = Clock()
     # Only the auth module's clock: asyncio keeps the real one.
     monkeypatch.setattr("dbx.core.auth.time", SimpleNamespace(monotonic=fake.monotonic))
-    yield fake
+    return fake
 
 
 @pytest.mark.usefixtures("verified_only")

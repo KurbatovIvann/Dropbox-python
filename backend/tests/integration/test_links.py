@@ -3,7 +3,6 @@
 import asyncio
 import os
 import uuid
-from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -77,13 +76,13 @@ class Drive:
 
 
 @pytest.fixture
-async def drive(app: FastAPI, client: AsyncClient, session: AsyncSession) -> AsyncIterator[Drive]:
+async def drive(app: FastAPI, client: AsyncClient, session: AsyncSession) -> Drive:
     for name in ("alice", "bob"):
         await UserRepository(session).create(name, f"{name}@example.com", email_verified=True)
     await session.commit()
     drive = Drive(app, client, session)
     drive.sign_in("alice")
-    yield drive
+    return drive
 
 
 async def test_a_link_shows_the_file_to_anybody_but_not_its_owner(drive: Drive) -> None:
