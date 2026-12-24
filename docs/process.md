@@ -92,9 +92,8 @@ stuck on a red lint check, in three steps:
    report and put the same label on the Linear issue crashed.
 
 The reviewer thread added that one line to the conveyor's unchanged commits and merged them as
-[PR #89](https://github.com/KurbatovIvann/Dropbox-python/pull/89). It is live since 24 December, 08:43
-UTC, as v0.15.3. The
-refusal and the crash are on the list of things to fix (DRO-116).
+[PR #89](https://github.com/KurbatovIvann/Dropbox-python/pull/89). It went live on 24
+December at 08:43 UTC as v0.15.3. The refusal and the crash are on the list of things to fix (DRO-116).
 
 ## What stops a bad change
 
