@@ -1,14 +1,18 @@
-"""What the controller reads from GitHub and Linear, and what it prints."""
+"""What the controller reads from GitHub and Linear, what it prints and what it does."""
 
+import io
 import json
+import subprocess
+import urllib.request
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from merge_policy import sources as gate_sources
 from merge_policy.controller import __main__ as cli
-from merge_policy.controller import sources
+from merge_policy.controller import actions, sources
 from merge_policy.controller.sources import (
     Rules,
     not_ours,
@@ -16,7 +20,7 @@ from merge_policy.controller.sources import (
     queue,
     required_checks,
 )
-from merge_policy.controller.steps import Action, Check, Issue, Run
+from merge_policy.controller.steps import Action, Check, Issue, Run, Step
 from merge_policy.policy import Policy, Tier
 from merge_policy.sources import GitHub, SourceError
 
@@ -43,6 +47,8 @@ def pr(**kw: Any) -> dict[str, Any]:
         "auto_merge": None,
         "draft": True,
         "mergeable": None,
+        "created_at": "2026-12-24T18:40:00Z",
+        "updated_at": "2026-12-24T18:50:00Z",
         **kw,
     }
 
@@ -58,7 +64,15 @@ def status(context: str, state: str, description: str = "") -> dict[str, Any]:
         "state": state,
         "description": description,
         "created_at": "2026-12-24T18:52:00Z",
-        "creator": {"login": "bot"},
+        "creator": {"login": sources.BOT},
+    }
+
+
+def commit(author: str, by: str, time: str) -> dict[str, Any]:
+    return {
+        "event": "committed",
+        "author": {"name": author},
+        "committer": {"name": by, "date": time},
     }
 
 
@@ -70,7 +84,13 @@ def routes(**changed: Any) -> dict[str, Any]:
         "pulls/7": pr(),
         "pulls/7/files": [{"filename": "docs/x.md", "status": "modified"}],
         "pulls/7/reviews": [],
-        f"commits/{SHA}": {"commit": {"committer": {"date": "2026-12-24T18:48:32Z"}}},
+        "issues/7/timeline": [
+            commit(sources.BOT, "Claude", "2026-12-24T18:41:00Z"),
+            {"event": "labeled", "created_at": "2026-12-24T18:45:00Z"},
+            {"event": "reviewed", "submitted_at": "2026-12-24T18:44:00Z"},
+            commit(sources.BOT, "GitHub", "2026-12-24T18:50:00Z"),
+            {"event": "cross-referenced"},
+        ],
         f"commits/{SHA}/statuses": [
             status("agent-run", "pending", "start review, attempt 2"),
             status("agent-run", "pending", "start review, attempt 1"),
@@ -114,7 +134,8 @@ RULES = Rules(
 def test_a_pull_request_is_read_whole() -> None:
     state = pull_state(GH, RULES, 7)
     assert state.tier is Tier.LOW
-    assert state.head_at == datetime(2026, 12, 24, 18, 48, 32, tzinfo=UTC)
+    assert state.updated_at == datetime(2026, 12, 24, 18, 50, tzinfo=UTC)
+    assert state.quiet_since == datetime(2026, 12, 24, 18, 45, tzinfo=UTC)  # not the bot's update
     assert state.checks == {"lint": Check.RUNNING, "e2e": Check.RED}
     assert (state.failed_reviews, state.missing_reviews) == (("qa",), ("ai-review",))
     assert state.fix_rounds == 2
@@ -181,7 +202,7 @@ def test_a_queue_that_cannot_be_read_is_an_error(monkeypatch: pytest.MonkeyPatch
     ]
     for answer in answers:
         monkeypatch.setattr(sources, "_request", lambda *a, answer=answer: answer)
-        with pytest.raises(SourceError, match="not read"):
+        with pytest.raises(SourceError, match="Linear"):
             queue("P", "key", paused=False)
 
 
@@ -206,12 +227,12 @@ def test_one_unreadable_pull_request_does_not_hide_the_rest(
     github["pulls/6"] = SourceError("boom | x")
     assert cli.main() == 1
     printed = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
-    assert [(p["subject"], p["would"]) for p in printed] == [
+    assert [(p["subject"], p["step"]) for p in printed] == [
         ("PR #6", "cannot read"),
         ("PR #7", "wait"),
         ("queue", "wait"),
     ]
-    assert "| PR #6 | cannot read | boom / x |" in summary.read_text()
+    assert "| PR #6 | cannot read | boom / x | failed |" in summary.read_text()
 
 
 @pytest.mark.usefixtures("github", "summary")
@@ -223,8 +244,113 @@ def test_an_unset_kill_switch_means_paused(
     assert capsys.readouterr().out.count("agents are paused") == 2
 
 
-def test_nothing_here_can_write() -> None:
-    """Shadow mode: the only request with a body is the read query to Linear."""
-    code = "".join(p.read_text() for p in (ROOT / "scripts/merge_policy/controller").glob("*.py"))
-    assert ".post" not in code
-    assert "mutation" not in code
+@pytest.fixture
+def ran(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+    """The `gh` commands the controller ran; none of them reaches GitHub."""
+    commands: list[list[str]] = []
+
+    def run(command: list[str], **kw: Any) -> subprocess.CompletedProcess[str]:
+        assert kw["env"].items() >= {("GH_TOKEN", "bot")}
+        commands.append(command)
+        broken = "update-branch" in " ".join(command)
+        return subprocess.CompletedProcess(command, int(broken), "", "no such commit")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setenv("AGENTS_PAUSED", "false")
+    monkeypatch.setenv("BOT_TOKEN", "bot")
+    return commands
+
+
+def green(github: dict[str, Any], **changed: Any) -> None:
+    """PR #7 as a green draft that is up to date."""
+    github["pulls/7"] = pr(mergeable=True, labels=[], **changed)
+    github[f"compare/main...{SHA}"] = {"behind_by": 0}
+    github[f"commits/{SHA}/statuses"] = [status("ai-review", "success")]
+    github[f"commits/{SHA}/check-runs?filter=latest&per_page=100"] = {
+        "total_count": 1,
+        "check_runs": [check(1, "lint", "success")],
+    }
+
+
+@pytest.mark.usefixtures("summary")
+def test_it_takes_its_own_steps(github: dict[str, Any], ran: list[list[str]]) -> None:
+    green(github)
+    assert cli.main() == 0
+    green(github, draft=False)
+    assert cli.main() == 0
+    assert ran == [
+        ["gh", "pr", "ready", "--repo", "o/r", "7"],
+        [
+            *["gh", "pr", "merge", "--auto", "--squash", "--match-head-commit"],
+            SHA,
+            "--repo",
+            "o/r",
+            "7",
+        ],
+    ]
+
+
+@pytest.mark.usefixtures("summary")
+def test_a_failed_step_is_red_and_ends_with_a_human(
+    github: dict[str, Any], ran: list[list[str]]
+) -> None:
+    green(github, created_at=datetime.now(UTC).isoformat())
+    github[f"compare/main...{SHA}"] = {"behind_by": 1}
+    github["issues/7/timeline"] = []
+    assert cli.main() == 1
+    assert [c[4] for c in ran] == ["repos/o/r/pulls/7/update-branch"]
+    ran.clear()
+    github["pulls/7"]["created_at"] = "2020-01-01T00:00:00Z"
+    assert cli.main() == 1
+    assert [c[2] for c in ran[1:]] == ["repos/o/r/issues/7/labels", "repos/o/r/issues/7/comments"]
+
+
+@pytest.mark.usefixtures("summary")
+@pytest.mark.parametrize("stop", ["switch", "label", "linear", "no token"])
+def test_a_stop_stops_everything(
+    stop: str, github: dict[str, Any], ran: list[list[str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    green(github)
+    if stop == "switch":
+        monkeypatch.setenv("AGENTS_PAUSED", "true")
+    elif stop == "no token":
+        monkeypatch.delenv("BOT_TOKEN")
+    else:
+        answer = linear(["agents-paused"]) if stop == "label" else {"errors": ["no"]}
+        monkeypatch.setattr(sources, "_request", lambda *a: answer)
+    cli.main()
+    assert ran == []
+
+
+def test_agents_are_not_started_yet() -> None:
+    for action in (Action.START_AUTHOR, Action.START_REVIEW, Action.START_REPAIR):
+        assert actions.commands(Step(action, ""), "o/r", 7, SHA) == []
+
+
+def test_only_the_bot_can_record_a_run(github: dict[str, Any]) -> None:
+    forged = status("agent-run", "pending", "start review, attempt 2") | {
+        "creator": {"login": "someone"}
+    }
+    github[f"commits/{SHA}/statuses"] = [
+        forged,
+        status("agent-run", "success", "start review, attempt 1"),
+    ]
+    run = pull_state(GH, RULES, 7).run
+    assert run is not None
+    assert (run.attempt, run.ended) == (1, True)
+
+
+def test_a_closed_issue_is_seen(github: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    github["pulls/7"] = pr(title="docs: x [DRO-28]")
+    facts = gate_sources.collect(GH, pr(), frozenset(), "", False)
+    monkeypatch.setattr(sources, "collect", lambda *a: facts)
+    for kind, closed in (("completed", True), ("started", False)):
+        answer = {"data": {"issue": {"state": {"type": kind}}}}
+        monkeypatch.setattr(sources, "_request", lambda *a, answer=answer: answer)
+        assert pull_state(GH, RULES, 7).issue_closed is closed
+
+
+def test_an_answer_that_is_not_json_is_a_source_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(urllib.request, "urlopen", lambda *a, **kw: io.BytesIO(b"<html>"))
+    with pytest.raises(SourceError):
+        GitHub("o/r", "t").get("pulls/7")

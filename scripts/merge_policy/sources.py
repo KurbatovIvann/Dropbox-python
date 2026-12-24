@@ -41,7 +41,7 @@ def _request(url: str, token: str, body: dict[str, Any] | None = None, auth: str
     try:
         with urllib.request.urlopen(req, timeout=30) as resp:  # noqa: S310
             return json.load(resp)
-    except OSError as exc:
+    except (OSError, ValueError) as exc:  # ValueError: an error page instead of JSON
         raise SourceError(f"{url}: {exc}") from exc
 
 
