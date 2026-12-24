@@ -14,8 +14,8 @@ function Sheet({ transform, width, height, className, children }: SheetProps) {
   const fold = width - 70;
   return (
     <g transform={transform}>
-      <path d={`M0 0h${String(fold)}l70 70v${String(height)}H0z`} className={className} />
-      <path d={`M${String(fold)} 0l70 70h-70z`} fill="#fff" fillOpacity={0.6} />
+      <path d={`M0 0h${fold}l70 70v${height}H0z`} className={className} />
+      <path d={`M${fold} 0l70 70h-70z`} fill="#fff" fillOpacity={0.6} />
       {children}
     </g>
   );

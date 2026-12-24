@@ -1,38 +1,22 @@
-import { useState, type SubmitEvent } from "react";
+import { useMutation } from "@tanstack/react-query";
+import type { SubmitEvent } from "react";
 
 import { errorMessage } from "@/lib/auth-messages";
 
-/** Form submit state: one request at a time, the error as a readable sentence. */
+/** A form that sends once at a time and shows its error as a readable sentence. */
 export function useSubmit(action: (form: FormData) => Promise<void>) {
-  const [pending, setPending] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  async function run(form: FormData): Promise<void> {
-    setPending(true);
-    setError(null);
-    try {
-      await action(form);
-    } catch (caught) {
-      setError(errorMessage(caught));
-    } finally {
-      setPending(false);
-    }
-  }
+  const { mutate, isPending, error, reset } = useMutation({
+    mutationFn: action,
+    // The form may hold a password: it leaves the memory together with the page.
+    gcTime: 0,
+  });
 
   function onSubmit(event: SubmitEvent<HTMLFormElement>): void {
     event.preventDefault();
-    if (pending) return;
-    void run(new FormData(event.currentTarget));
+    if (!isPending) mutate(new FormData(event.currentTarget));
   }
 
-  return {
-    pending,
-    error,
-    onSubmit,
-    clearError: () => {
-      setError(null);
-    },
-  };
+  return { onSubmit, pending: isPending, error: error && errorMessage(error), clearError: reset };
 }
 
 /** A text field, trimmed. Passwords use `secret`: spaces may be part of them. */

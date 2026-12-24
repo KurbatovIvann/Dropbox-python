@@ -13,7 +13,7 @@ export function PageFailed() {
     <Page title="Something went wrong">
       <Centered>
         <p role="alert" className="max-w-sm text-muted-foreground">
-          This page could not be shown. Your files are safe.
+          This page could not be shown.
         </p>
         <Button
           className="mt-2"
