@@ -12,9 +12,9 @@ step 5 turns the shared link off, and the link works for 30 days only (the one m
 | | Do this | Point out |
 | -- | -- | -- |
 | 1 | Sign in. Look at the coloured strip above the files and click one of the kinds below it. | Each file is a slice as wide as its size. The kinds filter the list. |
-| 2 | Open **Lantern Bakery**. Drag any small file from your computer onto the page. | The file lands in the open folder, and a tray follows the upload. The bytes go straight to storage, not through the API. |
+| 2 | Open **Lantern Bakery**. Drag any small file from your computer onto the page, or use **Upload** next to **New folder**. | The page says that the file goes to this folder, and a tray follows the upload and names the folder again. The bytes go straight to storage, not through the API. |
 | 3 | Go to **Carpathians 2026**, switch to the grid and open **Ridge at dawn.jpg**. Step through with the arrow keys. | Only pictures and PDFs open here; the others offer a download. The server decides what may be shown in the browser. HTML and SVG never are, because they could run code. |
-| 4 | Search for `menu`. In the menu of an item, choose **Rename** or **Move to folder**. | Search looks in all folders and says where each file is. |
+| 4 | Press Ctrl+K (⌘K on a Mac) and search for `menu`, then for `bakery`. In the menu of an item, choose **Rename** or **Move to folder**. | Search finds files and folders everywhere, whatever folder is open, and shows where each one is. |
 | 5 | In the menu of **Menu.pdf**, choose **Share link**. The sample file is already shared, so choose **Copy**. Open the link in a private window. Turn it off under **Shared links** and reload. | It opens without an account. A link that was turned off, expired or never existed gets the same answer, so nobody can probe for files. |
 | 6 | Move a file to trash. Open **Trash** and restore it. | It returns to its folder. After 30 days it is deleted for good. |
 | 7 | Switch the theme to dark. Make the window as narrow as a phone. | Nothing scrolls sideways. |

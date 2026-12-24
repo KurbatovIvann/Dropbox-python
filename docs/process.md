@@ -98,6 +98,25 @@ the conveyor's unchanged commits and merged them as
 reviewer were the same. The change went live on 24 December at 08:43 UTC as v0.15.3. The refusal and
 the crash are on the list of things to fix (DRO-116).
 
+## An example: from feedback to production in 75 minutes
+
+On 24 December at 10:57 UTC Ivan wrote down what bothered him in the app: waiting was not shown, it
+was unclear where an upload would go, and nobody could tell whether search covers all folders. The
+coordinating agent turned that into issues, two threads worked on them in parallel, and the
+standing reviewer thread checked each pull request.
+
+| Pull request | What changed | Opened | Merged | Released |
+| -- | -- | -- | -- | -- |
+| [#91](https://github.com/KurbatovIvann/Dropbox-python/pull/91) | The API runs next to the database | 11:02 | 11:06 | 11:20 |
+| [#92](https://github.com/KurbatovIvann/Dropbox-python/pull/92) | Upload sits in the folder and names it | 11:05 | 11:15 | 11:33 |
+| [#93](https://github.com/KurbatovIvann/Dropbox-python/pull/93) | Search finds folders too and shows paths | 11:17 | 11:31 | 11:46 |
+| [#94](https://github.com/KurbatovIvann/Dropbox-python/pull/94) | Loading states for pages | 11:18 | 11:40 | 11:59 |
+| [#95](https://github.com/KurbatovIvann/Dropbox-python/pull/95) | Loading states for buttons and dialogs | 11:42 | 11:54 | 12:12 |
+
+"Released" is when the version tag was made, after ten minutes of watching the new version. The
+reviewer asked for changes in #94 and #95. #91 is a critical change, which an agent approved on
+Ivan's behalf. #93 and #95 are above our guideline of 400 changed lines without tests.
+
 ## What stops a bad change
 
 - **Fast feedback.** Hooks format and lint each file an agent edits, and an agent cannot finish
@@ -206,6 +225,11 @@ instead of about 220. PR #71 lets the app do a small clean-up itself between tho
 out of the build. The deploy workflow noticed and stopped, so visitors kept the old version while
 two deploys failed. PR #81 fixed the setting and added a test for it. The gap behind it remains:
 no check on a pull request builds the app the way production does.
+
+**The API ran on the wrong side of the Atlantic until 24 December.** Vercel put it in Washington by
+default, while the database is in Frankfurt, and each request opens a new database connection. No
+check or review noticed; it came up when Ivan said that loading was slow. A request that only asks the
+database for a sign of life took 1.1 seconds from the United States, and 0.25 after PR #91.
 
 ## Known limits
 

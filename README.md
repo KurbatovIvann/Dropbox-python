@@ -16,7 +16,7 @@ made for a performance review, so how it was built matters as much as the app.
 | -- | -- | -- |
 | ![A picture open in the viewer](docs/images/viewer.jpg) | ![A shared picture as a visitor sees it](docs/images/shared-link.jpg) | <img src="docs/images/phone-dark.jpg" alt="The list of files on a phone" width="220"> |
 
-The pictures were taken on 23 December 2026 from a local run of the same code with the
+The pictures were taken on 24 December 2026 from a local run of the same code with the
 [demo files](scripts/demo/content), not from the live site.
 
 ## If you have ten minutes
@@ -34,14 +34,15 @@ To go deeper: the [rules for every agent](CLAUDE.md), the [agent roles](.claude/
 
 ## What works
 
-All of this was in production on 23 December 2026, 19:05 UTC, with release v0.15.0.
+All of this was in production on 24 December 2026, 12:13 UTC, with release v0.19.0.
 
 | Feature | Good to know |
 | -- | -- |
-| Upload by button or by dropping files anywhere, with progress | Up to 250 MB for a new account |
-| Folders, rename, move, search by file name, recent files | Search covers files and folders everywhere, best matches first |
+| Upload by button or by dropping files, with progress | Files go to the open folder, and the page says which one. Up to 250 MB for a new account |
+| Folders, rename, move, search by name, recent files | Search covers files and folders everywhere, best matches first |
 | Viewer for pictures and PDFs, file details, download | Other kinds of files can be downloaded |
 | Links that expire after 1, 7 or 30 days, with a page for the visitor | The visitor needs no account; the owner can turn a link off at any time |
+| Loading states on pages, buttons and dialogs | The free hosting can be slow to wake up, so every wait is shown |
 | Trash with restore | Items are deleted for good after 30 days |
 | A strip that shows what takes up the space, by kind of file | It also filters the list |
 | List and grid, light and dark theme, phone layout | |
