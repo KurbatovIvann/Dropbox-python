@@ -441,8 +441,8 @@ def test_the_daily_cap_holds(
     page = "pulls?state=all&sort=updated&direction=desc&per_page=100"
     github[page] = [pr(**AGENT_PR | {"updated_at": now}), pr(updated_at=now)]
     github["pulls/7/commits"] = [{"sha": "earlier"}]
-    github["commits/earlier/statuses"] = [start] * cli.STARTS_PER_DAY + [refused, old]
-    assert sources.recent_starts(GH, datetime.now(UTC)) == cli.STARTS_PER_DAY - 1
+    github["commits/earlier/statuses"] = [start] * 20 + [refused, old]
+    assert sources.recent_starts(GH, datetime.now(UTC)) == 19
     github["commits/earlier/statuses"].append(start)
     assert cli.main() == 0
     assert (fired, ran) == ([], [])
