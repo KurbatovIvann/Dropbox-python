@@ -213,19 +213,65 @@ def test_the_most_urgent_free_issue_starts() -> None:
         Issue(8, priority=2),
         Issue(1, priority=1, needs_human=True),
         Issue(2, priority=1, open_blockers=("DRO-3",)),
+        Issue(3, priority=1, tried=True),
     )
-    step = next_issue(Queue(ready, in_progress=1))
-    assert (step.action, step.reason) == (Action.START_AUTHOR, "DRO-8")
+    step = next_issue(Queue(ready))
+    assert (step.action, step.reason) == (Action.OPEN_PULL, "DRO-8")
 
 
 @pytest.mark.parametrize(
     "queue",
     [
         Queue(),
-        Queue((Issue(1),), in_progress=2),
+        Queue((Issue(1),), in_progress=1),
         Queue((Issue(1),), paused=True),
         Queue((Issue(1, open_blockers=("DRO-3",)),)),
     ],
 )
 def test_nothing_starts(queue: Queue) -> None:
     assert next_issue(queue).action is Action.WAIT
+
+
+EMPTY = replace(WAITING, ours=True, empty=True, missing_reviews=ALL_THREE)
+
+
+def test_an_empty_pull_request_gets_an_author_before_ci_matters() -> None:
+    step = next_step(EMPTY, NOW)
+    assert (step.action, step.attempt) == (Action.START_AUTHOR, 1)
+    assert next_step(replace(EMPTY, ours=False), NOW).action is not Action.START_AUTHOR
+    running = replace(EMPTY, run=started(Action.START_AUTHOR, 1, 5))
+    assert next_step(running, NOW).action is Action.WAIT
+    silent = replace(EMPTY, run=started(Action.START_AUTHOR, 2, 61))
+    assert next_step(silent, NOW).action is Action.CALL_HUMAN
+
+
+def test_a_review_is_over_with_its_last_verdict() -> None:
+    state = replace(DONE, run=started(REVIEW, 1, 5))
+    assert next_step(replace(state, missing_reviews=("qa",)), NOW).action is Action.WAIT
+    assert next_step(state, NOW).action is Action.MARK_READY
+    failed = replace(state, missing_reviews=("qa",), failed_reviews=("qa",))
+    assert next_step(failed, NOW).action is Action.START_REPAIR
+
+
+def test_a_second_attempt_is_the_same_fix_round() -> None:
+    failed = replace(DONE, missing_reviews=("qa",), failed_reviews=("qa",), fix_rounds=1)
+    first = next_step(failed, NOW)
+    assert (first.action, first.attempt, first.fix_round) == (Action.START_REPAIR, 1, 2)
+    died = replace(failed, fix_rounds=2, run=started(Action.START_REPAIR, 1, 61))
+    again = next_step(died, NOW)
+    assert (again.action, again.attempt, again.fix_round) == (Action.START_REPAIR, 2, 0)
+    assert next_step(replace(died, run=None), NOW).action is Action.CALL_HUMAN
+
+
+def test_a_refused_start_waits_and_does_not_count() -> None:
+    run = Run(Action.START_AUTHOR, 0, NOW, ended=True, refused_since=NOW)
+    refused = replace(EMPTY, run=run, quiet_since=NOW - timedelta(days=1))
+    assert next_step(refused, NOW).action is Action.WAIT
+    later = next_step(refused, NOW + timedelta(minutes=31))
+    assert (later.action, later.attempt) == (Action.START_AUTHOR, 1)
+    assert next_step(refused, NOW + timedelta(hours=7)).action is Action.CALL_HUMAN
+
+
+def test_a_long_pause_does_not_call_a_human_for_work_that_can_start() -> None:
+    late = NOW + timedelta(days=1)
+    assert next_step(EMPTY, late).action is Action.START_AUTHOR

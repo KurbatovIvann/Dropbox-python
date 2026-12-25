@@ -75,10 +75,10 @@ forks). It computes the tier with the same script, then, as the `dropbox-python-
 
 `merge_policy/controller/` finds the one next step for every open pull request and for the Linear
 queue. `.github/workflows/controller.yml` runs it after each CI and `merge-policy` run and shows
-the answers on the run's page. It takes four steps itself, as the agents' bot: **update the branch,
-mark ready, turn on auto-merge, add `needs-human`** (with a comment that says why). It **starts no
-agents yet**: those steps are only reported. It is meant to replace the local conveyor step by
-step, and until then the conveyor keeps working.
+the answers on the run's page. On every pull request it takes four steps itself, as the agents' bot:
+**update the branch, mark ready, turn on auto-merge, add `needs-human`** (with a comment that says
+why). On its own pull requests it also **starts agents**, see below. It is meant to replace the
+local conveyor step by step, and until then the conveyor keeps working.
 
 It remembers nothing. Each run reads the real state and takes the first rule that applies:
 
@@ -86,6 +86,7 @@ It remembers nothing. Each run reads the real state and takes the first rule tha
 | -- | -- |
 | Paused, `needs-human`, or an agent started less than 60 min ago | wait |
 | Its Linear issue is closed | ask to close the pull request |
+| Its own pull request has no changes yet | start the author |
 | Conflict with `main` | repair |
 | Behind `main`, no failed review | update the branch (no agent) |
 | A required check is red | repair |
@@ -107,9 +108,6 @@ live ruleset, and the tier and the reviews from the same code as the gate above.
 - An update is a new commit, so it drops the verdicts on the old one. The ruleset demands an
   up-to-date branch, so they could not have been used for a merge. If a push to your branch is
   rejected, the bot has updated it: fetch, merge and push again.
-- The controller reads its own past runs from a commit status named `agent-run`, and only from the
-  bot. Nothing posts it until the controller starts agents, so it repeats "start review" while
-  a person's review is under way.
 - To stop it at once: set `AGENTS_PAUSED` to anything but `false`. For one pull request: add
   `needs-human`.
 - The code sits in this package because it must agree with the gate, and because a new package
@@ -117,6 +115,37 @@ live ruleset, and the tier and the reviews from the same code as the gate above.
 
 `tests/test_controller_steps.py` replays real moments of PRs #73, #86, #89 and #111, then failures:
 a killed session, a conflict, a doubled event, CI that never starts.
+
+### Agents
+
+The controller does whole tasks on its own, one at a time:
+
+1. It takes the most urgent **Todo issue with the label `agent-cloud`** that has no `needs-human`, no
+   open blocker and no earlier pull request. The local conveyor takes `agent-ready`, and the
+   controller leaves an issue with both labels to it.
+2. It opens the empty draft pull request `agent/dro-<n>`. That is the claim, and it is
+   final: an issue whose pull request was closed is not taken again. Open a new issue for that.
+3. It starts a Claude cloud session for the author, the review and each repair. A session does one
+   job by [.claude/cloud-worker.md](../../.claude/cloud-worker.md) and ends. It pushes its own
+   `claude/*` branch, and `agent-pr.yml` moves the pull request to that commit.
+
+A start is an API call to one scheduled task of the owner (`AGENT_ROUTINE_ID`), whose stored prompt
+says what a session may do. Before the call the controller posts the commit status `agent-run`, for
+example "start review, attempt 1", so a crash or a doubled event cannot start two sessions. It reads
+that status back only from the bot. A run is over when its result is there: a new commit, or the last
+verdict.
+
+- A start refused by the API (the usage limit is used up, the task is paused) is not an attempt. It
+  is tried again after 30 minutes, and after 6 hours a human is called.
+- After two runs without a result the controller calls a human. The count belongs to the commit, so
+  removing `needs-human` alone calls them again at once: push a commit first, or close the pull
+  request.
+- At most 20 sessions start in 24 hours (`STARTS_PER_DAY`).
+- Without the secret `AGENT_FIRE_TOKEN` it takes no issues and starts nothing. Deleting the secret,
+  or pausing the scheduled task, stops the agents and keeps the rest working.
+- Pull requests of people and other sessions get no agents: "start review" there means that somebody
+  should.
+- The text of an issue goes to the session and never to the log.
 
 ## Reused by the release gate
 

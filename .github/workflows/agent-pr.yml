@@ -10,9 +10,14 @@
 # PR title = commit subject, PR body = commit body without trailers. The agent may edit the
 # body afterwards; edits do not change the PR author.
 #
+# The second job serves the controller's sessions. The controller opens the pull request itself, from a
+# branch `agent/dro-<n>`, but a session can push only to its own claude/* branch. So a head commit
+# with the line `Agent-PR: <number>` moves that pull request's branch to the commit, fast-forward only.
+#
 # Security: runs only for pushes by the repository owner (the identity cloud sessions use),
 # never checks out or runs branch code, passes commit text through env only, and mints a
-# token limited to pull requests.
+# token limited to what the job needs. The App has no `workflows` permission, so a commit that
+# changes a workflow file cannot be moved.
 name: agent-pr
 
 on:
@@ -70,3 +75,54 @@ jobs:
                   -F draft=true -f body="$body" --jq '.html_url')
           echo "Opened $url"
           echo "### Opened $url" >> "$GITHUB_STEP_SUMMARY"
+
+  forward:
+    name: forward
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    if: >-
+      vars.AGENTS_PAUSED != 'true'
+      && github.actor == github.repository_owner
+      && !github.event.deleted
+      && startsWith(github.ref_name, 'claude/')
+      && contains(github.event.head_commit.message, 'Agent-PR: ')
+      && !contains(github.event.head_commit.message, 'Agent-PR: open')
+    steps:
+      - name: Mint app token
+        id: app
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          app-id: ${{ vars.AGENT_APP_ID }}
+          private-key: ${{ secrets.AGENT_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: read
+
+      - name: Move the pull request to the pushed commit
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          REPO: ${{ github.repository }}
+          BRANCH: ${{ github.ref_name }}
+          SHA: ${{ github.sha }}
+          MESSAGE: ${{ github.event.head_commit.message }}
+        run: |
+          set -euo pipefail
+          number=$(sed -nE 's/^Agent-PR: ([0-9]{1,6})$/\1/p' <<<"$MESSAGE" | tail -n 1)
+          if [[ -z "$number" ]]; then
+            echo "No 'Agent-PR: <number>' trailer line; nothing to do."; exit 0
+          fi
+          # Only a pull request the controller opened, and not one a human has stopped.
+          target=$(gh api "repos/$REPO/pulls/$number" --jq '
+            select(.state == "open" and .head.repo.full_name == $ENV.REPO
+              and .user.login == "dropbox-python-agent[bot]"
+              and (.head.ref | test("^agent/dro-[0-9]+$"))
+              and ([.labels[].name] | index("needs-human") | not))
+            | .head.ref')
+          if [[ -z "$target" ]]; then
+            echo "::error::#$number is not an open pull request of the controller"; exit 1
+          fi
+          gh api -X PATCH "repos/$REPO/git/refs/heads/$target" -f sha="$SHA" -F force=false --silent
+          echo "### Moved #$number ($target) to $SHA" >> "$GITHUB_STEP_SUMMARY"
+          # The session's branch has served its purpose, unless something newer is on it.
+          if [[ "$(gh api "repos/$REPO/git/ref/heads/$BRANCH" --jq .object.sha)" == "$SHA" ]]; then
+            gh api -X DELETE "repos/$REPO/git/refs/heads/$BRANCH" --silent
+          fi
