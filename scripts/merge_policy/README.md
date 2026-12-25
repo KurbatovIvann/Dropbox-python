@@ -100,7 +100,8 @@ A repair is allowed until `fix-round-2`, and an agent that dies is started again
 After that the step is `needs-human`. The same happens when a pull request waits for somebody (an
 agent, the owner, auto-merge) and nothing happens for 6 hours, or when a step of the controller
 itself still fails by then, so nothing stops without a sign. The required checks come from the
-live ruleset, and the tier and the reviews from the same code as the gate above.
+live ruleset, and the tier and the reviews from the same code as the gate above. A pull request
+that merges while the controller is at work is finished, not failed.
 
 - An unset `AGENTS_PAUSED` counts as paused here, because this code acts. So does a Linear that
   cannot be read, and the project label `agents-paused`.
