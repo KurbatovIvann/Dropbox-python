@@ -6,6 +6,7 @@ import { FileTable } from "@/components/FileTable";
 import { Page } from "@/components/Page";
 import { Centered, Loading, LoadFailed, RowsSkeleton } from "@/components/page-states";
 import { Button } from "@/components/ui/button";
+import { reasonOf } from "@/lib/api-error";
 import { FILE_KINDS, fileKind, KIND_LABELS, type FileKind } from "@/lib/file-kind";
 import { useStaying } from "@/lib/leaving";
 import { cn } from "@/lib/utils";
@@ -35,6 +36,9 @@ export function SearchPage({ text, menu, onOpen, onClear }: SearchPageProps) {
   const { folders, files, total } = search.data ?? { folders: [], files: [], total: 0 };
   // Old results may stay while new ones load, but an old "nothing" says nothing about the new text.
   const loading = search.isPending || (search.isPlaceholderData && total === 0);
+  // The results stay when the next page fails. Its message belongs at the end of the list, where the
+  // person pressed the button.
+  const moreFailed = search.isFetchNextPageError;
   return (
     <Page
       title="Results"
@@ -58,7 +62,7 @@ export function SearchPage({ text, menu, onOpen, onClear }: SearchPageProps) {
           <RowsSkeleton />
         </Loading>
       )}
-      {search.isError && (
+      {search.isError && !moreFailed && (
         <LoadFailed
           title="Could not search your files."
           name="search"
@@ -84,6 +88,23 @@ export function SearchPage({ text, menu, onOpen, onClear }: SearchPageProps) {
       {total > 0 && (
         <Results folders={folders} files={files} text={text} menu={menu} onOpen={onOpen} />
       )}
+      {moreFailed && (
+        // Small, unlike LoadFailed: all of it has to fit where the button was on the screen.
+        <div
+          role="alert"
+          data-testid="search-more-error"
+          className="flex flex-wrap items-center justify-center gap-x-4 gap-y-2 pt-4 text-center"
+        >
+          <p className="text-destructive">Could not load more results. {reasonOf(search.error)}</p>
+          <Button
+            data-testid="search-more-retry"
+            pending={search.isFetchingNextPage}
+            onClick={() => void search.fetchNextPage()}
+          >
+            Retry
+          </Button>
+        </div>
+      )}
       {search.hasNextPage && !search.isPlaceholderData && (
         <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-2 py-4">
           <p className="text-muted-foreground">
@@ -93,7 +114,7 @@ export function SearchPage({ text, menu, onOpen, onClear }: SearchPageProps) {
             variant="outline"
             data-testid="search-more"
             disabled={search.isFetching}
-            pending={search.isFetchingNextPage}
+            pending={search.isFetchingNextPage && !moreFailed}
             onClick={() => void search.fetchNextPage()}
           >
             Show more

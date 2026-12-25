@@ -257,6 +257,37 @@ describe("search in all folders", () => {
     expect(screen.queryByTestId("search-more")).not.toBeInTheDocument();
   });
 
+  it("says at the end of the list that the next page failed, and tries again", async () => {
+    let fail = true;
+    server.use(
+      http.get("*/api/v1/search", ({ request }) => {
+        const more = new URL(request.url).searchParams.has("offset");
+        if (more && fail) return problem(503, "Try later.");
+        const items = more ? [{ ...file("third.txt"), path: [] }] : FOUND;
+        return apiAnswer("SearchResults", { folders: [], items, total: 3 });
+      }),
+    );
+    const { user } = await open("/search?q=laptop", "Results");
+    await user.click(await screen.findByRole("button", { name: "Show more" }));
+
+    // The query client retries once by itself, a second later.
+    const alert = await screen.findByRole("alert", {}, { timeout: 4000 });
+    expect(alert).toHaveTextContent("Could not load more results. Try later.");
+    const rows = screen.getAllByTestId("file-row");
+    expect(rows).toHaveLength(2);
+    // After the last result and right before the button, not above the list.
+    const follows = Node.DOCUMENT_POSITION_FOLLOWING;
+    expect(rows[1]?.compareDocumentPosition(alert)).toBe(follows);
+    expect(alert.compareDocumentPosition(screen.getByTestId("search-more"))).toBe(follows);
+
+    fail = false;
+    await user.click(within(alert).getByRole("button", { name: "Retry" }));
+    await waitFor(() => {
+      expect(screen.getAllByTestId("file-row")).toHaveLength(3);
+    });
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
   it("gets the focus with Ctrl+K, in any keyboard layout", async () => {
     const { user, box } = await open("/recent", "Recent");
     await user.keyboard("{Control>}[KeyK]{/Control}");
