@@ -9,6 +9,7 @@ export function useClearSearch() {
     // The results stay on the screen while the next page loads: a second click must not go further.
     if (history.location.pathname !== "/search") return;
     if (history.canGoBack()) history.back();
-    else void navigate({ to: "/" });
+    // Back must not return to the cleared search.
+    else void navigate({ to: "/", replace: true });
   }, [navigate, history]);
 }

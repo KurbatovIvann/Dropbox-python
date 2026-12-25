@@ -119,12 +119,15 @@ describe("search", () => {
     answer = () => results([]);
     const { user, box } = await open("/search?q=xyz", "Results");
     expect(await screen.findByText("Nothing is called “xyz”")).toBeInTheDocument();
+    const pages = window.history.length;
 
     await user.click(screen.getByRole("button", { name: "Clear search" }));
 
     await screen.findByRole("heading", { level: 1, name: "Files" });
     expect(address()).toBe("/");
     expect(box).toHaveValue("");
+    // The empty search is replaced: Back does not return to it.
+    expect(window.history.length).toBe(pages);
   });
 
   it("returns to the folder where it began when an empty search is cleared", async () => {
