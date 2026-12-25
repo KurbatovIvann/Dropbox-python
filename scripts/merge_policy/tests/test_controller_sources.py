@@ -551,6 +551,30 @@ def test_the_next_issue_becomes_a_draft_pull_request(
     assert len(fired) == 1
 
 
+@pytest.mark.usefixtures("fired")
+def test_a_pull_request_that_merges_meanwhile_makes_room_for_the_next_issue(
+    github: dict[str, Any],
+    ran: list[list[str]],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    free = linear([], issue_labels=(), blocker="completed")
+    free["data"]["issue"] = {"state": {"type": "started"}}
+    monkeypatch.setattr(sources, "_request", lambda *a: free)
+    monkeypatch.setattr(cli, "open_pull", lambda issue, *_: ran.append([str(issue.number)]))
+    green(github, state="open", **AGENT_PR)
+    github["pulls?state=open&base=main"] = [github["pulls/7"]]
+    github[f"compare/main...{SHA}"] = {"behind_by": 1}
+    assert cli.main() == 1  # the branch cannot be updated
+    assert ["9"] not in ran
+    ran.clear()
+    capsys.readouterr()
+    github["pulls/7"] = github["pulls/7"] | {"state": "closed"}
+    assert cli.main() == 0
+    assert '"step": "finished"' in capsys.readouterr().out
+    assert [c[-1] for c in ran[1:]] == ["9"]  # and nobody was called
+
+
 def test_only_the_bot_can_record_a_run(github: dict[str, Any]) -> None:
     forged = status("agent-run", "pending", "start review, attempt 2") | {
         "creator": {"login": "someone"}

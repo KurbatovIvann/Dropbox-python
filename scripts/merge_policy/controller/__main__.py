@@ -45,6 +45,7 @@ from merge_policy.sources import GitHub, SourceError, code_owners
 
 ROOT = Path(__file__).resolve().parents[3]
 PROJECT = "Dropbox-python"
+FINISHED = "finished"
 STARTS_PER_DAY = 20  # protects the subscription limit of the owner
 
 
@@ -70,11 +71,13 @@ class Controller:
         try:
             state = pull_state(self.gh, self.rules, pr["number"])
         except SourceError as exc:
-            return Row(subject, "cannot read", str(exc), "failed")
+            return self._finished(pr["number"]) or Row(subject, "cannot read", str(exc), "failed")
         step = next_step(state, datetime.now(UTC))
         try:
             note = self._take(step, state, pr)
         except (ActionError, SourceError) as exc:
+            if finished := self._finished(pr["number"]):
+                return finished
             self._give_up(state, pr["number"], f"{step.action} failed: {exc}")
             return Row(subject, step.action, str(exc), "failed")
         reason = f"{step.reason}, {note}" if note else step.reason
@@ -93,6 +96,14 @@ class Controller:
             return f"but {STARTS_PER_DAY} sessions started in 24 hours"
         start(step, self.gh.repo, pr["number"], state.sha, self.bot_token)
         return ""
+
+    def _finished(self, number: int) -> Row | None:
+        """Auto-merge may end a pull request after this run listed it. That is not a failure."""
+        with suppress(SourceError):
+            if self.gh.get(f"pulls/{number}").get("state") == "closed":
+                reason = "it was merged or closed during this run"
+                return Row(f"PR #{number}", FINISHED, reason, "not mine")
+        return None
 
     def _give_up(self, state: PullState, number: int, why: str) -> None:
         """A step that keeps failing also ends with a human; until then the next run retries it."""
@@ -162,7 +173,8 @@ def main() -> int:
     if trouble:
         rows.append(Row("queue", "cannot read", trouble, "failed"))
     else:
-        rows.append(controller.next_task(issues, pulls))
+        still_open = [pr for pr, row in zip(pulls, rows, strict=True) if row.step != FINISHED]
+        rows.append(controller.next_task(issues, still_open))
     _report(rows)
     return int(any(row.result == "failed" for row in rows))
 
