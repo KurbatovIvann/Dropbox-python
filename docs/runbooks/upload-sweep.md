@@ -20,7 +20,7 @@ Owner: a human for the first run and for secrets (outside agent rights, ADR-002)
   hold a reservation are either counted (the object landed with the reserved size: the node
   becomes `ready`) or their object is deleted, confirmed gone with a HEAD, and the reservation
   released. At most 500 per run (`DBX_SWEEP_MIN_AGE_HOURS`, `DBX_SWEEP_BATCH_SIZE`: the workflow
-  sets neither; never set the minimum age below 24).
+  sets neither; a minimum age below 24 is a configuration error, exit 2).
 - **Old trash** (DRO-109). After the uploads, the same run deletes what has been in trash for more
   than 30 days, and finishes any "delete forever" that was interrupted: each object is deleted,
   confirmed gone with a HEAD, and only then its bytes are given back. Age and state are checked

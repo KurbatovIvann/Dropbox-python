@@ -92,8 +92,9 @@ class Settings(BaseSettings):
     # Timeout for each readiness probe, in seconds.
     readiness_timeout_s: float = Field(default=2.0, gt=0)
     # Stale-upload sweep (DRO-38): it handles uploads whose URL expired at least this many
-    # hours ago, so this must outlast the slowest plausible PUT; at most this many per run.
-    sweep_min_age_hours: float = Field(default=24.0, ge=1)
+    # hours ago, so this must outlast the slowest plausible PUT: a PUT that lands after its key
+    # was swept is counted nowhere. Hence never below 24 (DRO-42). At most this many per run.
+    sweep_min_age_hours: float = Field(default=24.0, ge=24)
     sweep_batch_size: int = Field(default=500, ge=1, le=10_000)
     # The API also does a small part of that cleanup itself, after a request (DRO-122). Turn it
     # off to investigate an incident on unchanged data.
