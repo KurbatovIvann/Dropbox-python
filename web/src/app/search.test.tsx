@@ -123,7 +123,48 @@ describe("search", () => {
     await user.click(screen.getByRole("button", { name: "Clear search" }));
 
     await screen.findByRole("heading", { level: 1, name: "Files" });
+    expect(address()).toBe("/");
     expect(box).toHaveValue("");
+  });
+
+  it("returns to the folder where it began when an empty search is cleared", async () => {
+    answer = () => results([]);
+    server.use(
+      http.get("*/api/v1/folders/:id", ({ params }) =>
+        apiAnswer("FolderContentsOut", {
+          breadcrumbs: params.id === "work" ? [{ id: "work", name: "Work" }] : [],
+          folders: [],
+          files: [],
+        }),
+      ),
+    );
+    const { user, box } = await open("/folders/work", "Work");
+    await user.type(box, "xyz{Enter}");
+    await user.click(await screen.findByRole("button", { name: "Clear search" }));
+
+    await screen.findByRole("heading", { level: 1, name: "Work" });
+    expect(address()).toBe("/folders/work");
+    expect(box).toHaveValue("");
+  });
+
+  it("goes back one page only when Clear search is pressed twice", async () => {
+    answer = () => results([]);
+    const { user, box } = await open("/", "Files");
+    await user.click(screen.getByRole("link", { name: "Recent" }));
+    await screen.findByRole("heading", { level: 1, name: "Recent" });
+    await user.type(box, "xyz{Enter}");
+    const clear = await screen.findByRole("button", { name: "Clear search" });
+    const left = new Promise((resolve) => {
+      window.addEventListener("popstate", resolve, { once: true });
+    });
+    // Both clicks land before the results leave the screen.
+    clear.click();
+    await left;
+    clear.click();
+
+    await screen.findByRole("heading", { level: 1, name: "Recent" });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(address()).toBe("/recent");
   });
 
   it("does not claim that nothing matches while the next search is on its way", async () => {

@@ -7,7 +7,6 @@ import {
   useMatch,
   useMatches,
   useNavigate,
-  useRouter,
 } from "@tanstack/react-router";
 import { useCallback, useEffect, useMemo } from "react";
 
@@ -23,6 +22,8 @@ import { useUploads } from "@/features/upload/use-uploads";
 import type { FileItem } from "@/lib/api";
 import { refreshSpace } from "@/lib/me";
 import { ensureSession, signOut, useAuthState } from "@/lib/auth";
+
+import { useClearSearch } from "./-use-clear-search";
 
 export interface RouterContext {
   queryClient: QueryClient;
@@ -106,17 +107,16 @@ function Search() {
   // The location changes at once, a match only when its page has loaded.
   const { pathname, search } = useLocation();
   const navigate = useNavigate();
-  const { history } = useRouter();
+  const clearSearch = useClearSearch();
   const isOpen = pathname === "/search";
   const onSearch = useCallback(
     (q: string) => {
       // The first search is a new page to come back from; refining it is not. So clearing the box
       // goes back to where the search began.
       if (q) void navigate({ to: "/search", search: { q }, replace: isOpen });
-      else if (history.canGoBack()) history.back();
-      else void navigate({ to: "/" });
+      else clearSearch();
     },
-    [navigate, history, isOpen],
+    [navigate, clearSearch, isOpen],
   );
   return <SearchBox text={isOpen ? searchText(search) : ""} page={pathname} onSearch={onSearch} />;
 }
