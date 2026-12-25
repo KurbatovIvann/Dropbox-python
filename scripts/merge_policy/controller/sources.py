@@ -29,7 +29,6 @@ LOCAL_QUEUE_LABEL = "agent-ready"  # the local conveyor's; an issue with both is
 GREEN = {"success", "neutral", "skipped"}  # what GitHub itself lets through
 
 CLOSED = {"completed", "canceled", "duplicate"}  # types of a Linear state
-TEXT_QUERY = "query($id: String!) { issue(id: $id) { title description } }"
 STATE_QUERY = "query($id: String!) { issue(id: $id) { state { type } } }"
 QUEUE_QUERY = """
 query($project: String!, $label: String!) {
@@ -182,25 +181,6 @@ def _issue_closed(issue: str | None, linear_key: str) -> bool:
         return False
     found = _linear(STATE_QUERY, {"id": issue}, linear_key)["issue"]
     return found["state"]["type"] in CLOSED
-
-
-@dataclass(frozen=True)
-class Job:
-    """What a session has to know about its pull request."""
-
-    number: int
-    branch: str
-    sha: str
-    issue_text: str
-
-
-def job(pr: dict[str, Any], sha: str, linear_key: str) -> Job:
-    issue = issue_ref(pr)
-    if issue is None:
-        raise SourceError("the title and the branch name no Linear issue")
-    found = _linear(TEXT_QUERY, {"id": issue}, linear_key)["issue"]
-    text = f"{issue}: {found['title']}\n\n{found['description'] or ''}"
-    return Job(pr["number"], pr["head"]["ref"], sha, text)
 
 
 def recent_starts(gh: GitHub, now: datetime) -> int:

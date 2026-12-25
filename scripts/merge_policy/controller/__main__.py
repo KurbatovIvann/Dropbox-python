@@ -24,7 +24,6 @@ from merge_policy.controller.sessions import JOBS, start
 from merge_policy.controller.sources import (
     Rules,
     is_ours,
-    job,
     not_ours,
     pull_state,
     queue,
@@ -92,7 +91,7 @@ class Controller:
             return None
         if recent_starts(self.gh, datetime.now(UTC)) >= STARTS_PER_DAY:
             return f"but {STARTS_PER_DAY} sessions started in 24 hours"
-        start(step, self.gh.repo, job(pr, state.sha, self.rules.linear_key), self.bot_token)
+        start(step, self.gh.repo, pr["number"], state.sha, self.bot_token)
         return ""
 
     def _give_up(self, state: PullState, number: int, why: str) -> None:
