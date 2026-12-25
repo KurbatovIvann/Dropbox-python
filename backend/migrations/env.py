@@ -6,6 +6,7 @@ column with data here. Destructive steps go to backend/migrations/contract/ (tie
 
 import asyncio
 import os
+import sys
 
 from alembic import context
 from sqlalchemy import text
@@ -67,7 +68,13 @@ def _run_sync(connection: Connection) -> None:
     # transaction of each migration and goes when run_online closes the connection, also after a
     # failure. The commit ends the transaction this statement opened: Alembic would otherwise
     # treat it as the caller's and never commit the migrations.
-    connection.execute(text("SELECT pg_advisory_lock(:key)"), {"key": _MIGRATIONS_LOCK})
+    # A `CREATE INDEX CONCURRENTLY` would deadlock with a run that waits here: it waits for every
+    # older snapshot, and the waiting statement holds one. Before adding one, poll with the `try`
+    # form instead of waiting.
+    key = {"key": _MIGRATIONS_LOCK}
+    if not connection.scalar(text("SELECT pg_try_advisory_lock(:key)"), key):
+        sys.stderr.write("Another migration of this database is running; waiting for it.\n")
+        connection.execute(text("SELECT pg_advisory_lock(:key)"), key)
     connection.commit()
     _configure(connection=connection)
     with context.begin_transaction():

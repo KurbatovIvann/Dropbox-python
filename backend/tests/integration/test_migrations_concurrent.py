@@ -73,4 +73,5 @@ def test_two_runs_at_once_both_succeed_and_migrate_once() -> None:
 
     # Applied once: 0001 creates its tables unconditionally, so a second pass would exit non-zero.
     assert [code for code, _ in results] == [0, 0], results
+    assert all("waiting for it" in output for _, output in results), results
     assert version == ScriptDirectory.from_config(config).get_current_head()
