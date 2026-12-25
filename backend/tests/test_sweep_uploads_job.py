@@ -40,6 +40,19 @@ def test_an_invalid_setting_names_the_field_but_not_the_value(
     assert "0.25" not in str(exc.value)
 
 
+def test_a_minimum_age_below_24_hours_exits_2(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setenv("DBX_DATABASE_URL", DB_URL)
+    monkeypatch.setenv("DBX_SWEEP_MIN_AGE_HOURS", "24")
+    assert sweep_uploads.load_settings().sweep_min_age == timedelta(hours=24)
+
+    monkeypatch.setenv("DBX_SWEEP_MIN_AGE_HOURS", "23")
+
+    assert sweep_uploads.main() == sweep_uploads.EXIT_CONFIG
+    assert "sweep not run: Invalid settings: sweep_min_age_hours" in caplog.text
+
+
 def test_without_a_database_url_it_exits_2(caplog: pytest.LogCaptureFixture) -> None:
     assert sweep_uploads.main() == sweep_uploads.EXIT_CONFIG
     assert "sweep not run: The database is not configured." in caplog.text
