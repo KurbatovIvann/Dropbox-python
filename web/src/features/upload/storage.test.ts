@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 
 import { fakeServer } from "@/test/api";
 import { startSignedIn } from "@/test/app";
+import { stubXhr } from "@/test/xhr";
 
 import { putToStorage, StorageUploadError } from "./storage";
 
@@ -51,6 +52,26 @@ describe("putToStorage", () => {
 
     expect(seen).toEqual([{ auth: null, type: "text/plain", body: "hello" }]);
     expect(progress.at(-1)).toBe(1);
+  });
+
+  it("reports the fraction sent while the bytes go out", async () => {
+    const requests = stubXhr();
+    const progress: number[] = [];
+    const sent = putToStorage(URL_, new Blob(["hello"]), {
+      headers: {},
+      onProgress: (fraction) => progress.push(fraction),
+    });
+    const [xhr] = requests;
+
+    xhr?.progress(50, 200);
+    expect(progress).toEqual([0.25]);
+    xhr?.progress(100); // The size is not known: no fraction to report.
+    xhr?.progress(150, 200);
+    expect(progress).toEqual([0.25, 0.75]);
+
+    xhr?.answer(200);
+    await sent;
+    expect(progress).toEqual([0.25, 0.75, 1]);
   });
 
   it("rejects with the storage status when storage refuses the PUT", async () => {

@@ -1,10 +1,11 @@
-import { createEvent, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, createEvent, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { http, HttpResponse } from "msw/http";
 import { describe, expect, it } from "vitest";
 
 import type { FileItem } from "@/lib/api";
 import { apiAnswer, fakeFile, fakeServer, getFiles, problem } from "@/test/api";
 import { openApp, startSignedIn } from "@/test/app";
+import { stubXhr } from "@/test/xhr";
 
 // DRO-28: the `/` route wires the files list and the upload flow together.
 
@@ -178,6 +179,26 @@ describe("upload from /", () => {
 
     await user.click(screen.getByRole("button", { name: "Close uploads" }));
     expect(screen.queryByRole("region", { name: "Uploads" })).not.toBeInTheDocument();
+  });
+
+  it("moves the progress bar while the bytes go out", async () => {
+    const requests = stubXhr();
+    serveUploads();
+    const user = await openHome();
+    await user.upload(screen.getByTestId("upload-input"), pick("a.txt"));
+    const bar = await screen.findByRole("progressbar", { name: "Uploading a.txt" });
+    await waitFor(() => {
+      expect(requests).toHaveLength(1);
+    });
+    expect(bar).toHaveAttribute("aria-valuenow", "0");
+
+    act(() => requests[0]?.progress(50, 200));
+    expect(bar).toHaveAttribute("aria-valuenow", "25");
+    act(() => requests[0]?.progress(150, 200));
+    expect(bar).toHaveAttribute("aria-valuenow", "75");
+
+    act(() => requests[0]?.answer(200));
+    expect(await screen.findByRole("heading", { name: "Uploads finished" })).toBeInTheDocument();
   });
 
   it("cancels the running upload and goes on with the next one", async () => {
