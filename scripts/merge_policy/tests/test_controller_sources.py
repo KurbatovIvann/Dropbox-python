@@ -3,8 +3,10 @@
 import io
 import json
 import subprocess
+import urllib.error
 import urllib.request
 from datetime import UTC, datetime
+from email.message import Message
 from pathlib import Path
 from typing import Any
 
@@ -12,7 +14,7 @@ import pytest
 
 from merge_policy import sources as gate_sources
 from merge_policy.controller import __main__ as cli
-from merge_policy.controller import actions, sources
+from merge_policy.controller import actions, sessions, sources
 from merge_policy.controller.sources import (
     Rules,
     not_ours,
@@ -20,7 +22,7 @@ from merge_policy.controller.sources import (
     queue,
     required_checks,
 )
-from merge_policy.controller.steps import Action, Check, Issue, Run, Step
+from merge_policy.controller.steps import Action, Check, Issue, Run
 from merge_policy.policy import Policy, Tier
 from merge_policy.sources import GitHub, SourceError
 
@@ -47,6 +49,7 @@ def pr(**kw: Any) -> dict[str, Any]:
         "auto_merge": None,
         "draft": True,
         "mergeable": None,
+        "changed_files": 1,
         "created_at": "2026-12-24T18:40:00Z",
         "updated_at": "2026-12-24T18:50:00Z",
         **kw,
@@ -101,6 +104,8 @@ def routes(**changed: Any) -> dict[str, Any]:
             "check_runs": checks,
         },
         f"compare/main...{SHA}": {"behind_by": 1},
+        "pulls?state=all&head=o:agent/dro-9": [],
+        "pulls?state=all&sort=updated&direction=desc&per_page=100": [],
         **changed,
     }
 
@@ -164,35 +169,40 @@ def test_forks_and_dependabot_are_left_alone() -> None:
     assert not_ours(pr(user={"login": "dependabot[bot]"}), "o/r")
 
 
-def linear(labels: list[str]) -> dict[str, Any]:
-    blockers = [("blocks", "DRO-1", "completed"), ("blocks", "DRO-2", "started")]
+def linear(
+    labels: list[str], issue_labels: tuple[str, ...] = ("needs-human",), blocker: str = "started"
+) -> dict[str, Any]:
+    blockers = [("blocks", "DRO-1", "completed"), ("blocks", "DRO-2", blocker)]
     relations = [
         {"type": kind, "issue": {"identifier": name, "state": {"type": state}}}
         for kind, name, state in [*blockers, ("related", "DRO-3", "started")]
     ]
     issue = {
         "number": 9,
+        "title": "Fix the thing",
         "priority": 2,
-        "labels": {"nodes": [{"name": "agent-ready"}, {"name": "needs-human"}]},
+        "labels": {"nodes": [{"name": name} for name in ("agent-cloud", *issue_labels)]},
         "inverseRelations": {"nodes": relations},
     }
     project = {"labels": {"nodes": [{"name": name} for name in labels]}}
     return {
         "data": {
             "projects": {"nodes": [project]},
-            "active": {"nodes": [{"number": 1}]},
             "ready": {"nodes": [issue]},
         }
     }
 
 
-def test_the_queue(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_queue(github: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(sources, "_request", lambda *a: linear([]))
-    found = queue("P", "key", paused=False)
-    assert found.ready == (Issue(9, 2, needs_human=True, open_blockers=("DRO-2",)),)
-    assert (found.in_progress, found.paused) == (1, False)
+    found = queue(GH, "P", "key", paused=False)
+    issue = Issue(9, 2, needs_human=True, open_blockers=("DRO-2",), title="Fix the thing")
+    assert found.ready == (issue,)
+    assert not found.paused
+    github["pulls?state=all&head=o:agent/dro-9"] = [pr(state="closed")]
+    assert queue(GH, "P", "key", paused=False).ready[0].tried
     monkeypatch.setattr(sources, "_request", lambda *a: linear(["agents-paused"]))
-    assert queue("P", "key", paused=False).paused
+    assert queue(GH, "P", "key", paused=False).paused
 
 
 def test_a_queue_that_cannot_be_read_is_an_error(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -203,7 +213,7 @@ def test_a_queue_that_cannot_be_read_is_an_error(monkeypatch: pytest.MonkeyPatch
     for answer in answers:
         monkeypatch.setattr(sources, "_request", lambda *a, answer=answer: answer)
         with pytest.raises(SourceError, match="Linear"):
-            queue("P", "key", paused=False)
+            queue(GH, "P", "key", paused=False)
 
 
 @pytest.fixture
@@ -339,12 +349,167 @@ def test_a_hanging_command_does_not_stop_the_others(
     monkeypatch.setenv("GITHUB_REPOSITORY", "o/r")
     monkeypatch.setenv("GITHUB_TOKEN", "t")
     assert cli.main() == 1
-    assert capsys.readouterr().out.count("mark ready failed: TimeoutExpired") == 2
+    assert capsys.readouterr().out.count('"reason": "TimeoutExpired"') == 2
 
 
-def test_agents_are_not_started_yet() -> None:
-    for action in (Action.START_AUTHOR, Action.START_REVIEW, Action.START_REPAIR):
-        assert actions.commands(Step(action, ""), "o/r", 7, SHA) == []
+AGENT_PR = {
+    "title": "chore: x [DRO-9]",
+    "user": {"login": sources.BOT},
+    "head": {"ref": "agent/dro-9", "sha": SHA, "repo": {"full_name": "o/r"}},
+}
+
+
+@pytest.fixture
+def fired(
+    github: dict[str, Any], summary: Path, ran: list[list[str]], monkeypatch: pytest.MonkeyPatch
+) -> list[str]:
+    """The payloads sent to Claude, with an empty pull request of the controller waiting."""
+    texts: list[str] = []
+    green(github, changed_files=0, **AGENT_PR)
+    github["pulls?state=open&base=main"] = [github["pulls/7"]]
+    monkeypatch.setattr(sessions, "fire", lambda routine, token, text: texts.append(text))
+    monkeypatch.setenv("AGENT_FIRE_TOKEN", "secret")
+    monkeypatch.setenv("AGENT_ROUTINE_ID", "trig_1")
+    facts = gate_sources.collect(GH, pr(labels=[]), frozenset(), "", False)
+    monkeypatch.setattr(sources, "collect", lambda *a: facts)
+
+    def answer(_url: str, _token: str, body: dict[str, Any], _key: str) -> Any:
+        if "description" not in body["query"]:
+            opened = {"state": {"type": "started"}}
+            return {"data": {**linear([])["data"], "issue": opened}}
+        return {"data": {"issue": {"title": "Fix", "description": "Given a private plan"}}}
+
+    monkeypatch.setattr(sources, "_request", answer)
+    return texts
+
+
+def test_an_author_is_recorded_and_then_started(
+    fired: list[str], ran: list[list[str]], capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert cli.main() == 0
+    assert [c[2] for c in ran] == [f"repos/o/r/statuses/{SHA}"]
+    assert "-fdescription=start author, attempt 1" in ran[0]
+    assert fired[0].startswith(f"job: author\npull_request: 7\nbranch: agent/dro-9\nhead: {SHA}\n")
+    assert fired[0].endswith("DRO-9: Fix\n\nGiven a private plan")
+    assert "private plan" not in capsys.readouterr().out
+
+
+def test_only_the_controllers_own_pull_requests_get_agents(
+    fired: list[str],
+    github: dict[str, Any],
+    ran: list[list[str]],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    now = datetime.now(UTC).isoformat()
+    github["pulls/7"] |= {"user": {"login": "someone"}, "changed_files": 1, "created_at": now}
+    github["issues/7/timeline"] = []
+    github[f"commits/{SHA}/check-runs?filter=latest&per_page=100"]["check_runs"] = [
+        check(1, "lint", "failure")
+    ]
+    cli.main()
+    assert '"step": "start repair"' in capsys.readouterr().out
+    assert (fired, ran) == ([], [])
+
+
+def test_without_the_token_nothing_starts(
+    fired: list[str], ran: list[list[str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("AGENT_FIRE_TOKEN")
+    cli.main()
+    assert (fired, ran) == ([], [])
+
+
+def test_the_daily_cap_holds(
+    fired: list[str], github: dict[str, Any], ran: list[list[str]]
+) -> None:
+    now = datetime.now(UTC).isoformat()
+    start = status("agent-run", "pending", "start review, attempt 1") | {"created_at": now}
+    refused = start | {"state": "error"}
+    old = start | {"created_at": "2020-01-01T00:00:00Z"}
+    page = "pulls?state=all&sort=updated&direction=desc&per_page=100"
+    github[page] = [pr(**AGENT_PR | {"updated_at": now}), pr(updated_at=now)]
+    github["pulls/7/commits"] = [{"sha": "earlier"}]
+    github["commits/earlier/statuses"] = [start] * 20 + [refused, old]
+    assert sources.recent_starts(GH, datetime.now(UTC)) == 19
+    github["commits/earlier/statuses"].append(start)
+    assert cli.main() == 0
+    assert (fired, ran) == ([], [])
+
+
+@pytest.mark.usefixtures("fired")
+def test_a_refused_start_is_recorded_as_refused(
+    ran: list[list[str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(*_: Any) -> None:
+        raise sessions.RefusedError("the session was not started: HTTP 429")
+
+    monkeypatch.setattr(sessions, "fire", refuse)
+    assert cli.main() == 1
+    assert [c[4:] for c in ran[:2]] == [
+        ["-fstate=pending", "-fdescription=start author, attempt 1"],
+        ["-fstate=error", "-fdescription=refused start author, attempt 1"],
+    ]
+
+
+@pytest.mark.parametrize(
+    ("error", "refused"),
+    [
+        (urllib.error.HTTPError("", 429, "", Message(), None), True),
+        (urllib.error.HTTPError("", 503, "", Message(), None), True),
+        (urllib.error.HTTPError("", 500, "", Message(), None), False),
+        (TimeoutError(), False),
+    ],
+)
+def test_only_a_certain_refusal_counts_as_one(
+    error: Exception, refused: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fail(*_: Any, **__: Any) -> None:
+        raise error
+
+    monkeypatch.setattr(urllib.request, "urlopen", fail)
+    with pytest.raises(actions.ActionError) as caught:
+        sessions.fire("trig_1", "secret", "text")
+    assert isinstance(caught.value, sessions.RefusedError) is refused
+    assert "secret" not in str(caught.value)
+
+
+def test_a_refused_start_is_read_back(github: dict[str, Any]) -> None:
+    text = "refused start author, attempt 2"
+    github[f"commits/{SHA}/statuses"] = [status("agent-run", "error", text)]
+    run = pull_state(GH, RULES, 7).run
+    assert run is not None
+    assert (run.action, run.attempt, run.refused) == (Action.START_AUTHOR, 1, True)
+
+
+def test_the_next_issue_becomes_a_draft_pull_request(
+    fired: list[str], github: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[list[str]] = []
+
+    def run(command: list[str], **_: Any) -> subprocess.CompletedProcess[str]:
+        calls.append(command[2:])
+        out = "main1\ntree1" if "commits/main" in command[2] else "new1"
+        exists = "git/refs" in command[2]  # a run that stopped half-way left the branch
+        return subprocess.CompletedProcess(command, int(exists), out, "Reference already exists")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    free = linear([], issue_labels=(), blocker="completed")
+    free["data"]["issue"] = {"state": {"type": "started"}, "title": "x", "description": None}
+    monkeypatch.setattr(sources, "_request", lambda *a: free)
+    assert cli.main() == 0
+    assert [c[0] for c in calls] == [f"repos/o/r/statuses/{SHA}"]  # PR #7 is under way
+    calls.clear()
+    github["pulls?state=open&base=main"] = []
+    assert cli.main() == 0
+    assert [c[0].removeprefix("repos/o/r/") for c in calls] == [
+        "commits/main",
+        "git/commits",
+        "git/refs",
+        "pulls",
+    ]
+    assert {"-Fdraft=true", "-fhead=agent/dro-9"} < set(calls[-1])
+    assert "-ftitle=chore: Fix the thing [DRO-9]" in calls[-1]
+    assert len(fired) == 1
 
 
 def test_only_the_bot_can_record_a_run(github: dict[str, Any]) -> None:

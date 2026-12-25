@@ -6,7 +6,7 @@ or a killed run costs time, never a task.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from enum import StrEnum
 
@@ -14,9 +14,10 @@ from merge_policy.policy import Tier
 
 MAX_ATTEMPTS = 2  # runs of one agent step on one commit
 MAX_FIX_ROUNDS = 2  # `fix-round-1`, `fix-round-2` (Agent conventions)
-MAX_IN_PROGRESS = 2  # issues at once (Agent conventions)
+MAX_IN_PROGRESS = 1  # issues at once (Agent conventions)
 RUN_LIMIT = timedelta(minutes=60)  # an agent silent for longer is treated as dead
 CI_START_LIMIT = timedelta(minutes=30)  # GitHub starts CI in seconds, or never
+REFUSED_PAUSE = timedelta(minutes=30)  # before asking again for a session that was refused
 # How long a pull request may wait for somebody else. Longer than the 5-hour window of the
 # subscription limit, so an agent that ran out of it can still come back.
 PATIENCE = timedelta(hours=6)
@@ -24,6 +25,7 @@ PATIENCE = timedelta(hours=6)
 
 class Action(StrEnum):
     WAIT = "wait"
+    OPEN_PULL = "open a pull request"
     START_AUTHOR = "start author"
     START_REVIEW = "start review"
     START_REPAIR = "start repair"
@@ -38,6 +40,7 @@ class Action(StrEnum):
 
 # Steps that end only when somebody else does something.
 FOR_OTHERS = {
+    Action.START_AUTHOR,
     Action.START_REVIEW,
     Action.START_REPAIR,
     Action.MERGING,
@@ -56,6 +59,8 @@ class Check(StrEnum):
 class Step:
     action: Action
     reason: str
+    attempt: int = 0  # for a step that starts an agent
+    fix_round: int = 0  # set when this start opens a new round
 
 
 @dataclass(frozen=True)
@@ -66,6 +71,7 @@ class Run:
     attempt: int
     started_at: datetime
     ended: bool = False
+    refused: bool = False  # no session was started; `attempt` is the last one that was
 
 
 @dataclass(frozen=True)
@@ -87,12 +93,16 @@ class PullState:
     behind: bool = False
     run: Run | None = None
     sha: str = ""
+    ours: bool = False  # the controller opened it, so it may start agents on it
+    empty: bool = False  # no changes yet
 
 
 def next_step(pr: PullState, now: datetime) -> Step:
     """The first rule that applies wins, so the order of the rules is the policy."""
-    step = _held(pr, now) or _commit(pr) or _ci(pr, now) or _review(pr) or _merge(pr)
-    if step.action in FOR_OTHERS and out_of_patience(pr, now):
+    step = _held(pr, now) or _author(pr) or _commit(pr) or _ci(pr, now) or _review(pr) or _merge(pr)
+    # An agent the controller starts itself waits for nobody, unless its start keeps being refused.
+    can_start = pr.ours and step.attempt and not (pr.run and pr.run.refused)
+    if step.action in FOR_OTHERS and not can_start and out_of_patience(pr, now):
         hours = PATIENCE // timedelta(hours=1)
         return Step(Action.CALL_HUMAN, f"{step.reason}, and nothing happened for {hours} hours")
     return step
@@ -107,10 +117,28 @@ def _held(pr: PullState, now: datetime) -> Step | None:
         return Step(Action.WAIT, "agents are paused")
     if pr.needs_human:
         return Step(Action.WAIT, "a human was already called")
-    if pr.run and not pr.run.ended and now - pr.run.started_at < RUN_LIMIT:
+    if pr.run and pr.run.refused and now - pr.run.started_at < REFUSED_PAUSE:
+        return Step(Action.WAIT, f"{pr.run.action} was refused, probably the usage limit")
+    if pr.run and _is_running(pr, pr.run, now):
         return Step(Action.WAIT, f"{pr.run.action}, attempt {pr.run.attempt}, is running")
     if pr.issue_closed:
         return Step(Action.LEFT_OVER, "its issue is already closed")
+    return None
+
+
+def _is_running(pr: PullState, run: Run, now: datetime) -> bool:
+    """Nobody reports the end of a run: its result does. An author or a repair ends with a new
+    commit, which has no run, and a review with the last missing verdict."""
+    if run.ended or now - run.started_at >= RUN_LIMIT:
+        return False
+    # A failed review is also in `missing_reviews`: it is not a success.
+    no_verdict = set(pr.missing_reviews) - set(pr.failed_reviews)
+    return run.action is not Action.START_REVIEW or bool(no_verdict)
+
+
+def _author(pr: PullState) -> Step | None:
+    if pr.ours and pr.empty:
+        return _start(pr, Action.START_AUTHOR, "the issue has no code yet")
     return None
 
 
@@ -159,9 +187,11 @@ def _merge(pr: PullState) -> Step:
 
 
 def _repair(pr: PullState, why: str) -> Step:
+    if pr.run and pr.run.action is Action.START_REPAIR:  # this round is already counted
+        return _start(pr, Action.START_REPAIR, why)
     if pr.fix_rounds >= MAX_FIX_ROUNDS:
         return Step(Action.CALL_HUMAN, f"{why}, after {pr.fix_rounds} fix rounds")
-    return _start(pr, Action.START_REPAIR, why)
+    return replace(_start(pr, Action.START_REPAIR, why), fix_round=pr.fix_rounds + 1)
 
 
 def _start(pr: PullState, action: Action, why: str) -> Step:
@@ -169,17 +199,19 @@ def _start(pr: PullState, action: Action, why: str) -> Step:
     done = pr.run.attempt if pr.run and pr.run.action is action else 0
     if done >= MAX_ATTEMPTS:
         return Step(Action.CALL_HUMAN, f"{why}, and {done} runs ended without a result")
-    return Step(action, f"{why} (attempt {done + 1})")
+    return Step(action, f"{why} (attempt {done + 1})", attempt=done + 1)
 
 
 @dataclass(frozen=True)
 class Issue:
-    """A Todo issue labelled `agent-ready`."""
+    """A Todo issue labelled for the controller."""
 
     number: int
     priority: int = 0  # Linear: 1 urgent … 4 low, 0 none
     needs_human: bool = False
     open_blockers: tuple[str, ...] = ()
+    tried: bool = False  # it already has a pull request, open or closed
+    title: str = ""
 
     @property
     def rank(self) -> tuple[int, int]:
@@ -189,18 +221,23 @@ class Issue:
 @dataclass(frozen=True)
 class Queue:
     ready: tuple[Issue, ...] = ()
-    in_progress: int = 0
+    in_progress: int = 0  # the controller's open pull requests that wait for no human
     paused: bool = False
+
+
+def first_free(queue: Queue) -> Issue | None:
+    free = [i for i in queue.ready if not (i.needs_human or i.open_blockers or i.tried)]
+    return min(free, key=lambda i: i.rank, default=None)
 
 
 def next_issue(queue: Queue) -> Step:
     if queue.paused:
         return Step(Action.WAIT, "agents are paused")
     if queue.in_progress >= MAX_IN_PROGRESS:
-        return Step(Action.WAIT, f"{queue.in_progress} issues are already in progress")
+        return Step(Action.WAIT, f"{queue.in_progress} pull request(s) already in progress")
     if not queue.ready:
         return Step(Action.WAIT, "the queue is empty")
-    free = [i for i in queue.ready if not i.needs_human and not i.open_blockers]
-    if not free:
-        return Step(Action.WAIT, f"{len(queue.ready)} ready, all blocked or with a human")
-    return Step(Action.START_AUTHOR, f"DRO-{min(free, key=lambda i: i.rank).number}")
+    issue = first_free(queue)
+    if issue is None:
+        return Step(Action.WAIT, f"{len(queue.ready)} ready, all tried, blocked or with a human")
+    return Step(Action.OPEN_PULL, f"DRO-{issue.number}")
