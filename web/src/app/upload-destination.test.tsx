@@ -2,7 +2,7 @@ import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { http, HttpResponse } from "msw/http";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { apiAnswer, fakeServer, getMe } from "@/test/api";
+import { apiAnswer, fakeServer, getMe, problem } from "@/test/api";
 import { openApp, startSignedIn } from "@/test/app";
 
 // DRO-130: a person sees where files go, before and during an upload.
@@ -21,6 +21,8 @@ fakeServer(
     if (params.id === "root")
       return apiAnswer("FolderContentsOut", { breadcrumbs: [], folders: [], files: [] });
     await holdFolder;
+    if (params.id === "gone") return problem(404, "Folder not found.");
+    if (params.id === "not-an-id") return problem(422, "The id is not valid.");
     return apiAnswer("FolderContentsOut", { breadcrumbs: [TRIPS], folders: [], files: [] });
   }),
   http.post("*/api/v1/uploads", async ({ request }) => {
@@ -58,6 +60,18 @@ beforeEach(() => {
 const heading = (name: string) => screen.findByRole("heading", { name });
 const file = (name: string) => new File(["x"], name);
 const dragged = { dataTransfer: { types: ["Files"], items: [] } };
+const dropped = (name: string) => ({
+  dataTransfer: {
+    types: ["Files"],
+    items: [
+      {
+        kind: "file",
+        getAsFile: () => file(name),
+        webkitGetAsEntry: () => ({ isDirectory: false, name }),
+      },
+    ],
+  },
+});
 
 describe("where an upload goes", () => {
   it("is named by an empty folder, which opens the same picker as the header", async () => {
@@ -119,5 +133,49 @@ describe("where an upload goes", () => {
     await waitFor(() => {
       expect(screen.getByTestId("drop-area")).toHaveTextContent("Drop to add to Trips");
     });
+  });
+
+  it.each(["gone", "not-an-id"])("is nowhere on the page of a missing folder: %s", async (id) => {
+    const user = openApp(`/folders/${id}`);
+    await heading("This folder does not exist");
+
+    fireEvent.dragEnter(document.body, dropped("a.txt"));
+    expect(screen.getByTestId("drop-area")).toHaveTextContent(/^This folder does not exist$/);
+    fireEvent.drop(document.body, dropped("a.txt"));
+
+    expect(screen.queryByTestId("drop-area")).not.toBeInTheDocument();
+    expect(screen.getByTestId("notice")).toHaveTextContent("This folder does not exist");
+    expect(screen.queryByTestId("upload-entry")).not.toBeInTheDocument();
+
+    // The next page takes files again, and only those dropped there.
+    await user.click(screen.getByRole("link", { name: "Go to Files" }));
+    await heading("No files yet");
+    fireEvent.drop(document.body, dropped("b.txt"));
+    await waitFor(() => {
+      expect(sentTo).toHaveLength(1);
+    });
+    expect(screen.getAllByTestId("upload-entry")).toHaveLength(1);
+    expect(screen.getByTestId("upload-entry")).toHaveTextContent("b.txt");
+  });
+
+  it("is the open folder for dropped files, also while it is still loading", async () => {
+    let answer: () => void = () => undefined;
+    holdFolder = new Promise((resolve) => {
+      answer = resolve;
+    });
+    openApp("/folders/trips");
+    await screen.findByTestId("files-skeleton");
+    fireEvent.drop(document.body, dropped("early.txt"));
+    await waitFor(() => {
+      expect(sentTo).toEqual(["trips"]);
+    });
+
+    answer();
+    await heading("Trips");
+    fireEvent.drop(document.body, dropped("late.txt"));
+    await waitFor(() => {
+      expect(sentTo).toEqual(["trips", "trips"]);
+    });
+    expect(screen.queryByTestId("notice")).not.toBeInTheDocument();
   });
 });

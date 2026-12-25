@@ -13,7 +13,7 @@ import { useCallback, useEffect, useMemo } from "react";
 
 import { AppShell } from "@/components/AppShell";
 import { NoticeProvider } from "@/components/Notice";
-import { addUploadedFile, useBreadcrumbs } from "@/features/files/queries";
+import { addUploadedFile, useBreadcrumbs, useIsMissingFolder } from "@/features/files/queries";
 import { searchQueryKey, searchText } from "@/features/search/queries";
 import { SearchBox } from "@/features/search/SearchBox";
 import { DropArea } from "@/features/upload/DropArea";
@@ -74,6 +74,7 @@ function SignedInLayout({ email }: { email: string }) {
   const folderId =
     useMatch({ from: "/folders/$folderId", shouldThrow: false })?.params.folderId ?? null;
   const breadcrumbs = useBreadcrumbs(folderId);
+  const isMissing = useIsMissingFolder(folderId);
   const onUploaded = useCallback(
     (file: FileItem) => {
       void addUploadedFile(queryClient, file);
@@ -94,7 +95,7 @@ function SignedInLayout({ email }: { email: string }) {
           <Outlet />
         </UploadProvider>
         <UploadTray uploads={uploads} />
-        <DropArea uploads={uploads} folderName={folderName} />
+        <DropArea uploads={uploads} folderName={folderName} isMissing={isMissing} />
       </AppShell>
     </NoticeProvider>
   );

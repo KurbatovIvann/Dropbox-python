@@ -7,7 +7,6 @@ import { FileTable } from "@/components/FileTable";
 import { GridIcon, ListIcon } from "@/components/icons";
 import { Page } from "@/components/Page";
 import { LoadFailed } from "@/components/page-states";
-import { ApiError } from "@/lib/api";
 import { fileKind, type FileKind } from "@/lib/file-kind";
 import { formatFileCount, formatSize } from "@/lib/format";
 import { useStaying } from "@/lib/leaving";
@@ -17,7 +16,13 @@ import { readChoice, saveChoice } from "@/lib/stored-choice";
 import { Breadcrumbs } from "./Breadcrumbs";
 import { ItemMenu, type ShareFile } from "./ItemMenu";
 import { NewFolder } from "./NewFolder";
-import { filesQuery, folderQuery, useBreadcrumbs, type FolderContents } from "./queries";
+import {
+  filesQuery,
+  folderQuery,
+  useBreadcrumbs,
+  useIsMissingFolder,
+  type FolderContents,
+} from "./queries";
 import { FilesSkeleton, NoFiles, NoSuchFolder, StripSkeleton } from "./states";
 import { groupByKind, sizeOf } from "./storage-strip";
 import { StorageStrip } from "./StorageStrip";
@@ -61,9 +66,7 @@ export function FilesPage({
   const contents = folder.data && { ...folder.data, folders, files };
   const breadcrumbs = useBreadcrumbs(folderId);
   const hasItems = contents !== undefined && contents.folders.length + contents.files.length > 0;
-  // 422: the address holds something that is not even an id.
-  const isUnknown =
-    !isTop && folder.error instanceof ApiError && [404, 422].includes(folder.error.status);
+  const isUnknown = useIsMissingFolder(folderId);
 
   const isEmpty = contents !== undefined && !hasItems;
 

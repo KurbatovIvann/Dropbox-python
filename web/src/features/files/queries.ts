@@ -1,6 +1,6 @@
 import { queryOptions, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 
-import { apiJson, type FileItem, type Schemas } from "@/lib/api";
+import { ApiError, apiJson, type FileItem, type Schemas } from "@/lib/api";
 
 /** Every file, whichever folder it is in, newest first. */
 export const filesQueryKey = ["files"] as const;
@@ -39,6 +39,14 @@ export function useBreadcrumbs(id: string | null): FolderContents["breadcrumbs"]
     if (parent && folder) return [...parent.breadcrumbs, { id, name: folder.name }];
   }
   return undefined;
+}
+
+/** Whether the API said that there is no such folder. False while it loads. */
+export function useIsMissingFolder(id: string | null): boolean {
+  // Only reads what the page itself loads.
+  const { error } = useQuery({ ...folderQuery(id), enabled: false });
+  // 422: the address holds something that is not even an id.
+  return id !== null && error instanceof ApiError && [404, 422].includes(error.status);
 }
 
 /** Show a just-uploaded file at once in the lists that are loaded, then load them again. */
