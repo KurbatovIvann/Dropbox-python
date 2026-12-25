@@ -8,6 +8,7 @@ import asyncio
 import os
 
 from alembic import context
+from sqlalchemy import text
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
@@ -20,6 +21,9 @@ target_metadata = Base.metadata
 
 # Environments where migrating with the app's own URL is fine (no separate DDL role).
 _APP_URL_ENVIRONMENTS = frozenset({"local", "ci"})
+
+# Key of the session-level advisory lock that lets one Alembic run at a time use a database.
+_MIGRATIONS_LOCK = 0x64627802
 
 
 def migrations_url() -> str:
@@ -58,6 +62,13 @@ def run_offline() -> None:
 
 
 def _run_sync(connection: Connection) -> None:
+    # Two builds of one preview can migrate the same database at once (DRO-46): the second waits
+    # here, then finds nothing left to do. The lock belongs to the session, so it outlives the
+    # transaction of each migration and goes when run_online closes the connection, also after a
+    # failure. The commit ends the transaction this statement opened: Alembic would otherwise
+    # treat it as the caller's and never commit the migrations.
+    connection.execute(text("SELECT pg_advisory_lock(:key)"), {"key": _MIGRATIONS_LOCK})
+    connection.commit()
     _configure(connection=connection)
     with context.begin_transaction():
         context.run_migrations()
