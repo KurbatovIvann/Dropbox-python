@@ -29,6 +29,14 @@ class RefusedError(ActionError):
     """No session was started. The usual reason is the usage limit."""
 
 
+def _reason(error: urllib.error.HTTPError) -> str:
+    """What the API says about a refusal. 400 alone can mean a paused task or a bad request."""
+    try:
+        return str(json.loads(error.read())["error"]["message"])[:200]
+    except (OSError, HTTPException, ValueError, KeyError, TypeError):
+        return "no reason given"
+
+
 def fire(routine: str, token: str, text: str) -> None:
     token = token.strip()
     if not token.isascii() or not token.isprintable():  # the library would quote it in its error
@@ -48,7 +56,7 @@ def fire(routine: str, token: str, text: str) -> None:
             answer.read()
     except urllib.error.HTTPError as exc:
         kind = RefusedError if exc.code < 500 or exc.code == NOT_STARTED else ActionError  # noqa: PLR2004
-        raise kind(f"the session was not started: HTTP {exc.code}") from exc
+        raise kind(f"the session was not started: HTTP {exc.code}, {_reason(exc)}") from exc
     except (OSError, HTTPException) as exc:  # it may have started, so the record stays
         raise ActionError(f"no answer about the session: {type(exc).__name__}") from exc
 
