@@ -46,7 +46,7 @@ from merge_policy.sources import GitHub, SourceError, code_owners
 ROOT = Path(__file__).resolve().parents[3]
 PROJECT = "Dropbox-python"
 FINISHED = "finished"
-STARTS_PER_DAY = 20  # protects the subscription limit of the owner
+STARTS_PER_DAY = 30  # protects the subscription limit of the owner
 
 
 class Row(NamedTuple):

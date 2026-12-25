@@ -145,7 +145,7 @@ commit, or the last verdict.
 - After two runs without a result the controller calls a human. The count belongs to the commit, so
   removing `needs-human` alone calls them again at once: push a commit first, or close the pull
   request.
-- At most 20 sessions start in 24 hours (`STARTS_PER_DAY`).
+- At most 30 sessions start in 24 hours (`STARTS_PER_DAY`).
 - Without the secret `AGENT_FIRE_TOKEN` it takes no issues and starts nothing. Deleting the secret,
   or pausing the scheduled task, stops the agents and keeps the rest working.
 - Pull requests of people and other sessions get no agents: "start review" there means that somebody
