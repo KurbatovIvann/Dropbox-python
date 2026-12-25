@@ -1,5 +1,5 @@
-# The controller: after every CI or merge-policy run it looks at the open pull requests and moves
-# each one a step: updates the branch, marks it ready, turns on auto-merge or calls a human. It also
+# The controller: after every CI, merge-policy or agent-pr run it looks at the open pull requests and
+# moves each one a step: updates the branch, marks it ready, turns on auto-merge or calls a human. It also
 # takes issues from Linear and starts Claude sessions for them, on its own pull requests only. See
 # scripts/merge_policy/README.md, "Controller".
 #
@@ -12,9 +12,10 @@ name: controller
 
 on:
   # merge-policy itself runs on every PR event, review status and Linear re-check, so its end
-  # stands for all of them.
+  # stands for all of them. But GitHub starts neither for a pull request that conflicts with main:
+  # there only the end of agent-pr, which moves the branch, says that something was pushed.
   workflow_run:
-    workflows: [ci, merge-policy]
+    workflows: [ci, merge-policy, agent-pr]
     types: [completed]
   # GitHub drops many scheduled runs: this only catches a lost event.
   schedule:

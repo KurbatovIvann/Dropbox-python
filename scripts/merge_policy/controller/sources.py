@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
@@ -19,6 +20,9 @@ from merge_policy.sources import (
     collect,
     issue_ref,
 )
+
+CONFLICT_RETRIES = 4
+CONFLICT_PAUSE_S = 2.0
 
 GATE = "merge-policy"  # computed here from the same facts, so not waited for as a check
 BOT = "dropbox-python-agent[bot]"
@@ -84,7 +88,7 @@ class Rules:
 
 
 def pull_state(gh: GitHub, rules: Rules, number: int) -> PullState:
-    pr = gh.get(f"pulls/{number}")  # only the single endpoint has `mergeable`
+    pr = _pull(gh, number)
     sha = pr["head"]["sha"]
     facts = collect(gh, pr, rules.code_owners, rules.linear_key, rules.paused)
     tier = compute_tier(rules.policy, facts)[0]
@@ -111,6 +115,21 @@ def pull_state(gh: GitHub, rules: Rules, number: int) -> PullState:
         ours=is_ours(pr),
         empty=pr["changed_files"] == 0,
     )
+
+
+def _pull(gh: GitHub, number: int) -> dict[str, Any]:
+    """The pull request, once GitHub knows whether it conflicts with main.
+
+    Only this endpoint has `mergeable`, and the first request after a push starts the computation.
+    A conflict starts no CI, so there may be no later event to look again at.
+    """
+    pr: dict[str, Any] = gh.get(f"pulls/{number}")
+    for _ in range(CONFLICT_RETRIES):
+        if pr["mergeable"] is not None:
+            break
+        time.sleep(CONFLICT_PAUSE_S)
+        pr = gh.get(f"pulls/{number}")
+    return pr
 
 
 def _time(text: str) -> datetime:
