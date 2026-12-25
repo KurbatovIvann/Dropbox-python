@@ -14,7 +14,8 @@ pull request, as the commit status `agent-run`:
 ```sh
 R=repos/kurbatovivann/dropbox-python
 gh api "$R/pulls?state=open&base=main" --jq '.[]
-  | select(.user.login == "dropbox-python-agent[bot]" and (.head.ref | startswith("agent/")))
+  | select(.user.login == "dropbox-python-agent[bot]" and (.head.ref | startswith("agent/"))
+      and all(.labels[]; .name != "needs-human"))
   | [.number, .head.ref, .head.sha] | @tsv'
 gh api "$R/commits/<head>/statuses" --jq '[.[] | select(.context == "agent-run"
   and .creator.login == "dropbox-python-agent[bot]")][0] | [.state, .created_at, .description] | @tsv'
@@ -23,7 +24,9 @@ gh api "$R/commits/<head>/statuses" --jq '[.[] | select(.context == "agent-run"
 Your job is the one whose newest record is `pending` and less than 10 minutes old (`date -u`). It
 reads for example "start repair, attempt 1: review failed: qa": the job (author, review or repair),
 the attempt and the reason. The commit is `<head>` below. If there is no such record, or more than
-one, stop and change nothing: somebody started this session by hand, or another one has the job.
+one, stop and change nothing: most likely somebody started this session by hand. A second session
+that starts within those 10 minutes sees the same job; its push is then refused, because the branch
+has moved on.
 
 ## Every job
 
