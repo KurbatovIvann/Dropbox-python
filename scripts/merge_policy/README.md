@@ -130,10 +130,12 @@ The controller does whole tasks on its own, one at a time:
    `claude/*` branch, and `agent-pr.yml` moves the pull request to that commit.
 
 A start is an API call to one scheduled task of the owner (`AGENT_ROUTINE_ID`), whose stored prompt
-says what a session may do. Before the call the controller posts the commit status `agent-run`, for
-example "start review, attempt 1", so a crash or a doubled event cannot start two sessions. It reads
-that status back only from the bot. A run is over when its result is there: a new commit, or the last
-verdict.
+says what a session may do. The call carries no text, because a scheduled task of a project runs only
+its saved prompt. So the assignment is on GitHub: before the call the controller posts the commit
+status `agent-run`, for example "start repair, attempt 1: CI is red: lint", and the session looks for
+it. Because the record comes first, a crash or a doubled event cannot start two sessions. The
+controller reads that status back only from the bot. A run is over when its result is there: a new
+commit, or the last verdict.
 
 - A start refused by the API (the usage limit is used up, the task is paused) is not an attempt. It
   is tried again after 30 minutes, and after 6 hours a human is called.
@@ -145,7 +147,7 @@ verdict.
   or pausing the scheduled task, stops the agents and keeps the rest working.
 - Pull requests of people and other sessions get no agents: "start review" there means that somebody
   should.
-- The text of an issue goes to the session and never to the log.
+- A session reads the text of its issue in Linear. The controller never prints it.
 
 ## Reused by the release gate
 
