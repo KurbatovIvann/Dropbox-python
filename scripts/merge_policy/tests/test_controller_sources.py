@@ -3,6 +3,7 @@
 import io
 import json
 import subprocess
+import time
 import urllib.error
 import urllib.request
 from datetime import UTC, datetime
@@ -115,6 +116,7 @@ def routes(**changed: Any) -> dict[str, Any]:
 def github(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """The API as a dict; a test changes an answer by changing the dict."""
     answers = routes()
+    monkeypatch.setattr(time, "sleep", lambda _: None)
 
     def answer(_: GitHub, path: str) -> Any:
         if isinstance(answers[path], Exception):
@@ -148,6 +150,21 @@ def test_a_pull_request_is_read_whole() -> None:
     assert state.mergeable is None
     assert state.behind
     assert state.run == Run(Action.START_REVIEW, 2, datetime(2026, 12, 24, 18, 52, tzinfo=UTC))
+
+
+def test_a_conflict_is_asked_about_until_github_knows(
+    github: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pauses: list[float] = []
+
+    def pause(seconds: float) -> None:
+        pauses.append(seconds)
+        if len(pauses) == 2:
+            github["pulls/7"]["mergeable"] = False
+
+    monkeypatch.setattr(time, "sleep", pause)
+    assert pull_state(GH, RULES, 7).mergeable is False
+    assert len(pauses) == 2
 
 
 def test_a_cut_off_list_of_checks_is_an_error(github: dict[str, Any]) -> None:

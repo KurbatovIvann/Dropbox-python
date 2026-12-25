@@ -74,8 +74,8 @@ forks). It computes the tier with the same script, then, as the `dropbox-python-
 ## Controller
 
 `merge_policy/controller/` finds the one next step for every open pull request and for the Linear
-queue. `.github/workflows/controller.yml` runs it after each CI and `merge-policy` run and shows
-the answers on the run's page. On every pull request it takes four steps itself, as the agents' bot:
+queue. `.github/workflows/controller.yml` runs it after each CI, `merge-policy` and `agent-pr` run
+and shows the answers on the run's page. On every pull request it takes four steps itself, as the agents' bot:
 **update the branch, mark ready, turn on auto-merge, add `needs-human`** (with a comment that says
 why). On its own pull requests it also **starts agents**, see below. It is meant to replace the
 local conveyor step by step, and until then the conveyor keeps working.
