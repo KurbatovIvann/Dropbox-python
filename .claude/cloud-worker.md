@@ -62,5 +62,5 @@ The reason says what is wrong: a red check, a conflict, or a failed review.
 1. Read the failed job's log or the latest review on `head`.
 2. Merge `origin/main` when the branch is behind or in conflict. Never rebase.
 3. Fix the cause, for each Important finding and nothing beyond. Never skip or weaken a test.
-4. `make check` until it is green, then push. Say in a comment on the pull request what you fixed,
-   one line per finding, and which finding you think is wrong and why.
+4. `make check` until it is green, then push. Add to the description what you fixed, one line per
+   finding, and which finding you think is wrong and why.
