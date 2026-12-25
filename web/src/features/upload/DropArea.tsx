@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 
 import { UploadIcon } from "@/components/icons";
+import { useNotify } from "@/components/Notice";
 
 import type { Picked, Uploads } from "./use-uploads";
 
@@ -23,10 +24,18 @@ function readDrop(data: DataTransfer): Picked {
   return { files, folders };
 }
 
+interface DropAreaProps {
+  uploads: Uploads;
+  folderName: string | null;
+  /** The open folder does not exist, so there is nowhere to put the files. */
+  isMissing: boolean;
+}
+
 /** Files can be dropped anywhere on the page. The hint covers it while they are over it. */
-export function DropArea({ uploads, folderName }: { uploads: Uploads; folderName: string | null }) {
+export function DropArea({ uploads, folderName, isMissing }: DropAreaProps) {
   const [over, setOver] = useState(false);
   const { start } = uploads;
+  const notify = useNotify();
 
   useEffect(() => {
     // Entering an element fires before leaving the last one, so a leave from the element entered
@@ -55,12 +64,16 @@ export function DropArea({ uploads, folderName }: { uploads: Uploads; folderName
       if (!hasFiles(event)) return;
       event.preventDefault();
       setOver(false);
-      start(readDrop(event.dataTransfer));
+      if (isMissing) {
+        notify({ text: "Nothing was uploaded. This folder does not exist.", isError: true });
+      } else {
+        start(readDrop(event.dataTransfer));
+      }
     });
     return () => {
       listeners.abort();
     };
-  }, [start]);
+  }, [start, notify, isMissing]);
 
   if (!over) return null;
   return (
@@ -69,8 +82,14 @@ export function DropArea({ uploads, folderName }: { uploads: Uploads; folderName
       className="pointer-events-none fixed inset-0 z-30 flex items-center justify-center bg-background/80 p-4"
     >
       <p className="flex size-full items-center justify-center gap-3 rounded-2xl border-2 border-dashed border-foreground bg-selected/60 font-display text-2xl font-semibold">
-        <UploadIcon className="size-7" />
-        <span className="min-w-0 truncate">Drop to add to {folderName ?? "this folder"}</span>
+        {isMissing ? (
+          "This folder does not exist"
+        ) : (
+          <>
+            <UploadIcon className="size-7" />
+            <span className="min-w-0 truncate">Drop to add to {folderName ?? "this folder"}</span>
+          </>
+        )}
       </p>
     </div>
   );
