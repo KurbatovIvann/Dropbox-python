@@ -366,35 +366,27 @@ AGENT_PR = {
 def fired(
     github: dict[str, Any], summary: Path, ran: list[list[str]], monkeypatch: pytest.MonkeyPatch
 ) -> list[str]:
-    """The payloads sent to Claude, with an empty pull request of the controller waiting."""
-    texts: list[str] = []
+    """The starts that were sent, with an empty pull request of the controller waiting."""
+    started: list[str] = []
     green(github, changed_files=0, **AGENT_PR)
     github["pulls?state=open&base=main"] = [github["pulls/7"]]
-    monkeypatch.setattr(sessions, "fire", lambda routine, token, text: texts.append(text))
+    monkeypatch.setattr(sessions, "fire", lambda routine, token: started.append(routine))
     monkeypatch.setenv("AGENT_FIRE_TOKEN", "secret")
     monkeypatch.setenv("AGENT_ROUTINE_ID", "trig_1")
     facts = gate_sources.collect(GH, pr(labels=[]), frozenset(), "", False)
     monkeypatch.setattr(sources, "collect", lambda *a: facts)
 
-    def answer(_url: str, _token: str, body: dict[str, Any], _key: str) -> Any:
-        if "description" not in body["query"]:
-            opened = {"state": {"type": "started"}}
-            return {"data": {**linear([])["data"], "issue": opened}}
-        return {"data": {"issue": {"title": "Fix", "description": "Given a private plan"}}}
-
-    monkeypatch.setattr(sources, "_request", answer)
-    return texts
+    answer = {"data": {**linear([])["data"], "issue": {"state": {"type": "started"}}}}
+    monkeypatch.setattr(sources, "_request", lambda *a: answer)
+    return started
 
 
-def test_an_author_is_recorded_and_then_started(
-    fired: list[str], ran: list[list[str]], capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_an_author_is_recorded_and_then_started(fired: list[str], ran: list[list[str]]) -> None:
     assert cli.main() == 0
     assert [c[2] for c in ran] == [f"repos/o/r/statuses/{SHA}"]
-    assert "-fdescription=start author, attempt 1" in ran[0]
-    assert fired[0].startswith(f"job: author\npull_request: 7\nbranch: agent/dro-9\nhead: {SHA}\n")
-    assert fired[0].endswith("DRO-9: Fix\n\nGiven a private plan")
-    assert "private plan" not in capsys.readouterr().out
+    assert "-fstate=pending" in ran[0]
+    assert ran[0][-1].startswith("-fdescription=start author, attempt 1: the issue has no code")
+    assert fired == ["trig_1"]
 
 
 def test_only_the_controllers_own_pull_requests_get_agents(
@@ -448,10 +440,8 @@ def test_a_refused_start_is_recorded_as_refused(
 
     monkeypatch.setattr(sessions, "fire", refuse)
     assert cli.main() == 1
-    assert [c[4:] for c in ran[:2]] == [
-        ["-fstate=pending", "-fdescription=start author, attempt 1"],
-        ["-fstate=error", "-fdescription=refused start author, attempt 1"],
-    ]
+    assert [c[4] for c in ran[:2]] == ["-fstate=pending", "-fstate=error"]
+    assert ran[1][5].startswith("-fdescription=refused start author, attempt 1: ")
 
 
 @pytest.mark.parametrize(
@@ -472,9 +462,29 @@ def test_only_a_certain_refusal_counts_as_one(
 
     monkeypatch.setattr(urllib.request, "urlopen", fail)
     with pytest.raises(actions.ActionError) as caught:
-        sessions.fire("trig_1", "secret", "text")
+        sessions.fire("trig_1", "secret")
     assert isinstance(caught.value, sessions.RefusedError) is refused
     assert "secret" not in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    ("body", "reason"),
+    [
+        (
+            b'{"error": {"type": "invalid_request_error", "message": "it is paused"}}',
+            "it is paused",
+        ),
+        (b"<html>", "no reason given"),
+        (b"[]", "no reason given"),
+    ],
+)
+def test_a_refusal_says_why(body: bytes, reason: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    def refuse(*_: Any, **__: Any) -> None:
+        raise urllib.error.HTTPError("", 400, "", Message(), io.BytesIO(body))
+
+    monkeypatch.setattr(urllib.request, "urlopen", refuse)
+    with pytest.raises(sessions.RefusedError, match=f"HTTP 400, {reason}"):
+        sessions.fire("trig_1", "secret")
 
 
 def test_a_token_that_cannot_be_sent_is_never_shown(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -485,10 +495,11 @@ def test_a_token_that_cannot_be_sent_is_never_shown(monkeypatch: pytest.MonkeyPa
         return io.BytesIO(b"{}")
 
     monkeypatch.setattr(urllib.request, "urlopen", send)
-    sessions.fire("trig_1", " secret\n", "text")
+    sessions.fire("trig_1", " secret\n")
     assert sent[0].get_header("Authorization") == "Bearer secret"
+    assert sent[0].data == b"{}"  # the API refuses a start with text
     with pytest.raises(sessions.RefusedError) as caught:
-        sessions.fire("trig_1", "sec\nret", "text")
+        sessions.fire("trig_1", "sec\nret")
     assert "ret" not in str(caught.value)
     assert len(sent) == 1
 
@@ -522,7 +533,7 @@ def test_the_next_issue_becomes_a_draft_pull_request(
 
     monkeypatch.setattr(subprocess, "run", run)
     free = linear([], issue_labels=(), blocker="completed")
-    free["data"]["issue"] = {"state": {"type": "started"}, "title": "x", "description": None}
+    free["data"]["issue"] = {"state": {"type": "started"}, "title": "x"}
     monkeypatch.setattr(sources, "_request", lambda *a: free)
     assert cli.main() == 0
     assert [c[0] for c in calls] == [f"repos/o/r/statuses/{SHA}"]  # PR #7 is under way
