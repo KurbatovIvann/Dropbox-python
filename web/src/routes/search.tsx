@@ -21,7 +21,8 @@ function Search() {
         text={q}
         menu={(item) => <ItemMenu item={item} onShare={share} />}
         onOpen={open}
-        onClear={() => void navigate({ to: "/" })}
+        // Back must not return to the empty search.
+        onClear={() => void navigate({ to: "/", replace: true })}
       />
       {dialogs}
     </>

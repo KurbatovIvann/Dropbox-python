@@ -114,7 +114,7 @@ function Search() {
       // goes back to where the search began.
       if (q) void navigate({ to: "/search", search: { q }, replace: isOpen });
       else if (history.canGoBack()) history.back();
-      else void navigate({ to: "/" });
+      else void navigate({ to: "/", replace: true });
     },
     [navigate, history, isOpen],
   );
