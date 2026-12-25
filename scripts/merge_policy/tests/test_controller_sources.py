@@ -477,6 +477,26 @@ def test_only_a_certain_refusal_counts_as_one(
     assert "secret" not in str(caught.value)
 
 
+@pytest.mark.parametrize(
+    ("body", "reason"),
+    [
+        (
+            b'{"error": {"type": "invalid_request_error", "message": "it is paused"}}',
+            "it is paused",
+        ),
+        (b"<html>", "no reason given"),
+        (b"[]", "no reason given"),
+    ],
+)
+def test_a_refusal_says_why(body: bytes, reason: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    def refuse(*_: Any, **__: Any) -> None:
+        raise urllib.error.HTTPError("", 400, "", Message(), io.BytesIO(body))
+
+    monkeypatch.setattr(urllib.request, "urlopen", refuse)
+    with pytest.raises(sessions.RefusedError, match=f"HTTP 400, {reason}"):
+        sessions.fire("trig_1", "secret", "text")
+
+
 def test_a_token_that_cannot_be_sent_is_never_shown(monkeypatch: pytest.MonkeyPatch) -> None:
     sent: list[urllib.request.Request] = []
 
