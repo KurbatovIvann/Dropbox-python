@@ -34,7 +34,7 @@ export function putToStorage(url: string, body: Blob, options: PutOptions): Prom
     }
     xhr.upload.onprogress = (event) => {
       if (event.lengthComputable && event.total > 0)
-        options.onProgress?.(Math.round(event.loaded / event.total));
+        options.onProgress?.(event.loaded / event.total);
     };
     xhr.onload = () => {
       if (xhr.status >= 200 && xhr.status < 300) {
