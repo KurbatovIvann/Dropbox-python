@@ -24,7 +24,8 @@ GATE = "merge-policy"  # computed here from the same facts, so not waited for as
 BOT = "dropbox-python-agent[bot]"
 RUN_CONTEXT = "agent-run"  # the status that records each start of an agent
 RUN_TEXT = re.compile(r"(refused )?(start author|start review|start repair), attempt (\d+)")
-QUEUE_LABEL = "agent-cloud"  # not `agent-ready`: that is the local conveyor's queue
+QUEUE_LABEL = "agent-cloud"
+LOCAL_QUEUE_LABEL = "agent-ready"  # the local conveyor's; an issue with both is left to it
 GREEN = {"success", "neutral", "skipped"}  # what GitHub itself lets through
 
 CLOSED = {"completed", "canceled", "duplicate"}  # types of a Linear state
@@ -149,15 +150,23 @@ def _checks(gh: GitHub, sha: str) -> dict[str, Check]:
 
 def _last_run(gh: GitHub, sha: str) -> Run | None:
     """A run is `pending` while it works; any other state closes it, with the same text."""
-    for status in gh.get_all(f"commits/{sha}/statuses"):  # newest first
-        text = RUN_TEXT.match(status["description"] or "")
-        by_bot = (status["creator"] or {}).get("login") == BOT  # anyone else's is a forgery
-        if status["context"] == RUN_CONTEXT and by_bot and text:
-            at = _time(status["created_at"])
-            if text[1]:
-                return Run(Action(text[2]), int(text[3]) - 1, at, ended=True, refused=True)
-            return Run(Action(text[2]), int(text[3]), at, ended=status["state"] != "pending")
-    return None
+    records = [  # newest first
+        (match, status)
+        for status in gh.get_all(f"commits/{sha}/statuses")
+        if status["context"] == RUN_CONTEXT
+        and (status["creator"] or {}).get("login") == BOT  # anyone else's is a forgery
+        and (match := RUN_TEXT.match(status["description"] or ""))
+    ]
+    if not records:
+        return None
+    (refused, action, attempt), last = records[0][0].groups(), records[0][1]
+    at = _time(last["created_at"])
+    if not refused:
+        return Run(Action(action), int(attempt), at, ended=last["state"] != "pending")
+    # A refused attempt is made again under the same number, so its first record is the start.
+    same = [status for match, status in records if match.groups()[1:] == (action, attempt)]
+    since = _time(same[-1]["created_at"])
+    return Run(Action(action), int(attempt) - 1, at, ended=True, refused_since=since)
 
 
 def _linear(query: str, variables: dict[str, str], key: str) -> dict[str, Any]:
@@ -220,7 +229,11 @@ def queue(gh: GitHub, project: str, linear_key: str, paused: bool) -> Queue:
         raise SourceError(f"Linear has no project {project}")
     labels = {n["name"] for p in data["projects"]["nodes"] for n in p["labels"]["nodes"]}
     return Queue(
-        ready=tuple(_issue(gh, node) for node in data["ready"]["nodes"]),
+        ready=tuple(
+            _issue(gh, node)
+            for node in data["ready"]["nodes"]
+            if LOCAL_QUEUE_LABEL not in {label["name"] for label in node["labels"]["nodes"]}
+        ),
         paused=paused or "agents-paused" in labels,
     )
 

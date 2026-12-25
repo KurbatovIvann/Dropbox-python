@@ -264,7 +264,8 @@ def test_a_second_attempt_is_the_same_fix_round() -> None:
 
 
 def test_a_refused_start_waits_and_does_not_count() -> None:
-    refused = replace(EMPTY, run=Run(Action.START_AUTHOR, 0, NOW, ended=True, refused=True))
+    run = Run(Action.START_AUTHOR, 0, NOW, ended=True, refused_since=NOW)
+    refused = replace(EMPTY, run=run, quiet_since=NOW - timedelta(days=1))
     assert next_step(refused, NOW).action is Action.WAIT
     later = next_step(refused, NOW + timedelta(minutes=31))
     assert (later.action, later.attempt) == (Action.START_AUTHOR, 1)

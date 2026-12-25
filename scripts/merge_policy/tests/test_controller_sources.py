@@ -7,6 +7,7 @@ import urllib.error
 import urllib.request
 from datetime import UTC, datetime
 from email.message import Message
+from http.client import IncompleteRead
 from pathlib import Path
 from typing import Any
 
@@ -201,6 +202,8 @@ def test_the_queue(github: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> N
     assert not found.paused
     github["pulls?state=all&head=o:agent/dro-9"] = [pr(state="closed")]
     assert queue(GH, "P", "key", paused=False).ready[0].tried
+    monkeypatch.setattr(sources, "_request", lambda *a: linear([], ("agent-ready",)))
+    assert queue(GH, "P", "key", paused=False).ready == ()  # the local conveyor may take it
     monkeypatch.setattr(sources, "_request", lambda *a: linear(["agents-paused"]))
     assert queue(GH, "P", "key", paused=False).paused
 
@@ -458,6 +461,7 @@ def test_a_refused_start_is_recorded_as_refused(
         (urllib.error.HTTPError("", 503, "", Message(), None), True),
         (urllib.error.HTTPError("", 500, "", Message(), None), False),
         (TimeoutError(), False),
+        (IncompleteRead(b""), False),
     ],
 )
 def test_only_a_certain_refusal_counts_as_one(
@@ -473,12 +477,36 @@ def test_only_a_certain_refusal_counts_as_one(
     assert "secret" not in str(caught.value)
 
 
+def test_a_token_that_cannot_be_sent_is_never_shown(monkeypatch: pytest.MonkeyPatch) -> None:
+    sent: list[urllib.request.Request] = []
+
+    def send(request: urllib.request.Request, **_: Any) -> io.BytesIO:
+        sent.append(request)
+        return io.BytesIO(b"{}")
+
+    monkeypatch.setattr(urllib.request, "urlopen", send)
+    sessions.fire("trig_1", " secret\n", "text")
+    assert sent[0].get_header("Authorization") == "Bearer secret"
+    with pytest.raises(sessions.RefusedError) as caught:
+        sessions.fire("trig_1", "sec\nret", "text")
+    assert "ret" not in str(caught.value)
+    assert len(sent) == 1
+
+
 def test_a_refused_start_is_read_back(github: dict[str, Any]) -> None:
-    text = "refused start author, attempt 2"
-    github[f"commits/{SHA}/statuses"] = [status("agent-run", "error", text)]
+    text = "start author, attempt 2"
+    first = status("agent-run", "pending", text) | {"created_at": "2026-12-24T18:00:00Z"}
+    github[f"commits/{SHA}/statuses"] = [
+        status("agent-run", "error", f"refused {text}"),
+        status("agent-run", "pending", text),
+        first | {"state": "error", "description": f"refused {text}"},
+        first,
+        first | {"description": "start author, attempt 1", "created_at": "2026-12-24T16:00:00Z"},
+    ]
     run = pull_state(GH, RULES, 7).run
     assert run is not None
-    assert (run.action, run.attempt, run.refused) == (Action.START_AUTHOR, 1, True)
+    assert (run.action, run.attempt) == (Action.START_AUTHOR, 1)
+    assert run.refused_since == datetime(2026, 12, 24, 18, 0, tzinfo=UTC)
 
 
 def test_the_next_issue_becomes_a_draft_pull_request(

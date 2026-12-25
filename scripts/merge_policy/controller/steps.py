@@ -71,7 +71,8 @@ class Run:
     attempt: int
     started_at: datetime
     ended: bool = False
-    refused: bool = False  # no session was started; `attempt` is the last one that was
+    # Since when no session could be started; `attempt` is then the last one that was.
+    refused_since: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -101,8 +102,12 @@ def next_step(pr: PullState, now: datetime) -> Step:
     """The first rule that applies wins, so the order of the rules is the policy."""
     step = _held(pr, now) or _author(pr) or _commit(pr) or _ci(pr, now) or _review(pr) or _merge(pr)
     # An agent the controller starts itself waits for nobody, unless its start keeps being refused.
-    can_start = pr.ours and step.attempt and not (pr.run and pr.run.refused)
-    if step.action in FOR_OTHERS and not can_start and out_of_patience(pr, now):
+    if pr.ours and step.attempt:
+        refused_since = pr.run.refused_since if pr.run else None
+        too_long = refused_since is not None and now - refused_since > PATIENCE
+    else:
+        too_long = step.action in FOR_OTHERS and out_of_patience(pr, now)
+    if too_long:
         hours = PATIENCE // timedelta(hours=1)
         return Step(Action.CALL_HUMAN, f"{step.reason}, and nothing happened for {hours} hours")
     return step
@@ -117,7 +122,7 @@ def _held(pr: PullState, now: datetime) -> Step | None:
         return Step(Action.WAIT, "agents are paused")
     if pr.needs_human:
         return Step(Action.WAIT, "a human was already called")
-    if pr.run and pr.run.refused and now - pr.run.started_at < REFUSED_PAUSE:
+    if pr.run and pr.run.refused_since and now - pr.run.started_at < REFUSED_PAUSE:
         return Step(Action.WAIT, f"{pr.run.action} was refused, probably the usage limit")
     if pr.run and _is_running(pr, pr.run, now):
         return Step(Action.WAIT, f"{pr.run.action}, attempt {pr.run.attempt}, is running")

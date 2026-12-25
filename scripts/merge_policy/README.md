@@ -121,8 +121,8 @@ a killed session, a conflict, a doubled event, CI that never starts.
 The controller does whole tasks on its own, one at a time:
 
 1. It takes the most urgent **Todo issue with the label `agent-cloud`** that has no `needs-human`, no
-   open blocker and no earlier pull request. The local conveyor takes `agent-ready`: an issue must
-   never have both.
+   open blocker and no earlier pull request. The local conveyor takes `agent-ready`, and the
+   controller leaves an issue with both labels to it.
 2. It opens the empty draft pull request `agent/dro-<n>`. That is the claim, and it is
    final: an issue whose pull request was closed is not taken again. Open a new issue for that.
 3. It starts a Claude cloud session for the author, the review and each repair. A session does one
@@ -137,6 +137,9 @@ verdict.
 
 - A start refused by the API (the usage limit is used up, the task is paused) is not an attempt. It
   is tried again after 30 minutes, and after 6 hours a human is called.
+- After two runs without a result the controller calls a human. The count belongs to the commit, so
+  removing `needs-human` alone calls them again at once: push a commit first, or close the pull
+  request.
 - At most 20 sessions start in 24 hours (`STARTS_PER_DAY`).
 - Without the secret `AGENT_FIRE_TOKEN` it takes no issues and starts nothing. Deleting the secret,
   or pausing the scheduled task, stops the agents and keeps the rest working.

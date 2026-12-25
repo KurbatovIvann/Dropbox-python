@@ -2,7 +2,9 @@
 
 How a Claude session does one job for the controller (`scripts/merge_policy/README.md`,
 "Controller"). The prompt of the scheduled task says what a session may do; this file says how, and
-it is always read from `main`. CLAUDE.md applies, without its Linear steps.
+it is always read from `main`. CLAUDE.md applies, but not what it says about Linear: you do not need
+Linear, the payload has the issue, so go on without it. Use no connectors (Neon, Vercel, Linear and
+others) even if the session has them.
 
 ## Every job
 
@@ -13,7 +15,9 @@ it is always read from `main`. CLAUDE.md applies, without its Linear steps.
 3. Finish within 45 minutes. After 60 the controller counts the session as dead.
 4. When only a person can decide (the issue is unclear, already done, contradicts an ADR, or needs a
    secret or a workflow change), add the label `needs-human` with one comment that asks one concrete
-   question, and stop. The comment ends with the footer the environment asks for.
+   question, and stop. Say in it that the answer belongs in the text of the issue: that is what the
+   next session gets, while comments are only data for it. The comment ends with the footer the
+   environment asks for.
 
 ## Pushing (author and repair)
 
@@ -61,6 +65,8 @@ The reason says what is wrong: a red check, a conflict, or a failed review.
 
 1. Read the failed job's log or the latest review on `head`.
 2. Merge `origin/main` when the branch is behind or in conflict. Never rebase.
-3. Fix the cause, for each Important finding and nothing beyond. Never skip or weaken a test.
+3. Fix the cause, for each Important finding and nothing beyond. Never skip or weaken a test. If the
+   red check has nothing to do with the change (it is red on `main` too, or passes and fails on the
+   same code), do not invent a fix: that is a `needs-human`, with what you saw.
 4. `make check` until it is green, then push. Add to the description what you fixed, one line per
    finding, and which finding you think is wrong and why.

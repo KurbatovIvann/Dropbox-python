@@ -10,6 +10,7 @@ import json
 import os
 import urllib.error
 import urllib.request
+from http.client import HTTPException
 
 from merge_policy.controller.actions import ActionError, gh
 from merge_policy.controller.sources import RUN_CONTEXT, Job
@@ -29,6 +30,9 @@ class RefusedError(ActionError):
 
 
 def fire(routine: str, token: str, text: str) -> None:
+    token = token.strip()
+    if not token.isascii() or not token.isprintable():  # the library would quote it in its error
+        raise RefusedError("AGENT_FIRE_TOKEN holds characters that a token cannot have")
     request = urllib.request.Request(  # noqa: S310 - a constant https address
         FIRE.format(routine=routine),
         data=json.dumps({"text": text}).encode(),
@@ -45,7 +49,7 @@ def fire(routine: str, token: str, text: str) -> None:
     except urllib.error.HTTPError as exc:
         kind = RefusedError if exc.code < 500 or exc.code == NOT_STARTED else ActionError  # noqa: PLR2004
         raise kind(f"the session was not started: HTTP {exc.code}") from exc
-    except OSError as exc:  # it may have started, so the record stays
+    except (OSError, HTTPException) as exc:  # it may have started, so the record stays
         raise ActionError(f"no answer about the session: {type(exc).__name__}") from exc
 
 
