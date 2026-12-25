@@ -1,6 +1,6 @@
 import { act, createEvent, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { http, HttpResponse } from "msw/http";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import type { FileItem } from "@/lib/api";
 import { apiAnswer, fakeFile, fakeServer, getFiles, problem } from "@/test/api";
@@ -33,8 +33,9 @@ function serveUploads(
     /** The PUT answers only after this settles. */
     hold?: Promise<void>;
   } = {},
+  existing: FileItem[] = [EXISTING],
 ) {
-  const files: FileItem[] = [EXISTING];
+  const files = [...existing];
   const calls: Calls = { start: [], put: [], complete: [], cancel: [] };
   server.use(
     ...getFiles(() => [...files]),
@@ -152,6 +153,22 @@ describe("upload from /", () => {
     expect(screen.getByTestId("upload-button")).toBeEnabled();
   });
 
+  it("is offered by an empty account, and fills its list without a reload", async () => {
+    serveUploads({}, []);
+    const user = openApp("/");
+    await screen.findByRole("heading", { name: "No files yet" });
+    expect(screen.queryByTestId("files-table")).not.toBeInTheDocument();
+    const picker = screen.getByTestId("upload-input");
+    const opened = vi.spyOn(picker, "click");
+    await user.click(screen.getByTestId("upload-here"));
+    expect(opened).toHaveBeenCalledOnce();
+
+    await user.upload(picker, pick());
+
+    expect(await screen.findByTestId("file-row")).toHaveTextContent("hello.txt");
+    expect(screen.queryByRole("heading", { name: "No files yet" })).not.toBeInTheDocument();
+  });
+
   it("sends several files one after another and shows each one's state", async () => {
     const { hold, release } = holdPut();
     const calls = serveUploads({ hold });
@@ -233,6 +250,48 @@ describe("upload from /", () => {
       expect(calls.cancel).toEqual(["new-hello.txt"]);
     });
     expect(calls.complete).toEqual([]);
+  });
+
+  it("uploads another file after storage refused one, and shows both results", async () => {
+    const refusals = [new HttpResponse(null, { status: 403, headers: CORS })];
+    const calls = serveUploads({
+      put: () => refusals.shift() ?? new HttpResponse(null, { status: 200, headers: CORS }),
+    });
+    const user = await openHome();
+    await user.upload(screen.getByTestId("upload-input"), pick("refused.txt"));
+    await screen.findByRole("heading", { name: "1 upload failed" });
+
+    await user.upload(screen.getByTestId("upload-input"), pick("second.txt"));
+
+    await waitFor(() => {
+      expect(screen.getAllByTestId("file-row")).toHaveLength(2);
+    });
+    expect(screen.getAllByTestId("file-row")[0]).toHaveTextContent("second.txt");
+    const [failed, done, ...others] = screen.getAllByTestId("upload-entry");
+    expect(failed).toHaveTextContent("refused.txt");
+    expect(failed).toHaveAttribute("data-status", "failed");
+    expect(done).toHaveTextContent("second.txt");
+    expect(done).toHaveAttribute("data-status", "done");
+    expect(others).toEqual([]);
+    expect(calls.complete).toEqual(["new-second.txt"]);
+  });
+
+  it("says that a network failure interrupted the upload, and leaves the list alone", async () => {
+    const calls = serveUploads({ put: () => HttpResponse.error() });
+    const user = await openHome();
+
+    await user.upload(screen.getByTestId("upload-input"), pick());
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("The upload was interrupted");
+    expect(screen.getByTestId("upload-entry")).toHaveAttribute("data-status", "failed");
+    // Giving the reservation back is the last call of a failed upload.
+    await waitFor(() => {
+      expect(calls.cancel).toEqual(["new-hello.txt"]);
+    });
+    expect(calls.put).toHaveLength(1);
+    expect(calls.complete).toEqual([]);
+    expect(screen.getAllByTestId("file-row")).toHaveLength(1);
+    expect(screen.getByTestId("file-row")).toHaveTextContent("notes.txt");
   });
 
   it("never starts a waiting file that was cancelled", async () => {
