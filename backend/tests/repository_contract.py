@@ -183,6 +183,18 @@ class RepositoryContract:
         assert await unreleased(1) == ["stale"]
         assert names(await repos.nodes.list_released_uploads(10)) == ["released"]
 
+    async def test_the_sweep_gets_files_only_and_the_lower_id_first_at_the_same_time(
+        self, repos: Repositories
+    ) -> None:
+        held: dict[str, Any] = {"status": NodeStatus.PENDING, "created_at": NOW - 5 * HOUR}
+        await repos.folder("folder", storage_key="folder", **held)
+        for number in (2, 3, 1):
+            await repos.file(f"id {number}", id=uuid.UUID(int=number), **held)
+
+        found = await repos.nodes.list_unreleased_uploads(NOW - 4 * HOUR, NOW - HOUR, 10)
+
+        assert names(found) == ["id 1", "id 2", "id 3"]
+
     async def test_deleted_files_are_checked_in_turns_by_owner(self, repos: Repositories) -> None:
         old = NOW - 9 * HOUR
         for name, owner, hours in (("a1", "alice", 3), ("a2", "alice", 2), ("b1", "bob", 1)):

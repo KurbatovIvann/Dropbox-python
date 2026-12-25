@@ -129,10 +129,11 @@ class FakeNodeRepository:
             for n in self._s.nodes.values()
             if n.status == NodeStatus.PENDING
             and n.released_at is None
+            and n.kind == NodeKind.FILE
             and n.storage_key is not None
             and n.created_at < (hidden_created_before if n.deleted_at else created_before)
         ]
-        return sorted(held, key=lambda n: n.created_at)[:limit]
+        return sorted(held, key=lambda n: (n.created_at, n.id))[:limit]
 
     async def list_released_uploads(self, limit: int) -> list[Node]:
         released = [
