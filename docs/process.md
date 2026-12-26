@@ -57,7 +57,7 @@ had three green reviews. What failed was around them.
 | 3,600 lines without tests | 900 lines without tests |
 
 The conveyor is still in the repository and still installed. It takes issues with another label, so the
-two do not collide. It will be removed later.
+two do not collide. Its removal is planned; the decision is Ivan's.
 
 ### The trials
 
@@ -175,7 +175,12 @@ database for a sign of life took 1.1 seconds from the United States, and 0.25 af
 ## Known limits
 
 - **Author and reviewer sessions share Ivan's GitHub identity.** An author session could technically post
-  its own green review; only its instructions keep the roles apart. The names in GitHub do not show who acted. Ivan accepted this risk for the length of the project (DRO-90).
+  its own green review; only its instructions keep the roles apart. The names in GitHub do not show who acted.
+- **The required checks are not tied to one trusted app** (DRO-90). Somebody who can already push to
+  this repository could imitate them. Ivan accepted this risk for the length of the project.
+- **Worker sessions get every connector of the project**, including write access to the production database
+  and the hosting. Only their instructions forbid using any but Linear, and nobody has verified that none
+  was used.
 - **A session that dies may be noticed only after hours** (DRO-168). It causes no event in GitHub, so only
   a timer finds it. The timer is set to every 30 minutes, but GitHub ran it every 4 to 8 hours.
 - **At most 20 sessions start in 24 hours**, about seven to ten small tasks. Ivan keeps this limit to

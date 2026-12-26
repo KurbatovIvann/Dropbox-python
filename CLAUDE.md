@@ -77,8 +77,8 @@ the row themselves). There is no generated API client: only the types are genera
 "API types" in `docs/development.md`. These exist now: `merge-policy` and auto-merge
 (DRO-14), the deploy workflow (ADR-007), migrations and auth (ADR-006), the controller, which takes
 `agent-cloud` issues and starts cloud sessions for them (`scripts/merge_policy/README.md`), and the
-older local conveyor, which takes `agent-ready` issues (`docs/runbooks/conveyor.md`) and will be
-removed. The GitHub App (DRO-3) opens agent PRs and posts review statuses through
+older local conveyor, which takes `agent-ready` issues (`docs/runbooks/conveyor.md`; its
+removal is planned, Ivan decides). The GitHub App (DRO-3) opens agent PRs and posts review statuses through
 relay workflows, and auto-merge uses it to merge PRs up to tier `high`; everything else agents
 do is under Ivan's GitHub and Linear account, so the assignee field cannot tell agents apart: the claim
 comment and the handoff are the record. Every role gets all Linear tools, so Linear-side "never" rules
