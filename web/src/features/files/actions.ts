@@ -1,7 +1,7 @@
 import { useMutation, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useCallback } from "react";
 
-import { useNotify } from "@/components/Notice";
+import { useNotify, type ReplaceNotice } from "@/components/Notice";
 import { apiJson, jsonBody, type FileItem, type FolderItem, type Schemas } from "@/lib/api";
 import { reasonOf } from "@/lib/api-error";
 import { focusPageTitle } from "@/lib/focus";
@@ -80,29 +80,36 @@ export function useChangeItem(id: string) {
 export function useTrashItem({ id, name }: Item) {
   const queryClient = useQueryClient();
   const notify = useNotify();
-  const undo = async () => {
+  const undo = async (replaceNotice: ReplaceNotice) => {
     try {
       const restored = await restoreItem(id);
       await refreshLists(queryClient);
-      notify({ text: `“${restored.name}” is back.` });
+      replaceNotice({ text: `“${restored.name}” is back.` });
     } catch (error) {
-      notify({ text: `Could not restore “${name}”. ${reasonOf(error)}`, isError: true });
+      replaceNotice({ text: `Could not restore “${name}”. ${reasonOf(error)}`, isError: true });
     }
   };
   const { mutate } = useMutation({
     mutationKey: LEAVING,
     mutationFn: (item: Leaving) => trashItem(item.id),
     onMutate: () => {
-      notify({ text: `Moving “${name}” to trash…`, isBusy: true });
+      const replaceNotice = notify({ text: `Moving “${name}” to trash…`, isBusy: true });
       focusPageTitle();
+      return replaceNotice;
     },
-    onSuccess: async () => {
+    onSuccess: async (_answer, _item, replaceNotice) => {
       showChange(queryClient, id, "trashed");
-      notify({ text: `“${name}” is in trash.`, action: { label: "Undo", run: undo } });
+      replaceNotice({
+        text: `“${name}” is in trash.`,
+        action: { label: "Undo", run: () => undo(replaceNotice) },
+      });
       await refreshLists(queryClient);
     },
-    onError: (error) => {
-      notify({ text: `Could not move “${name}” to trash. ${reasonOf(error)}`, isError: true });
+    onError: (error, _item, replaceNotice = notify) => {
+      replaceNotice({
+        text: `Could not move “${name}” to trash. ${reasonOf(error)}`,
+        isError: true,
+      });
     },
   });
   return () => {
@@ -115,14 +122,12 @@ export function useDownload({ id, name }: Item) {
   const notify = useNotify();
   const { mutate, isPending } = useMutation({
     mutationFn: () => downloadFile(id),
-    onMutate: () => {
-      notify({ text: `Preparing “${name}”…`, isBusy: true });
+    onMutate: () => notify({ text: `Preparing “${name}”…`, isBusy: true }),
+    onSuccess: (_answer, _variables, replaceNotice) => {
+      replaceNotice({ text: `“${name}” is downloading.` });
     },
-    onSuccess: () => {
-      notify({ text: `“${name}” is downloading.` });
-    },
-    onError: (error) => {
-      notify({ text: `Could not download “${name}”. ${reasonOf(error)}`, isError: true });
+    onError: (error, _variables, replaceNotice = notify) => {
+      replaceNotice({ text: `Could not download “${name}”. ${reasonOf(error)}`, isError: true });
     },
   });
   return () => {
