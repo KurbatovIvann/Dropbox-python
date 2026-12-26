@@ -21,10 +21,11 @@ step 5 turns the shared link off, and the link works for 30 days only (the one m
 
 ## Then show how it was made
 
-1. Open [PR #73](https://github.com/KurbatovIvann/Dropbox-python/pull/73), the download API. An
-   agent picked the task in Linear and wrote it; three other sessions tested and reviewed it.
-   The checks at the bottom of the page include `qa`, `ai-review`, `security-review` and
-   `merge-policy`.
+1. Open [PR #131](https://github.com/KurbatovIvann/Dropbox-python/pull/131), a small fix in the search.
+   The controller took the task from Linear, one session wrote it, another reviewed it, and the bot
+   merged it 15 minutes after opening. The checks at the bottom of the page include `qa`, `ai-review`,
+   `security-review` and `merge-policy`. For a task that needed a repair, open
+   [PR #126](https://github.com/KurbatovIvann/Dropbox-python/pull/126).
 2. Open the [deploy runs](https://github.com/KurbatovIvann/Dropbox-python/actions/workflows/deploy.yml).
    Pick a green one and look at its steps, then the red one of 17:48 UTC on 23 December: the build failed, so visitors kept the old version.
 3. Finish with [What went wrong](process.md#what-went-wrong).

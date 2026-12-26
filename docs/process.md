@@ -3,20 +3,20 @@
 Agents write the code, test it, review it and put it into production. The process around them
 exists to answer one question: when is it safe to let them do that without a person looking?
 
-This page shows the path of a task, who decides what, what stops a bad change, the numbers, and
-what went wrong. The numbers were counted on 23 December 2026 at 19:04 UTC.
+This page shows the path of a task, how far it runs without a person, what stops a bad change, the
+numbers, and what went wrong. It describes 26 December 2026, 09:25 UTC.
 
 ## The path of a task
 
 ```mermaid
 flowchart TD
-    spec["Specification in Linear, split into small issues"] -- approved --> code["An agent takes one issue, writes code and unit tests"]
-    code --> pr["Draft pull request"]
-    pr --> ci["CI: lint, types, tests, security"]
-    pr --> review["Other agents: acceptance tests, code review, security review"]
-    ci --> gate["merge-policy: is this enough for the risk?"]
-    review --> gate
-    gate -- "something is red" --> fix["Fix round"] --> pr
+    issue["Issue in Linear, approved and labelled agent-cloud"] --> claim["Controller opens an empty draft pull request"]
+    claim --> author["Author session: code and tests"]
+    author --> ci["CI: lint, types, tests, security"]
+    ci -- red --> repair["Repair session, at most two rounds"]
+    ci -- green --> review["Review session: acceptance tests, code, security"]
+    review -- "asks for changes" --> repair --> ci
+    review -- approves --> gate["merge-policy: is this enough for the risk?"]
     gate -- "low, medium or high risk: automatic" --> main["Merged to main"]
     gate -- "critical: code owner's authority" --> main
     main --> staged["Deployed without visitors and tested"]
@@ -24,108 +24,97 @@ flowchart TD
     staged -- fails --> old["Old version keeps running"]
     live -- passes --> tag["Version tag and release"]
     live -- fails --> back["Back to the last good version"]
+    repair -. "no rounds left, or no progress" .-> human["Label needs-human: a person decides"]
 ```
 
-Linear holds the specifications, the issues, the decisions and a short handoff comment from each
-agent. It is a private workspace, so ask Ivan for a look. The code, the rules for agents and all
-runs are in this repository.
+Linear holds the specifications, the issues and the decisions. It is a private workspace, so ask Ivan
+for a look. The code, the rules for agents and all runs are in this repository.
+
+## The pipeline
+
+The [controller](../scripts/merge_policy/README.md#controller) is a small program in GitHub Actions,
+not a model. GitHub wakes it after each CI run, review verdict or merge. It reads the real state of
+the issue and the pull request, takes **one** next step and remembers nothing, so after a lost event
+or a crash the next run simply starts from the facts again.
+
+The steps that need thinking go to Claude sessions in the cloud. Each one is an author, a reviewer or a
+repairer, starts without the memory of the others, does one job by
+[these instructions](../.claude/cloud-worker.md) and ends. After two rounds of repair, or two sessions
+without a result, the controller calls a person.
+
+### Why it replaced the first one
+
+The first pipeline, the ["conveyor"](../scripts/conveyor), runs on Ivan's computer. It took two real
+tasks and **neither got from start to merge without help**. The agents did their part: both tasks
+had three green reviews. What failed was around them.
+
+| The conveyor | The controller |
+| -- | -- |
+| Agents run on Ivan's computer, so most of the code isolates them from his files and keys | Each agent gets a fresh cloud machine |
+| Stops until Ivan confirms any change in shared scripts, even an unrelated one: 54 of 87 passes ended there | Runs only what is merged to `main` |
+| A failed push ends the task | A failed step is tried again, then a person is called |
+| Reviews code before CI is green, and cannot update a branch that falls behind `main` | Reviews only green code, and updates the branch itself |
+| 3,600 lines without tests | 900 lines without tests |
+
+The conveyor is still in the repository and still installed. It takes issues with another label, so the
+two do not collide. Its removal is planned; the decision is Ivan's.
+
+### The trials
+
+On 25 and 26 December the pipeline got ten small tasks from the backlog: fixes and missing tests, up to
+about 250 added lines each. **All ten were merged without a person's help, in 11 to 22 minutes each.**
+
+| Pull requests | Minutes | Sessions |
+| -- | -- | -- |
+| [#117](https://github.com/KurbatovIvann/Dropbox-python/pull/117), [#121](https://github.com/KurbatovIvann/Dropbox-python/pull/121), [#122](https://github.com/KurbatovIvann/Dropbox-python/pull/122), [#124](https://github.com/KurbatovIvann/Dropbox-python/pull/124), [#131](https://github.com/KurbatovIvann/Dropbox-python/pull/131), [#132](https://github.com/KurbatovIvann/Dropbox-python/pull/132), [#133](https://github.com/KurbatovIvann/Dropbox-python/pull/133) | 11, 11, 14, 12, 15, 15, 11 | Author and reviewer |
+| [#123](https://github.com/KurbatovIvann/Dropbox-python/pull/123), [#126](https://github.com/KurbatovIvann/Dropbox-python/pull/126), [#129](https://github.com/KurbatovIvann/Dropbox-python/pull/129) | 18, 22, 17 | The same and a repair |
+
+The minutes run from opening to merge; for #117, #132 and #133, which had to wait, from the start of
+their first session.
+
+"Without help" is about the tasks. The pipeline itself still needed care: Ivan set up the access and
+approved the trial, agents fixed several faults of the controller between the tasks, and after the
+daily limit had stopped the queue for almost a day, an agent restarted it by hand.
+
+### What we broke on purpose
+
+| Fault | What happened |
+| -- | -- |
+| A mistake in the code, so a check is red (#123) | A repair session took it out and left the tests alone |
+| An unrelated change in another file (#126) | The review found it, a repair session took it out |
+| A conflict with `main` in the same lines (#129) | A repair session kept both changes. It also showed that GitHub does not wake the controller on a conflict. PR #130 fixes that, but no real conflict has tested the fix yet |
+| Three identical events at once | Only one session started |
+| The daily limit of sessions is used up (#132) | No new session started, and the run's page said why |
+
+All three repairs in the trials came from these faults. We did not kill a running session: that case has
+only unit tests. So has an outage of Linear.
 
 ## Who decides what
 
 | Decision | Who |
 | -- | -- |
 | Goal, scope, budget, technology, how much autonomy agents get | Ivan. Eleven decision records (ADRs) in Linear hold the main choices |
-| Approving a specification | Ivan by design. From 23 December the coordinating agent did it, because Ivan had answered seven questions about scope and authority up front and handed this over |
+| Approving a specification | Ivan by design. From 23 December the coordinating agent did it, after Ivan had answered seven questions about scope and authority and handed this over |
 | How risky a change is | A [script](../scripts/merge_policy/README.md), from the [paths it touches](../policy/tiers.yml). Labels can only raise the result |
-| Whether the code is good enough | Agents that did not write it |
+| Whether the code is good enough | An agent session that did not write it |
 | Merging a low, medium or high risk change | Automatic, once the required checks and reviews are green |
 | Merging a critical change (deploys, agent rules, CI, the merge policy itself) | Ivan by design. From the evening of 13 December agents also did it on his behalf, with his permission |
 | Deploying and rolling back | The [deploy workflow](../.github/workflows/deploy.yml). Agents do not deploy by hand |
 | Secrets, sign-ins and paid services | Ivan only |
 
-So both human gates exist in the process, but for much of this project Ivan delegated them. GitHub
-shows agents that work through his account as `KurbatovIvann`, so the history alone cannot tell
-which of those merges he pressed himself.
-
-## Two ways the agents ran
-
-**Cloud threads built most of it.** A coordinating agent splits the work and starts a separate
-thread for each piece. Another thread reviews. On 23 December one standing reviewer thread did the
-acceptance tests, code review and security review of the feature pull requests in one pass. Three
-green statuses on those pull requests therefore mean one independent reader, not three.
-
-**The local pipeline ("conveyor") is the autonomous version.** It is a
-[Python program](../scripts/conveyor) that wakes every 15 minutes on Ivan's computer, takes one
-approved issue from Linear and runs a fresh agent session for each step. The sessions work as a
-separate Linux user without access to GitHub; the program checks their commits and pushes them.
-
-It has worked on two real tasks. **Neither went from start to merge without help.**
-
-The first was [PR #73](https://github.com/KurbatovIvann/Dropbox-python/pull/73), downloading a file
-(DRO-80, 23 December).
-
-| Time (UTC) | Step |
-| -- | -- |
-| 16:31 | Took the issue |
-| 16:41 | Code and unit tests ready |
-| 16:58 | Pull request open. Most of the gap was waiting for Ivan to give git a login |
-| 17:11 | Acceptance tests, code review and security review green, from three separate sessions |
-| 17:16 | Marked ready to merge |
-| 17:23 | Merged, after the reviewer thread updated the branch from `main` and checked it again |
-
-According to its run log and the thread that watched it, Ivan was needed five times, mostly during
-set-up: for administrator rights and sign-ins, a restart, approving changes to the pipeline's own
-code, the git login, and sending the output of a failed set-up. The last update and the merge were
-done outside the conveyor.
-
-The second was DRO-31, keeping the database password out of possible logs. The conveyor took the issue
-at 18:16 on 23 December, opened [PR #86](https://github.com/KurbatovIvann/Dropbox-python/pull/86) nine
-minutes later and had three green reviews 16 minutes after that, with no action by Ivan. Then it got
-stuck on a red lint check, in three steps:
-
-1. It stopped itself, because it runs only code that Ivan has confirmed and an unrelated new package
-   in `scripts/` had changed what that check covers. Ivan ran the command the next morning, the sixth
-   time he was needed.
-2. Its repair step prepared the right one-line fix, but the line is in an existing test file. The
-   conveyor refuses such edits, so that no agent can weaken a test to get green.
-3. It asked for a person by putting the label `needs-human` on the pull request. The session that
-   should have written the report and put the same label on the Linear issue crashed.
-
-No person answered that call. The coordinating agent asked the reviewer thread to go on, and it did so
-without removing the label, relying on Ivan's general permission to merge. It added the one line to
-the conveyor's unchanged commits and merged them as
-[PR #89](https://github.com/KurbatovIvann/Dropbox-python/pull/89), so for that line the author and the
-reviewer were the same. The change went live on 24 December at 08:43 UTC as v0.15.3. The refusal and
-the crash are on the list of things to fix (DRO-116).
-
-## An example: from feedback to production in 75 minutes
-
-On 24 December at 10:57 UTC Ivan wrote down what bothered him in the app: waiting was not shown, it
-was unclear where an upload would go, and nobody could tell whether search covers all folders. The
-coordinating agent turned that into issues, two threads worked on them in parallel, and the
-standing reviewer thread checked each pull request.
-
-| Pull request | What changed | Opened | Merged | Released |
-| -- | -- | -- | -- | -- |
-| [#91](https://github.com/KurbatovIvann/Dropbox-python/pull/91) | The API runs next to the database | 11:02 | 11:06 | 11:20 |
-| [#92](https://github.com/KurbatovIvann/Dropbox-python/pull/92) | Upload sits in the folder and names it | 11:05 | 11:15 | 11:33 |
-| [#93](https://github.com/KurbatovIvann/Dropbox-python/pull/93) | Search finds folders too and shows paths | 11:17 | 11:31 | 11:46 |
-| [#94](https://github.com/KurbatovIvann/Dropbox-python/pull/94) | Loading states for pages | 11:18 | 11:40 | 11:59 |
-| [#95](https://github.com/KurbatovIvann/Dropbox-python/pull/95) | Loading states for buttons and dialogs | 11:42 | 11:54 | 12:12 |
-
-"Released" is when the version tag was made, after ten minutes of watching the new version. The
-reviewer asked for changes in #94 and #95. #91 is a critical change, which an agent approved on
-Ivan's behalf. #93 and #95 are above our guideline of 400 changed lines without tests.
+**Most of the product was not built by the pipeline.** A coordinating agent split the work and started a
+cloud thread for each piece, and a standing reviewer thread checked the pull requests. That is quick
+too: on 24 December Ivan wrote at 10:57 UTC that waiting was not shown, that it was unclear where an
+upload goes, and what search covers. Five pull requests (#91 to #95) answered that, and the last one was
+released at 12:12, 75 minutes later.
 
 ## What stops a bad change
 
-- **Fast feedback.** Hooks format and lint each file an agent edits, and an agent cannot finish
-  while the quick checks are red; after three tries it has to hand over. They also refuse edits to `.env` files, generated code and
-  migrations that already ran. In the conveyor the hooks are off for security, and the agent runs
-  the same checks itself.
-- **The author does not review.** Reviewers start without the author's context and follow
-  [REVIEW.md](../REVIEW.md). Acceptance tests are written from the specification by somebody other
-  than the author. PR #89 broke this rule for one line, as described above.
+- **Fast feedback.** Hooks check each file an agent edits, and refuse edits to `.env` files, generated
+  code and migrations that already ran.
+- **The author does not review.** A reviewer starts without the author's context and follows
+  [REVIEW.md](../REVIEW.md). One session gives all three verdicts, so three green statuses mean one
+  independent reader, not three.
 - **Risk decides how much checking is needed.** Low risk needs a code review. Medium adds
   acceptance tests, high adds a security review, critical adds the owner's authority. If the script
   cannot read a fact, it refuses.
@@ -141,58 +130,20 @@ Ivan's behalf. #93 and #95 are above our guideline of 400 changed lines without 
 
 ## The numbers
 
-### Pull requests
+Counted with the GitHub API on 26 December 2026 at 09:25 UTC.
 
-| Merged on | Pull requests | Median time from opening to merge | With review statuses | Reviewer asked for changes |
-| -- | -- | -- | -- | -- |
-| 13 December | 27 | 25 min | 9 | 9 |
-| 14 December | 16 | 21 min | 15 | 10 |
-| 23 December | 31 | 13 min | 31 | 9 |
-| **All** | **74** | **16 min** | **55** | **28** |
-
-- 87 were opened: 74 merged, 5 are open and 8 were closed without a merge, four of them trials.
-- The 19 without review statuses are 18 from the first day, before the statuses worked, and one that
-  only added tests. Some of them were reviewed in comments.
-- Reviewers gave 43 red verdicts on 28 commits: 22 from code review, 14 from security, 7 from
-  acceptance testing. PR #44, the core of the conveyor, took 8 of those 28 commits.
-- 32 of the 74 changed more than 400 lines without tests, which is above our own guideline.
-- Reviewers asked for changes in 10 of 16 on 14 December and 9 of 31 on 23 December. That does not
-  prove that the code got better: 14 December was mostly the conveyor and deploys, 23 December
-  mostly features, and the review had become lighter, as described above.
-
-### Deploys and operations
-
-| What | Count |
-| -- | -- |
-| Deploy runs since 13 December | 50 |
-| Passed | 30, with a median of 17 minutes |
-| Cancelled because a newer merge replaced them in the queue | 12 |
-| Failed | 7. Six stopped before visitors got the new version. In the seventh the deploy itself passed and only the step that adds the version tag failed |
-| Still running at the time of the count | 1 |
-| Releases since version tags were added on 14 December | 21, from v0.1.0 to v0.15.0 |
-| Scheduled daily backups | 9, all passed |
-
-The automatic return to an older version has not been needed in production. Switching back was
-tried by hand in a trial on 13 December.
-
-### Issues
-
-127 issues in Linear: 69 done, 49 in the backlog, 6 planned or in progress, 3 closed as duplicate or
-no longer needed. Most of the backlog is small findings from reviews, which are filed instead of
-being added to the pull request under review.
-
-### How this was counted
-
-| Number | Source |
-| -- | -- |
-| Pull requests, times | GitHub API, `pulls?state=all`; `merged_at` minus `created_at`, including the time as a draft |
-| Reviewer asked for changes | A red review status, or a review comment that asks for changes. Read one by one, because 13 pull requests have only the comment |
-| Red verdicts | Statuses `qa`, `ai-review` and `security-review` with the state `failure` on the commits of merged pull requests. A commit shared by two pull requests counts for the first. This is a minimum: findings sent as comments, and commits later rewritten, are missing |
-| Size | Changed lines without tests, lock files, generated routes and demo content; documentation and configuration count |
-| Deploys, backups | Runs of `deploy.yml` and `backup.yml`; releases from the GitHub API |
-| Issues | All issues of the Linear project, by status |
-
-Cost is not listed, because neither GitHub nor Linear records it.
+- 133 pull requests were opened: 1 is open, 11 were closed without a merge and 121 were merged, on 13, 14
+  and 23 to 26 December. The median time from opening to merge is 14 minutes.
+- 102 of the 121 have review statuses. 18 of the other 19 are from the first day, before the statuses worked.
+- Reviewers gave a red status on 18 of the 121. More were sent back in comments, which this does not count.
+- 42 of the 121 changed more than 400 lines without tests, lock files and generated code. That is above our
+  own guideline.
+- 97 deploy runs: 69 passed, with a median of 14 minutes, and 20 were cancelled because a newer merge
+  replaced them. 8 failed: six before visitors got the new version, and two only in the step that adds the
+  version tag, after a deploy that had passed.
+- 60 releases since 14 December, from v0.1.0 to v0.23.14.
+- The automatic return to an older version has not been needed in production. Switching back was tried by
+  hand on 13 December.
 
 ## What went wrong
 
@@ -201,25 +152,15 @@ Cost is not listed, because neither GitHub nor Linear records it.
 not yet required. The late review found two real bugs, which PR #21 fixed. The check became
 required the same day.
 
-**Agents could not post their verdicts (13 December).** The cloud environment refuses that kind of
-GitHub call. PR #23 added a small workflow that posts the verdict on an agent's behalf.
-
-**Reviewing the conveyor took too long (14 December).** Each security round on PR #44 found another
-way for a session to reach the owner's account, because both ran as the same Linux user. We patched
-one hole after another before fixing the cause: sessions now run as a separate user (PR #46). It
-also broke our own limit of two fix rounds. That evening Ivan approved a simpler mode: at most two
-review rounds and two threads at once.
-
 **The first backup failed, and so did the first restore (14 December).** The backup could not read
 the sign-in accounts (PR #38). Then the rehearsal could not restore the file it had made (PR #41).
 Without the rehearsal we would have found out during an emergency.
 
-**The conveyor stood still until 23 December.** Its set-up failed on the real computer in ways that
-the tests had not shown (PR #51). Then the Linear tools it calls were renamed, and it could not see
-any issue (PR #56).
-
-**Scheduled clean-up ran far too rarely.** GitHub started the hourly job 33 times in nine days
-instead of about 220. PR #71 lets the app do a small clean-up itself between those runs.
+**The conveyor got stuck on a one-line fix (24 December).** Its second task had three green reviews and
+a red lint check. The line to fix was in an existing test file, which the conveyor refuses to touch, and
+the session that should have reported this crashed. The reviewer thread added the line and merged the
+work as PR #89, so for that line the author and the reviewer were the same. This and the 54 stopped
+passes led to the new pipeline.
 
 **Deploys failed after PR #77 (23 December).** A new piece of the API made Vercel leave the website
 out of the build. The deploy workflow noticed and stopped, so visitors kept the old version while
@@ -233,16 +174,20 @@ database for a sign of life took 1.1 seconds from the United States, and 0.25 af
 
 ## Known limits
 
+- **Author and reviewer sessions share Ivan's GitHub identity.** An author session could technically post
+  its own green review; only its instructions keep the roles apart. The names in GitHub do not show who acted.
 - **The required checks are not tied to one trusted app** (DRO-90). Somebody who can already push to
   this repository could imitate them. Ivan accepted this risk for the length of the project.
-- **Agents still use Ivan's accounts** in Linear and partly in GitHub, so the names there do not
-  show who acted. The handoff comments do.
+- **Worker sessions get every connector of the project**, including write access to the production database
+  and the hosting. Only their instructions forbid using any but Linear, and nobody has verified that none
+  was used.
+- **A session that dies may be noticed only after hours** (DRO-168). It causes no event in GitHub, so only
+  a timer finds it. The timer is set to every 30 minutes, but GitHub ran it every 4 to 8 hours.
+- **At most 20 sessions start in 24 hours**, about seven to ten small tasks. Ivan keeps this limit to
+  protect his Claude subscription. When it is reached, the queue waits for the next event or a restart by
+  hand.
+- **Ten small tasks are a small sample.** Larger tasks have not been tried in the pipeline.
 - **Browser tests do not run on pull requests** (DRO-49). They run during a deploy and by hand.
 - **Some planned parts are missing:** automatic release notes (DRO-79), comparison of screenshots,
   and error tracking in the web app (DRO-126; the API has it).
-- **The automatic fix stage of the conveyor has not repaired a real task yet.** It ran once, for
-  DRO-31, and its fix was refused as described above. No task has had a red review verdict.
-- **The conveyor needs Ivan's computer to be on.** It also stops until he confirms any change to the
-  code it checks, even an unrelated one, and it cannot update a branch that falls behind
-  `main`.
-- **Reviews are done by models.** They miss things; the build problem above passed them.
+- **Reviews are done by models.** They miss things, as the list above shows.
