@@ -232,7 +232,7 @@ async def test_unknown_kid_triggers_one_rate_limited_refresh(
     assert [r.status_code for r in responses] == [401] * 10
     assert neon.fetches == 2
 
-    # Known kids never refresh.
+    # Known kids do not refresh while the keys are fresh.
     clock.now += 1
     for _ in range(5):
         assert (await client.get("/api/v1/me", headers=good)).status_code == VERIFIED
@@ -251,6 +251,18 @@ async def test_rotated_key_is_accepted_after_one_refresh(
 
     assert response.status_code == VERIFIED  # with the new key
     assert neon.fetches == 2
+
+
+@pytest.mark.usefixtures("verified_only")
+async def test_withdrawn_key_is_401_after_an_hour(
+    client: AsyncClient, neon: FakeNeonAuth, clock: Clock
+) -> None:
+    old = bearer(neon.token())
+    assert (await client.get("/api/v1/me", headers=old)).status_code == VERIFIED
+    neon.kid = "rotated"
+    clock.now += auth.JWKS_MAX_AGE_S + 1
+
+    assert_problem(await client.get("/api/v1/me", headers=old), 401)
 
 
 # --- Criterion 5: every /api/v1 route except health uses the current_user dependency ----------

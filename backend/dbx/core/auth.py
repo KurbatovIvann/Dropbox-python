@@ -19,6 +19,8 @@ JWKS_TIMEOUT_S = 5.0
 # request fetch the JWKS. After a failed fetch the wait is short: nobody can sign in meanwhile.
 JWKS_MIN_REFRESH_S = 60.0
 JWKS_RETRY_S = 5.0
+# Older keys are fetched again before use, so a key the auth server has withdrawn stops working.
+JWKS_MAX_AGE_S = 3600.0
 LEEWAY_S = 30
 
 
@@ -42,31 +44,37 @@ class Claims:
 
 
 class JwksCache:
-    """Keys by `kid`, fetched once and refreshed only for an unknown `kid` (rate-limited)."""
+    """Keys by `kid`, refreshed for an unknown `kid` or when they are old (rate-limited)."""
 
     def __init__(self, url: str, *, client: httpx.AsyncClient | None = None) -> None:
         self._url = url
         self._client = client
         self._keys: dict[str, PyJWK] = {}
-        self._fetched_at = float("-inf")
+        self._tried_at = float("-inf")  # the last fetch, also a failed one
+        self._loaded_at = float("-inf")  # the fetch that gave the current keys
         self._failed = False
         self._lock = asyncio.Lock()
 
     async def get(self, kid: str) -> PyJWK:
-        if kid in self._keys:
+        if self._is_current(kid):
             return self._keys[kid]
         async with self._lock:
             wait = JWKS_RETRY_S if self._failed else JWKS_MIN_REFRESH_S
-            if kid not in self._keys and time.monotonic() - self._fetched_at >= wait:
+            if not self._is_current(kid) and time.monotonic() - self._tried_at >= wait:
                 await self._refresh()
                 # From the end of the fetch: one that hangs outlasts the wait, and everybody
                 # queued on the lock would start another.
-                self._fetched_at = time.monotonic()
+                self._tried_at = time.monotonic()
+                if not self._failed:
+                    self._loaded_at = self._tried_at
         if not self._keys:
             raise AuthUnavailableError("no signing keys")
         if kid not in self._keys:
             raise InvalidTokenError("unknown signing key")
         return self._keys[kid]
+
+    def _is_current(self, kid: str) -> bool:
+        return kid in self._keys and time.monotonic() - self._loaded_at <= JWKS_MAX_AGE_S
 
     async def _refresh(self) -> None:
         """Replace the keys. When that fails the old ones stay, so known users stay signed in."""
@@ -78,11 +86,13 @@ class JwksCache:
                 async with httpx.AsyncClient() as client:
                     response = await client.get(self._url, timeout=JWKS_TIMEOUT_S)
             response.raise_for_status()
-            body: dict[str, Any] = response.json()
+            body: Any = response.json()
         except (httpx.HTTPError, ValueError):
             return
+        if not isinstance(body, dict) or not isinstance(body.get("keys"), list):
+            return
         keys: dict[str, PyJWK] = {}
-        for jwk in body.get("keys", []):
+        for jwk in body["keys"]:
             if not isinstance(jwk, dict) or "kid" not in jwk:
                 continue
             try:
