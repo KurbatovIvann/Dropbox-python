@@ -125,6 +125,26 @@ describe("move to trash", () => {
     expect(screen.getByTestId("file-row")).toBeInTheDocument();
   });
 
+  it("keeps Undo of the first file when a second one follows it", async () => {
+    files = [NOTES, fakeFile("plan.txt")];
+    const user = await moveToTrash();
+    await screen.findByText("“notes.txt” is in trash.");
+    await user.click(await screen.findByRole("button", { name: "Actions for plan.txt" }));
+    await user.click(screen.getByRole("button", { name: "Move to trash" }));
+    await screen.findByText("“plan.txt” is in trash.");
+
+    const [first, second] = screen.getAllByTestId("notice");
+    if (!first || !second) throw new Error("Two notices expected");
+    expect(second).toHaveTextContent("“plan.txt” is in trash.");
+    await user.click(within(first).getByRole("button", { name: "Undo" }));
+
+    expect(await screen.findByText("“notes.txt” is back.")).toBeVisible();
+    expect(calls).toEqual(["trash notes", "trash plan.txt", "restore notes"]);
+    // Only the notice of the restored file has changed.
+    expect(first).not.toBeInTheDocument();
+    expect(second).toBeInTheDocument();
+  });
+
   it("says why Undo failed", async () => {
     server.use(
       http.post("*/api/v1/nodes/:id/restore", () => problem(409, "It is being deleted forever.")),

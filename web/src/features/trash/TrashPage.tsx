@@ -164,16 +164,20 @@ function Restore({ item }: { item: TrashedItem }) {
     mutationKey: LEAVING,
     mutationFn: ({ id }: Leaving) => restoreItem(id),
     onMutate: () => {
-      notify({ text: `Restoring “${item.name}”…`, isBusy: true });
+      const replaceNotice = notify({ text: `Restoring “${item.name}”…`, isBusy: true });
       focusPageTitle();
+      return replaceNotice;
     },
-    onSuccess: async ({ name, parent_id }) => {
+    onSuccess: async ({ name, parent_id }, _item, replaceNotice) => {
       const folder = parent_id === null ? null : item.folder_name;
-      notify({ text: `“${name}” is back in ${folder ?? "Files"}.` });
+      replaceNotice({ text: `“${name}” is back in ${folder ?? "Files"}.` });
       await queryClient.invalidateQueries();
     },
-    onError: (error) => {
-      notify({ text: `Could not restore “${item.name}”. ${reasonOf(error)}`, isError: true });
+    onError: (error, _item, replaceNotice = notify) => {
+      replaceNotice({
+        text: `Could not restore “${item.name}”. ${reasonOf(error)}`,
+        isError: true,
+      });
       void queryClient.invalidateQueries(trashQuery);
     },
   });
