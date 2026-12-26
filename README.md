@@ -8,6 +8,11 @@ Ukrainian for a storeroom.
 the goal, made the main decisions and defined the rules the agents work under. The project was
 made for a performance review, so how it was built matters as much as the app.
 
+Small tasks now go from an approved issue to production without a person: a controller in GitHub
+Actions starts one Claude session to write the code, another to review it, and a third if something needs
+repair. In the trial all ten tasks were merged that way, in 11 to 22 minutes each.
+[How it works and where it stops](docs/process.md).
+
 **Try it:** <https://dropbox-python.vercel.app>. Ivan gives out the login of the demo account.
 
 ![The list of files with the strip that shows used space](docs/images/files.jpg)
@@ -19,13 +24,13 @@ made for a performance review, so how it was built matters as much as the app.
 The pictures were taken on 24 December 2026 from a local run of the same code with the
 [demo files](scripts/demo/content), not from the live site.
 
-## If you have ten minutes
+## If you have fifteen minutes
 
 | Time | Read or do | What it shows |
 | -- | -- | -- |
-| 4 min | [Demo script](docs/demo-script.md) | The product, step by step |
-| 4 min | [How the work is done](docs/process.md) | The path from an issue to production, who decides what, the numbers, what went wrong |
-| 2 min | [PR #73](https://github.com/KurbatovIvann/Dropbox-python/pull/73) | One task that the local pipeline took from Linear to three green reviews |
+| 5 min | [Demo script](docs/demo-script.md) | The product, step by step |
+| 8 min | [How the work is done](docs/process.md) | The path from an issue to production, the trials of the pipeline, its limits, what went wrong |
+| 2 min | [PR #131](https://github.com/KurbatovIvann/Dropbox-python/pull/131) | One task that the pipeline took from Linear to `main` in 15 minutes, without a person |
 
 To go deeper: [why these tools and what they cost](docs/decisions.md), the [rules for every agent](CLAUDE.md), the [agent roles](.claude/agents), the
 [review checklist](REVIEW.md), the [map of risky paths](policy/tiers.yml), the
@@ -34,7 +39,7 @@ To go deeper: [why these tools and what they cost](docs/decisions.md), the [rule
 
 ## What works
 
-All of this was in production on 24 December 2026, 12:13 UTC, with release v0.19.0.
+All of this was in production on 26 December 2026, 09:25 UTC, with release v0.23.14.
 
 | Feature | Good to know |
 | -- | -- |
