@@ -25,6 +25,23 @@ def neon() -> FakeNeonAuth:
     return FakeNeonAuth()
 
 
+class FakeClock:
+    """Stands in for the `time` module of `dbx.core.auth`."""
+
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def monotonic(self) -> float:
+        return self.now
+
+
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> FakeClock:
+    fake = FakeClock()
+    monkeypatch.setattr(auth, "time", fake)
+    return fake
+
+
 async def test_valid_token_gives_claims(neon: FakeNeonAuth) -> None:
     claims = await neon.verifier().verify(neon.token())
 
@@ -189,6 +206,107 @@ async def test_after_a_failed_fetch_the_next_try_comes_soon(
     monkeypatch.setattr(auth, "JWKS_RETRY_S", 0.0)
 
     assert (await verifier.verify(neon.token())).sub == "user-1"
+
+
+async def test_keys_are_trusted_without_a_fetch_for_an_hour(
+    neon: FakeNeonAuth, clock: FakeClock
+) -> None:
+    verifier = neon.verifier()
+    await verifier.verify(neon.token())
+
+    clock.now += auth.JWKS_MAX_AGE_S
+    await verifier.verify(neon.token())
+    assert neon.fetches == 1
+
+    clock.now += 1
+    await verifier.verify(neon.token())
+    assert neon.fetches == 2
+
+    await verifier.verify(neon.token())
+    assert neon.fetches == 2  # the hour starts again
+
+
+async def test_withdrawn_key_is_refused_after_an_hour(neon: FakeNeonAuth, clock: FakeClock) -> None:
+    verifier = neon.verifier()
+    old_token = neon.token()
+    await verifier.verify(old_token)
+    neon.kid = "rotated"
+
+    clock.now += auth.JWKS_MAX_AGE_S + 1
+    with pytest.raises(InvalidTokenError, match="unknown signing key"):
+        await verifier.verify(old_token)
+
+    assert (await verifier.verify(neon.token())).sub == "user-1"
+    assert neon.fetches == 2
+
+
+async def test_old_keys_survive_an_outage_and_are_retried_at_the_retry_interval(
+    neon: FakeNeonAuth, clock: FakeClock
+) -> None:
+    verifier = neon.verifier()
+    old_token = neon.token()
+    await verifier.verify(old_token)
+    neon.fail = True
+    clock.now += auth.JWKS_MAX_AGE_S + 1
+
+    for _ in range(3):
+        assert (await verifier.verify(old_token)).sub == "user-1"
+    assert neon.fetches == 2
+
+    clock.now += auth.JWKS_RETRY_S - 1
+    await verifier.verify(old_token)
+    assert neon.fetches == 2
+
+    clock.now += 1
+    await verifier.verify(old_token)
+    assert neon.fetches == 3
+
+    # A failed fetch does not make the keys fresh: the withdrawal counts once the server is back.
+    neon.fail = False
+    neon.kid = "rotated"
+    clock.now += auth.JWKS_RETRY_S
+    with pytest.raises(InvalidTokenError, match="unknown signing key"):
+        await verifier.verify(old_token)
+    assert neon.fetches == 4
+
+
+@pytest.mark.parametrize("body", [[], None, {}, {"keys": None}, {"keys": []}])
+async def test_an_answer_without_keys_counts_as_a_failed_fetch(
+    neon: FakeNeonAuth, clock: FakeClock, body: object
+) -> None:
+    answers = [neon.jwks(), body]
+    transport = httpx.MockTransport(lambda _: httpx.Response(200, json=answers.pop(0)))
+    async with httpx.AsyncClient(transport=transport) as client:
+        cache = JwksCache(JWKS_URL, client=client)
+        key = await cache.get(neon.kid)
+        clock.now += auth.JWKS_MAX_AGE_S + 1
+
+        assert await cache.get(neon.kid) is key
+        assert await cache.get(neon.kid) is key  # a third fetch would find no answer
+
+    assert answers == []
+
+
+@pytest.mark.parametrize("fail", [False, True], ids=["answers", "outage"])
+async def test_many_requests_with_old_keys_cause_one_fetch(
+    neon: FakeNeonAuth, clock: FakeClock, fail: bool
+) -> None:
+    fetches = 0
+
+    async def answer(request: httpx.Request) -> httpx.Response:
+        nonlocal fetches
+        fetches += 1
+        await asyncio.sleep(0)  # let the other requests reach the lock
+        return httpx.Response(500 if fail and fetches > 1 else 200, json=neon.jwks())
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(answer)) as client:
+        cache = JwksCache(JWKS_URL, client=client)
+        await cache.get(neon.kid)
+        clock.now += auth.JWKS_MAX_AGE_S + 1
+
+        await asyncio.gather(*(cache.get(neon.kid) for _ in range(20)))
+
+    assert fetches == 2
 
 
 @pytest.mark.parametrize(
